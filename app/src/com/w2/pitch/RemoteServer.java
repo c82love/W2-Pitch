@@ -282,7 +282,8 @@ final class RemoteServer {
                 else send(out, 200, "image/jpeg", f);
             } else if (seg.length >= 4 && seg[1].equals("c") && seg[2].equals(code)) {
                 String a = seg[3];
-                if (a.equals("arm") || a.equals("flip") || a.equals("undo") || a.equals("resume") || a.equals("rec")) {
+                if (a.equals("arm") || a.equals("flip") || a.equals("undo") || a.equals("resume") || a.equals("rec")
+                        || a.matches("o_[gjb][01]|o_l[012]")) {
                     host.onRemoteCommand(a);
                     send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
                 } else {

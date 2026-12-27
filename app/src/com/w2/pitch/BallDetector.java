@@ -108,6 +108,37 @@ final class BallDetector {
     /** Frames per second the camera really gives (for how many track points to ask for). */
     volatile float fps = 30;
 
+    // ---- judging options (0.8.0)
+    static final int LV_STRICT = 0, LV_NORMAL = 1, LV_LENIENT = 2;
+    /** How strict a track must be to count: fewer false calls (strict) or fewer missed balls (lenient). */
+    volatile int level = LV_NORMAL;
+    /** Judge where the ball crossed the zone box on its way, instead of where it was caught. */
+    volatile boolean judgeCross;
+    /**
+     * Entry band: a strip along one edge of the picture where a pitch first shows up. When set
+     * (depth > 0) a flight must start inside it; anything that starts elsewhere (the catcher's
+     * glove, hands, a throw back) is never a pitch, whatever it does afterwards.
+     * gateAxis 0 = along x (left/right edge), 1 = along y (top/bottom edge); gateLow = the edge at 0.
+     */
+    private volatile float gateDepth;
+    private volatile int gateAxis = 1;
+    private volatile boolean gateLow = true;
+
+    void setGate(float depth, int axis, boolean low) {
+        gateAxis = axis;
+        gateLow = low;
+        gateDepth = Math.max(0f, Math.min(0.8f, depth));
+    }
+
+    void clearGate() {
+        gateDepth = 0f;
+    }
+
+    /** Brightness-change threshold for each level (normal = what the test recordings used). */
+    static int thresholdForLevel(int lv) {
+        return lv == LV_STRICT ? 40 : lv == LV_LENIENT ? 32 : 37;
+    }
+
     // camera thread only
     private int w, h;
     private byte[] cur, prev, rowBuf;
@@ -168,6 +199,8 @@ final class BallDetector {
             sb.append('[').append(ignY[k]).append(',').append(ignU[k]).append(',').append(ignV[k]).append(']');
         }
         sb.append("],\"btn\":").append(buttonMode);
+        sb.append(",\"level\":").append(level).append(",\"judge\":\"").append(judgeCross ? "cross" : "catch").append('"');
+        sb.append(",\"gate\":[").append(r3(gateDepth)).append(',').append(gateAxis).append(',').append(gateLow ? 1 : 0).append(']');
         sb.append(",\"half\":[").append(w).append(',').append(h).append(']');
         return sb.toString();
     }
@@ -654,6 +687,16 @@ final class BallDetector {
         float ext = 3.0f;
         float left = zw * 0.5f + (ex < -0.3f ? zw * ext : 0), right = zw * 0.5f + (ex > 0.3f ? zw * ext : 0);
         float up = zh * 0.4f + (ey < -0.3f ? zh * ext : 0), down = zh * 0.4f + (ey > 0.3f ? zh * ext : 0);
+        float gd = gateDepth;
+        if (gd > 0) {
+            // reach at least halfway into the entry band, so a ball is seen while it is still in it
+            // (not further: in the pitcher view the pitcher's own body is near that edge)
+            float into = 0.5f * gd;
+            if (gateAxis == 1 && gateLow) up = Math.max(up, zy0 - into * h);
+            else if (gateAxis == 1) down = Math.max(down, h - into * h - zy1);
+            else if (gateLow) left = Math.max(left, zx0 - into * w);
+            else right = Math.max(right, w - into * w - zx1);
+        }
         int rx0 = Math.max(1, (int) (zx0 - left));
         int rx1 = Math.min(w - 2, (int) (zx1 + right));
         int ry0 = Math.max(1, (int) (zy0 - up));
@@ -839,8 +882,12 @@ final class BallDetector {
                     if (last == null) {
                         // a new flight may only start on the pitcher's side, away from the zone:
                         // movement that first shows up at the zone (glove, hands) is never a pitch
-                        float along = (cx - zcx) * ex + (cy - zcy) * ey;
-                        if (along < startMin) continue;
+                        if (gateDepth > 0) {
+                            if (!inGate(cx, cy)) continue;
+                        } else {
+                            float along = (cx - zcx) * ex + (cy - zcy) * ey;
+                            if (along < startMin) continue;
+                        }
                         // and with something ball-sized, not an arm
                         if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
                     } else if (pts.size() >= 2) {
@@ -890,8 +937,12 @@ final class BallDetector {
             // too short to be a pitch: drop it, and start again from here only if this is still the pitcher's side
             pts.clear();
             tracking = false;
-            float along = (bestX - zcx) * ex + (bestY - zcy) * ey;
-            if (along < startMin) found = false;
+            if (gateDepth > 0) {
+                if (!inGate(bestX, bestY)) found = false;
+            } else {
+                float along = (bestX - zcx) * ex + (bestY - zcy) * ey;
+                if (along < startMin) found = false;
+            }
         }
         if (found) {
             if (!tracking) {
@@ -987,6 +1038,16 @@ final class BallDetector {
         return Math.max(halfAlong * 0.8f, Math.min(halfAlong * 3f, edge * 0.7f));
     }
 
+    /** How far a point is from the band's picture edge, 0..1 of the picture. */
+    private float edgeFrac(float x, float y) {
+        if (gateAxis == 1) return gateLow ? y / (h - 1) : (h - 1 - y) / (h - 1);
+        return gateLow ? x / (w - 1) : (w - 1 - x) / (w - 1);
+    }
+
+    private boolean inGate(float x, float y) {
+        return edgeFrac(x, y) <= gateDepth * (level == LV_LENIENT ? 1.3f : 1f);
+    }
+
     /** Drop the end of the track from where it stopped moving on (ball in the glove, glove moving). */
     private void cutAtStall() {
         int n = pts.size();
@@ -1012,6 +1073,30 @@ final class BallDetector {
         while (pts.size() > best + 1) pts.remove(pts.size() - 1);
     }
 
+    /** Middle of the stretch of the track that lies inside the box, or null if it never goes in. */
+    private float[] crossPoint(float x0, float y0, float x1, float y1) {
+        float sx = 0, sy = 0;
+        int n = 0;
+        boolean was = false;
+        for (int i = 1; i < pts.size(); i++) {
+            float[] p = pts.get(i - 1), q = pts.get(i);
+            for (int k = 0; k <= 10; k++) {
+                float fx = p[0] + (q[0] - p[0]) * k / 10f, fy = p[1] + (q[1] - p[1]) * k / 10f;
+                boolean in = fx >= x0 && fx <= x1 && fy >= y0 && fy <= y1;
+                if (in) {
+                    sx += fx;
+                    sy += fy;
+                    n++;
+                    was = true;
+                } else if (was) {
+                    // only the first pass through the box
+                    return new float[]{sx / n, sy / n};
+                }
+            }
+        }
+        return n > 0 ? new float[]{sx / n, sy / n} : null;
+    }
+
     private void finish(long now, float ballD) {
         tracking = false;
         if (pts.size() < 2) {
@@ -1027,7 +1112,10 @@ final class BallDetector {
             float dy = pts.get(i)[1] - pts.get(i - 1)[1];
             path += (float) Math.sqrt(dx * dx + dy * dy);
         }
-        int need = 2;
+        int lv = level;
+        boolean hiFps = fps >= 50;
+        // a real pitch at 60 fps gave 5 or more points in every test recording
+        int need = lv == LV_STRICT ? (hiFps ? 4 : 3) : lv == LV_NORMAL ? (hiFps ? 3 : 2) : 2;
         if (pts.size() < need || path < ballD * 0.8f) {
             reject(pts.size() < need ? "점 " + pts.size() + "개뿐이라 버림(" + need + "개 필요)" : "조금만 움직여서 버림");
             pts.clear();
@@ -1036,7 +1124,7 @@ final class BallDetector {
         // a thrown ball travels on a fairly straight line, steadily one way
         float[] a = pts.get(0), z = pts.get(pts.size() - 1);
         float disp = (float) Math.sqrt((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]));
-        if (disp < path * 0.4f) {
+        if (disp < path * (lv == LV_STRICT ? 0.5f : lv == LV_LENIENT ? 0.3f : 0.4f)) {
             reject("곧게 날아가지 않아서 버림");
             pts.clear();
             return;
@@ -1083,8 +1171,8 @@ final class BallDetector {
         float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
         float aAlong = (a[0] - zcx) * ex + (a[1] - zcy) * ey;
         float zAlong = (z[0] - zcx) * ex + (z[1] - zcy) * ey;
-        if (aAlong < startMin(zcx, zcy, ex, ey, halfAlong)) {
-            reject("존 근처에서 시작한 움직임(글러브·손)이라 버림");
+        if (gateDepth > 0 ? !inGate(a[0], a[1]) : aAlong < startMin(zcx, zcy, ex, ey, halfAlong)) {
+            reject(gateDepth > 0 ? "입구 띠에서 시작하지 않아서 버림(글러브·손)" : "존 근처에서 시작한 움직임(글러브·손)이라 버림");
             pts.clear();
             return;
         }
@@ -1094,14 +1182,14 @@ final class BallDetector {
             return;
         }
         // a ball caught above (or beside) the zone is a ball; only one lost far from it is dropped
-        if (zAlong > halfAlong * 3f) {
+        if (zAlong > halfAlong * (lv == LV_LENIENT ? 4f : 3f)) {
             reject("존까지 오지 않아서 버림");
             pts.clear();
             return;
         }
         float secs = Math.max(1f / 120f, (pts.get(pts.size() - 1)[3] - pts.get(0)[3]) / 1e9f);
         float zs = Math.max(zw, zh);
-        if (path / secs < zs * 2.5f) {
+        if (path / secs < zs * (lv == LV_STRICT ? 3f : lv == LV_LENIENT ? 1.8f : 2.5f)) {
             reject("느리게 움직여서 버림(손·글러브)");
             pts.clear();
             return;
@@ -1112,13 +1200,19 @@ final class BallDetector {
             float s0 = 0, s1 = 0;
             for (int i = 0; i < half; i++) s0 += pts.get(i)[2];
             for (int i = pts.size() - half; i < pts.size(); i++) s1 += pts.get(i)[2];
-            if (s1 > s0 * 2.2f) {
+            if (s1 > s0 * (lv == LV_STRICT ? 1.8f : lv == LV_LENIENT ? 2.6f : 2.2f)) {
                 reject("점점 커지는 공(다가오는 공)이라 버림");
                 pts.clear();
                 return;
             }
         }
         float[] end = pts.get(pts.size() - 1);
+        if (judgeCross) {
+            // where the flight passed through the zone box (the middle of the part inside it);
+            // a flight that never touched the box is judged where it ended
+            float[] cp = crossPoint(zcx - zw / 2f, zcy - zh / 2f, zcx + zw / 2f, zcy + zh / 2f);
+            if (cp != null) end = cp;
+        }
         float[] track = new float[pts.size() * 2];
         for (int i = 0; i < pts.size(); i++) {
             track[i * 2] = pts.get(i)[0] / w;

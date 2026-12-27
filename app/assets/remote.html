@@ -46,6 +46,14 @@
   #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
   #appbar { display:none; margin:0 0 8px; padding:10px 14px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:15px; }
   #appbar b { color:var(--y); }
+  #opts { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 12px; }
+  #opts summary { font-size:15px; font-weight:700; padding:6px 0; cursor:pointer; }
+  #opts summary small { font-weight:400; color:var(--sub); margin-left:6px; font-size:12px; }
+  .orow { margin:6px 0 8px; }
+  .orow .ol { font-size:12px; color:var(--sub); margin-bottom:4px; }
+  .orow .oc { display:flex; gap:6px; }
+  .orow button { flex:1; min-height:40px; padding:6px 4px; font-size:14px; font-weight:600; }
+  .orow button.sel { background:var(--y); color:#14110A; border-color:var(--y); font-weight:800; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
   @media (orientation:landscape) {
     .main { flex-direction:row; }
@@ -77,6 +85,13 @@
       <button id="undo">오동작 취소<small>잘못 잡힌 공 지우기</small></button>
       <button id="rec" class="rec">시험 녹화 시작<small>영상+판정 기록 저장</small></button>
     </div>
+    <details id="opts">
+      <summary>판정 옵션<small id="osum"></small></summary>
+      <div class="orow"><div class="ol">입구 띠 (공이 처음 나타나는 곳)</div><div class="oc"><button data-o="o_g1">켬</button><button data-o="o_g0">끔</button></div></div>
+      <div class="orow"><div class="ol">판정 위치</div><div class="oc"><button data-o="o_j0">잡은 자리</button><button data-o="o_j1">네모 지날 때</button></div></div>
+      <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
+      <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
+    </details>
   </div>
 </div>
 <div id="toast"></div>
@@ -129,6 +144,20 @@
       .catch(function () { toast('보내지 못했어요. 연결을 확인해 주세요'); });
   }
   $('arm').onclick = function () { cmd('arm'); };
+  // judging options: each button sends its own setting; the camera phone's answer redraws them
+  var obtns = document.querySelectorAll('#opts button[data-o]');
+  for (var oi = 0; oi < obtns.length; oi++) {
+    obtns[oi].onclick = function () { cmd(this.getAttribute('data-o')); };
+  }
+  function renderOpts() {
+    if (!S || !S.op) return;
+    var want = ['o_g' + S.op[0], 'o_j' + S.op[1], 'o_l' + S.op[2], 'o_b' + S.op[3]];
+    for (var i = 0; i < obtns.length; i++) {
+      obtns[i].className = want.indexOf(obtns[i].getAttribute('data-o')) >= 0 ? 'sel' : '';
+    }
+    $('osum').textContent = (S.op[0] ? '입구 띠 켬' : '입구 띠 끔') + ' · ' + (S.op[1] ? '네모 지날 때' : '잡은 자리') + ' · '
+      + ['엄격', '보통', '관대'][S.op[2]] + ' · ' + (S.op[3] ? '버튼 후 4초' : '자동');
+  }
   $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요'); };
   $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
   $('vbtn').onclick = function () { setVideo(!video); };
@@ -238,6 +267,7 @@
 
   function render() {
     $('dot').className = 'dot on';
+    renderOpts();
     if (!S.ok) {
       $('st').textContent = '카메라 폰이 판정 화면이 아니에요';
       $('st').style.color = '#9AA6B5';

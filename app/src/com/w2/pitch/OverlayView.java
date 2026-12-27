@@ -33,6 +33,11 @@ final class OverlayView extends View {
 
         /** Two fingers: zoom by factor around the focus, and slide by how far the focus moved. */
         void onPinch(float factor, float focusX, float focusY, float prevFocusX, float prevFocusY);
+
+        /** Entry band depth (part of the shown picture from the pitcher's edge), or below 0 when off. */
+        float gateDepth();
+
+        void setGateDepth(float d, boolean done);
     }
 
     static final int MODE_ZONE = 1;
@@ -59,7 +64,7 @@ final class OverlayView extends View {
     boolean debugOn;
     private long trackAt;
 
-    private static final int DRAG_NONE = 0, DRAG_MOVE = 1, DRAG_SIZE = 2;
+    private static final int DRAG_NONE = 0, DRAG_MOVE = 1, DRAG_SIZE = 2, DRAG_GATE = 3;
     private int drag = DRAG_NONE;
     private float downX, downY;
     private final RectF startRect = new RectF();
@@ -158,8 +163,68 @@ final class OverlayView extends View {
         txt.setTextAlign(Paint.Align.CENTER);
     }
 
+    /** The entry band on the view (null when off or not placed yet); handle = its inner edge's handle point. */
+    private RectF gateRect(float[] handle) {
+        float d = host.gateDepth();
+        CameraController cam = host.camera();
+        if (d <= 0 || cam == null || !cam.mapReady()) return null;
+        float l = cam.offX, t = cam.offY, w = cam.dispW, h = cam.dispH;
+        RectF r;
+        switch (host.entrySide()) {
+            case 1: r = new RectF(l, t, l + w, t + d * h); if (handle != null) { handle[0] = l + w * 0.2f; handle[1] = r.bottom; } break;
+            case 2: r = new RectF(l, t, l + d * w, t + h); if (handle != null) { handle[0] = r.right; handle[1] = t + h * 0.2f; } break;
+            case 3: r = new RectF(l + w - d * w, t, l + w, t + h); if (handle != null) { handle[0] = r.left; handle[1] = t + h * 0.2f; } break;
+            default: r = new RectF(l, t + h - d * h, l + w, t + h); if (handle != null) { handle[0] = l + w * 0.2f; handle[1] = r.top; } break;
+        }
+        return r;
+    }
+
+    private void drawGate(Canvas c) {
+        float[] hp = new float[2];
+        RectF g = gateRect(hp);
+        if (g == null) return;
+        int side = host.entrySide();
+        boolean zoneMode = mode == MODE_ZONE;
+        if (zoneMode) {
+            fill.setColor(0x2E3DDC84);
+            c.drawRect(g, fill);
+        }
+        stroke.setColor(zoneMode ? Ui.GREEN : 0x803DDC84);
+        stroke.setStrokeWidth(Ui.dp(zoneMode ? 2 : 1));
+        switch (side) {
+            case 1: c.drawLine(g.left, g.bottom, g.right, g.bottom, stroke); break;
+            case 2: c.drawLine(g.right, g.top, g.right, g.bottom, stroke); break;
+            case 3: c.drawLine(g.left, g.top, g.left, g.bottom, stroke); break;
+            default: c.drawLine(g.left, g.top, g.right, g.top, stroke); break;
+        }
+        if (!zoneMode) return;
+        fill.setColor(Ui.GREEN);
+        c.drawCircle(hp[0], hp[1], Ui.dp(10), fill);
+        stroke.setColor(Ui.BG);
+        stroke.setStrokeWidth(Ui.dp(2.5f));
+        c.drawCircle(hp[0], hp[1], Ui.dp(8.5f), stroke);
+        txt.setTextSize(Ui.dp(12));
+        txt.setTypeface(Typeface.DEFAULT_BOLD);
+        txt.setTextAlign(Paint.Align.LEFT);
+        String label = "입구 띠: 공이 여기서 나타나야 해요 (선을 끌어 맞추기)";
+        float tw = txt.measureText(label);
+        float lx = hp[0] + Ui.dp(16), ly = hp[1] + (side == 1 ? Ui.dp(22) : -Ui.dp(12));
+        if (side >= 2) {
+            lx = side == 2 ? hp[0] + Ui.dp(16) : hp[0] - Ui.dp(16) - tw;
+            ly = hp[1] + Ui.dp(5);
+        }
+        lx = Math.max(Ui.dp(4), Math.min(getWidth() - tw - Ui.dp(4), lx));
+        tmp.set(lx - Ui.dp(6), ly - Ui.dp(15), lx + tw + Ui.dp(6), ly + Ui.dp(6));
+        fill.setColor(0xC70E1116);
+        c.drawRoundRect(tmp, Ui.dp(6), Ui.dp(6), fill);
+        txt.setColor(Ui.GREEN);
+        c.drawText(label, lx, ly, txt);
+        txt.setTextAlign(Paint.Align.CENTER);
+    }
+
     @Override
     protected void onDraw(Canvas c) {
+        drawGate(c);
         RectF z = host.zoneOnView();
         if (z != null) drawZone(c, z);
         if (debugOn && mode == MODE_LIVE) drawDebug(c);
@@ -311,7 +376,14 @@ final class OverlayView extends View {
             case MotionEvent.ACTION_DOWN: {
                 float x = e.getX(), y = e.getY();
                 float dx = x - z.right, dy = y - z.bottom;
+                float[] hp = new float[2];
+                RectF g = gateRect(hp);
                 if (dx * dx + dy * dy < Ui.dp(34) * Ui.dp(34)) drag = DRAG_SIZE;
+                else if (g != null && nearGateLine(g, x, y)) {
+                    drag = DRAG_GATE;
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                    return true;
+                }
                 else if (z.contains(x, y)) drag = DRAG_MOVE;
                 else {
                     // tap outside: move the zone's centre there
@@ -331,6 +403,12 @@ final class OverlayView extends View {
             case MotionEvent.ACTION_MOVE:
             case MotionEvent.ACTION_UP: {
                 if (drag == DRAG_NONE) return true;
+                if (drag == DRAG_GATE) {
+                    boolean done = e.getActionMasked() == MotionEvent.ACTION_UP;
+                    moveGate(e.getX(), e.getY(), z, cam, done);
+                    if (done) drag = DRAG_NONE;
+                    return true;
+                }
                 float dx = e.getX() - downX, dy = e.getY() - downY;
                 RectF r = new RectF(startRect);
                 if (drag == DRAG_MOVE) {
@@ -350,6 +428,31 @@ final class OverlayView extends View {
             default:
                 return true;
         }
+    }
+
+    private boolean nearGateLine(RectF g, float x, float y) {
+        float tol = Ui.dp(22);
+        switch (host.entrySide()) {
+            case 1: return Math.abs(y - g.bottom) < tol;
+            case 2: return Math.abs(x - g.right) < tol;
+            case 3: return Math.abs(x - g.left) < tol;
+            default: return Math.abs(y - g.top) < tol;
+        }
+    }
+
+    /** Drag the band's inner edge: it stays between a thin strip and just short of the zone. */
+    private void moveGate(float x, float y, RectF z, CameraController cam, boolean done) {
+        float l = cam.offX, t = cam.offY, w = cam.dispW, h = cam.dispH;
+        float d, max;
+        switch (host.entrySide()) {
+            case 1: d = (y - t) / h; max = (z.top - t) / h - 0.02f; break;
+            case 2: d = (x - l) / w; max = (z.left - l) / w - 0.02f; break;
+            case 3: d = (l + w - x) / w; max = (l + w - z.right) / w - 0.02f; break;
+            default: d = (t + h - y) / h; max = (t + h - z.bottom) / h - 0.02f; break;
+        }
+        d = Math.max(0.03f, Math.min(Math.max(0.03f, Math.min(0.6f, max)), d));
+        host.setGateDepth(d, done);
+        invalidate();
     }
 
     /** Keeps the rectangle inside the camera picture, then saves it. */

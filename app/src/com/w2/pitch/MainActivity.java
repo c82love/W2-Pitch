@@ -64,7 +64,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private String cam = "pitcher";
     private float[] zone; // u0,v0,u1,v1 on the camera picture, null until placed
     private boolean voiceOn = true;
-    private int sensitivity = 60;
 
     private FrameLayout root;
     private Updater updater;
@@ -155,12 +154,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         game.save(prefs);
         cam = prefs.getString("cam", "pitcher");
         voiceOn = prefs.getBoolean("voice", true);
-        sensitivity = prefs.getInt("sensitivity", 60);
+        level = prefs.getInt("level", BallDetector.LV_NORMAL);
+        judgeCross = prefs.getBoolean("judgeCross", false);
+        gateOn = prefs.getBoolean("gateOn", true);
         buttonMode = prefs.getBoolean("buttonMode", false);
         debugOn = prefs.getBoolean("debug", false);
         callVoice = prefs.getBoolean("callVoice", true);
         detector.debugOn = debugOn;
-        detector.threshold = BallDetector.thresholdFor(sensitivity);
+        applyOptions();
         loadZone();
         loadColor();
 
@@ -1052,42 +1053,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
 
-        p.addView(Ui.text(this, "공 찾는 민감도", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
-        SeekBar sb = new SeekBar(this);
-        sb.setMax(100);
-        sb.setProgress(sensitivity);
-        sb.setProgressTintList(ColorStateList.valueOf(Ui.YELLOW));
-        sb.setThumbTintList(ColorStateList.valueOf(Ui.YELLOW));
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar s, int v, boolean fromUser) {
-                sensitivity = v;
-                detector.threshold = BallDetector.thresholdFor(v);
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar s) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar s) {
-                prefs.edit().putInt("sensitivity", sensitivity).apply();
-            }
-        });
-        p.addView(sb, Ui.lpTop(-1, -2, 2));
-        p.addView(Ui.text(this, "공을 자주 놓치면 오른쪽, 엉뚱한 게 잡히면 왼쪽으로", 11, Ui.SUB, false));
-
-        p.addView(Ui.text(this, "투구 시작 방법", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
-        modeText = Ui.text(this, "", 12, Ui.SUB2, false);
-        p.addView(modeText, Ui.lpTop(-1, -2, 4));
-        modeBtn = Ui.secondary(this, "", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                setButtonMode(!buttonMode);
-            }
-        });
-        p.addView(modeBtn, Ui.lpTop(-1, Ui.dp(44), 6));
-        updateModeUi();
+        p.addView(Ui.text(this, "판정 옵션", 13, Ui.TEXT, true), Ui.lpTop(-1, -2, 16));
+        p.addView(buildOptions(true), Ui.lpTop(-1, -2, 6));
 
         p.addView(Ui.text(this, "공이 들어오는 쪽", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
         p.addView(Ui.text(this, "이쪽에서 존까지 날아온 공만 판정해요. 존 근처에서 생긴 움직임(글러브, 손)은 보지 않아요.", 11, Ui.SUB, false),
@@ -1259,8 +1226,187 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         prefs.edit().putBoolean("buttonMode", on).apply();
         detector.buttonMode = on && screen == SCR_LIVE;
         updateModeUi();
+        refreshOptions();
         updateTopButtons();
         updateChip();
+    }
+
+    // ---------------------------------------------------------------- judging options (0.8.0)
+
+    private int level;
+    private boolean judgeCross, gateOn;
+    private final ArrayList<Runnable> optRefresh = new ArrayList<Runnable>();
+
+    private interface Opt {
+        int get();
+
+        void set(int i);
+    }
+
+    private void applyOptions() {
+        detector.level = level;
+        detector.threshold = BallDetector.thresholdForLevel(level);
+        detector.judgeCross = judgeCross;
+        pushGate();
+    }
+
+    /** Entry band depth for this camera spot: part of the shown picture from the pitcher's edge (0..1). */
+    private float gateDepthPref() {
+        return prefs.getFloat("gate_" + cam, "pitcher".equals(cam) ? 0.35f : 0.15f);
+    }
+
+    /** The band is set on the screen, from the picture's edge on the pitcher's side: turn it into the camera picture. */
+    private void pushGate() {
+        if (!gateOn || camera == null || !camera.mapReady()) {
+            detector.clearGate();
+            return;
+        }
+        float d = gateDepthPref();
+        float l = camera.offX, t = camera.offY, w = camera.dispW, h = camera.dispH;
+        float x0, y0, x1, y1;
+        switch (entrySide()) {
+            case 1: x0 = l + w / 2; y0 = t; x1 = x0; y1 = t + d * h; break;
+            case 2: x0 = l; y0 = t + h / 2; x1 = l + d * w; y1 = y0; break;
+            case 3: x0 = l + w; y0 = t + h / 2; x1 = l + w - d * w; y1 = y0; break;
+            default: x0 = l + w / 2; y0 = t + h; x1 = x0; y1 = t + h - d * h; break;
+        }
+        PointF b0 = camera.toBuf(x0, y0), b1 = camera.toBuf(x1, y1);
+        float du = b1.x - b0.x, dv = b1.y - b0.y;
+        if (Math.abs(du) > Math.abs(dv)) detector.setGate(Math.abs(du), 0, b0.x < 0.5f);
+        else detector.setGate(Math.abs(dv), 1, b0.y < 0.5f);
+    }
+
+    @Override
+    public float gateDepth() {
+        return gateOn ? gateDepthPref() : -1f;
+    }
+
+    @Override
+    public void setGateDepth(float d, boolean done) {
+        prefs.edit().putFloat("gate_" + cam, d).apply();
+        pushGate();
+    }
+
+    private String optionsSummary() {
+        return (gateOn ? "입구 띠 켬" : "입구 띠 끔") + " · " + (judgeCross ? "네모 지날 때" : "잡은 자리")
+                + " · " + LEVEL_NAMES[level] + " · " + (buttonMode ? "버튼 후 4초" : "자동");
+    }
+
+    private static final String[] LEVEL_NAMES = {"엄격", "보통", "관대"};
+
+    private void setGateOn(boolean on) {
+        gateOn = on;
+        prefs.edit().putBoolean("gateOn", on).apply();
+        pushGate();
+        if (overlay != null) overlay.invalidate();
+        refreshOptions();
+    }
+
+    private void setJudgeCross(boolean on) {
+        judgeCross = on;
+        prefs.edit().putBoolean("judgeCross", on).apply();
+        detector.judgeCross = on;
+        refreshOptions();
+    }
+
+    private void setLevel(int lv) {
+        level = Math.max(0, Math.min(2, lv));
+        prefs.edit().putInt("level", level).apply();
+        applyOptions();
+        refreshOptions();
+    }
+
+    /** The four judging options as rows of buttons, with a line of help under each when hints is on. */
+    private View buildOptions(boolean hints) {
+        LinearLayout p = Ui.vbox(this);
+        addOptRow(p, "입구 띠 (공이 처음 나타나는 곳)", hints ? "켜면 이 띠에서 나타난 것만 공으로 봐요. 존 맞추기 화면의 초록 띠 안쪽 선을 끌어 넓이를 맞춰요." : null,
+                new String[]{"켬", "끔"}, new Opt() {
+                    public int get() {
+                        return gateOn ? 0 : 1;
+                    }
+
+                    public void set(int i) {
+                        setGateOn(i == 0);
+                    }
+                }, true);
+        addOptRow(p, "판정 위치", hints ? "잡은 자리: 공을 잡은 곳으로 판정(바닥 구도에 맞아요). 네모 지날 때: 날아오다 네모를 지나면 스트라이크." : null,
+                new String[]{"잡은 자리", "네모 지날 때"}, new Opt() {
+                    public int get() {
+                        return judgeCross ? 1 : 0;
+                    }
+
+                    public void set(int i) {
+                        setJudgeCross(i == 1);
+                    }
+                }, false);
+        addOptRow(p, "판정 강도", hints ? "엄격: 헛판정이 적고 가끔 놓쳐요. 관대: 놓치는 게 적고 가끔 헛판정해요." : null,
+                LEVEL_NAMES, new Opt() {
+                    public int get() {
+                        return level;
+                    }
+
+                    public void set(int i) {
+                        setLevel(i);
+                    }
+                }, false);
+        addOptRow(p, "투구 시작", hints ? "버튼 후 4초: 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초 동안만 공을 봐요." : null,
+                new String[]{"자동", "버튼 후 4초"}, new Opt() {
+                    public int get() {
+                        return buttonMode ? 1 : 0;
+                    }
+
+                    public void set(int i) {
+                        setButtonMode(i == 1);
+                    }
+                }, false);
+        return p;
+    }
+
+    private void addOptRow(LinearLayout p, String title, String hint, String[] names, final Opt o, boolean first) {
+        p.addView(Ui.text(this, title, 12, Ui.SUB, false), Ui.lpTop(-1, -2, first ? 0 : 10));
+        final Button[] bs = new Button[names.length];
+        for (int i = 0; i < names.length; i++) {
+            final int k = i;
+            bs[i] = Ui.secondary(this, names[i], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    o.set(k);
+                }
+            });
+            bs[i].setTextSize(13);
+            bs[i].setMinHeight(Ui.dp(38));
+            bs[i].setMinimumHeight(Ui.dp(38));
+        }
+        p.addView(Ui.row(this, 6, bs), Ui.lpTop(-1, Ui.dp(38), 4));
+        if (hint != null) p.addView(Ui.text(this, hint, 11, Ui.SUB, false), Ui.lpTop(-1, -2, 3));
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                int cur = o.get();
+                for (int i = 0; i < bs.length; i++) {
+                    boolean sel = i == cur;
+                    bs[i].setBackground(Ui.ripple(Ui.round(sel ? Ui.YELLOW : Ui.BTN, sel ? 0 : Ui.BORDER, 12, sel ? 0 : 1)));
+                    bs[i].setTextColor(sel ? Ui.DARK_TEXT : Ui.TEXT);
+                    bs[i].setTypeface(sel ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+                }
+            }
+        };
+        optRefresh.add(r);
+        r.run();
+    }
+
+    private void refreshOptions() {
+        for (Runnable r : optRefresh) r.run();
+    }
+
+    private void showOptionsDialog() {
+        View v = buildOptions(false);
+        v.setPadding(Ui.dp(20), Ui.dp(12), Ui.dp(20), Ui.dp(4));
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("판정 옵션")
+                .setView(scroll(v, false))
+                .setPositiveButton("닫기", null)
+                .show();
     }
 
     private void updateModeUi() {
@@ -1411,7 +1557,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void showLiveMenu(View anchor) {
         String[] items = {"기록 보기", "존·확대 다시 맞추기",
-                buttonMode ? "투구 시작: 자동으로 바꾸기" : "투구 시작: 리모컨 버튼으로 바꾸기",
+                "판정 옵션: " + optionsSummary(),
                 "다른 폰으로 보기·리모컨",
                 "감지 확인 모드: " + (debugOn ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
                 "판정 외치기: " + (callVoice ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
@@ -1425,7 +1571,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         switch (which) {
                             case 0: showStats(); break;
                             case 1: openCamScreen(SCR_ZONE); break;
-                            case 2: setButtonMode(!buttonMode); break;
+                            case 2: showOptionsDialog(); break;
                             case 3: showRemoteDialog(); break;
                             case 4:
                                 debugOn = !debugOn;
@@ -1924,7 +2070,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         float[] c = camera.crop();
         sb.append(String.format(Locale.US, ",\"crop\":[%.4f,%.4f,%.4f,%.4f]", c[0], c[1], c[2], c[3]));
         if (zone != null) sb.append(String.format(Locale.US, ",\"zoneField\":[%.4f,%.4f,%.4f,%.4f]", zone[0], zone[1], zone[2], zone[3]));
-        sb.append(",\"sens\":").append(sensitivity);
         sb.append(",\"entrySide\":").append(prefs.getInt("entry_" + cam, "pitcher".equals(cam) ? 0 : 1));
         sb.append(',').append(detector.settingsJson());
         sb.append(",\"units\":\"zone, c[x,y], at, u,v: 0..1 of the analysed picture (same as the video); t: camera timestamp ns\"");
@@ -2131,6 +2276,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.post(new Runnable() {
             @Override
             public void run() {
+                if (a.startsWith("o_") && a.length() == 4) {
+                    int v = a.charAt(3) - '0';
+                    switch (a.charAt(2)) {
+                        case 'g': setGateOn(v == 1); break;
+                        case 'j': setJudgeCross(v == 1); break;
+                        case 'l': setLevel(v); break;
+                        case 'b': setButtonMode(v == 1); break;
+                        default: break;
+                    }
+                    return;
+                }
                 if (screen != SCR_LIVE) return;
                 if ("arm".equals(a)) armPitch();
                 else if ("flip".equals(a)) flipLastCall();
@@ -2206,6 +2362,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"tot\":").append(RemoteServer.q("투구 " + t.total + " · 스트라이크 " + ratio + " · 삼진 " + t.k + " · 볼넷 " + t.bb));
         sb.append(",\"any\":").append(!cur.isEmpty());
         sb.append(",\"bm\":").append(buttonMode);
+        sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(']');
         sb.append(",\"arm\":").append(String.format(Locale.US, "%.1f", detector.armLeft));
         sb.append(",\"rec\":").append(testLog != null);
         if (testLog != null) sb.append(",\"recs\":").append((System.currentTimeMillis() - testLog.startedAt) / 1000);
@@ -2524,6 +2681,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         PointF a = camera.fieldToBuf(zone[0], zone[1]);
         PointF b = camera.fieldToBuf(zone[2], zone[3]);
         detector.setZone(a.x, a.y, b.x, b.y);
+        pushGate();
         // which way the pitcher is, turned from the screen into the camera picture
         if (camera.mapReady()) {
             RectF z = zoneOnView();
