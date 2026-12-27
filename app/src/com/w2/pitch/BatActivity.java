@@ -89,6 +89,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private int tvLagMs = -1;  // -1 = not measured yet
     private float plateX = 0.5f, zTop = 0.35f, zBot = 0.65f;
     private boolean pitcherLeft = true, flip;
+    /** 1.0.2: true = the whole bat is one colour (no tape needed); false = tape on the bat tip */
+    private boolean wholeBat = true;
     private final BatPitch.Maker maker = new BatPitch.Maker();
 
     static final int[] COUNTS = {10, 20, 30, 0};
@@ -342,6 +344,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         zBot = prefs.getFloat("bat_zb", 0.65f);
         pitcherLeft = prefs.getBoolean("bat_pLeft", true);
         flip = prefs.getBoolean("bat_flip", false);
+        wholeBat = prefs.getBoolean("bat_whole", true);
+        tracker.wholeBat = wholeBat;
         maker.speedLevel = prefs.getInt("bat_speed", 1);
         maker.speedAdd = prefs.getInt("bat_speedAdd", 0);
         int k = prefs.getInt("bat_kinds", 7);
@@ -395,11 +399,30 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 .putBoolean("bat_rhb", rhb).putBoolean("bat_preview", previewKind).putBoolean("bat_inset", showInset)
                 .putInt("bat_pitcher", pitcherKind).putInt("bat_aux", auxKind)
                 .putFloat("bat_plateX", plateX).putFloat("bat_zt", zTop).putFloat("bat_zb", zBot)
-                .putBoolean("bat_pLeft", pitcherLeft).putBoolean("bat_flip", flip)
+                .putBoolean("bat_pLeft", pitcherLeft).putBoolean("bat_flip", flip).putBoolean("bat_whole", wholeBat)
                 .putInt("bat_speed", maker.speedLevel).putInt("bat_speedAdd", maker.speedAdd)
                 .putInt("bat_kinds", k).putString("bat_order", o.toString())
                 .putFloat("bat_auxIn", auxIn).putFloat("bat_auxOut", auxOut).apply();
         maker.useOrder = pickMode == 1;
+        tracker.wholeBat = wholeBat;
+    }
+
+    /** the plate line is white when the bat itself is yellow-ish, so the two are not mixed up */
+    private String lineWord() {
+        return wholeBat ? "흰" : "노란";
+    }
+
+    private int lineColor() {
+        return wholeBat ? 0xFFFFFFFF : Ui.YELLOW;
+    }
+
+    /** what the camera looks for, in words */
+    private String batWord() {
+        return wholeBat ? "배트" : "테이프";
+    }
+
+    private String tapWhat() {
+        return wholeBat ? "화면에서 배트(색이 잘 보이는 가운데쯤)를 눌러 주세요" : "화면에서 배트 끝 테이프를 눌러 주세요";
     }
 
     // ---------------------------------------------------------------- small ui helpers
@@ -554,7 +577,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }));
         head.addView(back, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
         a.addView(head);
-        a.addView(Ui.text(this, "TV에 가상 투수가 던지고, 옆 폰 카메라가 배트 끝 테이프를 봐요", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 2));
+        a.addView(Ui.text(this, "TV에 가상 투수가 던지고, 옆 폰 카메라가 배트를 봐요", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 2));
 
         a.addView(optRow("진행 방식", seg(new String[]{"정해진 개수", "타석 대결"}, mode, new Pick() {
             public void pick(int i) {
@@ -644,6 +667,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         dl.leftMargin = Ui.dp(4);
         pr.addView(deco, dl);
         b.addView(optRow("투수 모습", pr));
+        b.addView(optRow("배트 보기", seg(new String[]{"배트 전체 색", "끝 테이프"}, wholeBat ? 0 : 1, new Pick() {
+            public void pick(int i) {
+                boolean w = i == 0;
+                if (w != wholeBat) {
+                    wholeBat = w;
+                    tracker.setColor(0, 0, 0); // the colour to look for changes too: pick it again
+                    prefs.edit().remove("bat_cy").remove("bat_cu").remove("bat_cv").apply();
+                }
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
         b.addView(optRow("보조 카메라", seg(new String[]{"없음", "포수 자리", "바닥"}, auxKind, new Pick() {
             public void pick(int i) {
                 auxKind = i;
@@ -706,7 +741,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }));
         go.setTextSize(17);
         b.addView(go, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 12));
-        TextView note = Ui.text(this, "배트 끝에 형광 테이프(주황·연두·분홍)를 감아 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요.", 11, Ui.SUB, false);
+        TextView note = Ui.text(this, wholeBat ? "배트 전체가 한 색(노랑 등)이면 그대로 써요. 방 안에 같은 색 물건은 치워 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요."
+                : "배트 끝에 형광 테이프(주황·연두·분홍)를 감아 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요.", 11, Ui.SUB, false);
         b.addView(note, Ui.lpTop(-1, -2, 6));
 
         View v;
@@ -1129,7 +1165,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, "노란 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자 위아래를 타자 무릎~가슴 높이에 맞춘 뒤 아래 안내를 따라 폰 자리를 맞춰요. 배트 끝 테이프를 화면에서 누르면 색을 잡아요.",
+        TextView help = Ui.text(this, lineWord() + " 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자 위아래를 타자 무릎~가슴 높이에 맞춰요. 회색 사람 그림처럼 서면 돼요. "
+                        + (wholeBat ? "배트를 화면에서 누르면 색을 잡아요." : "배트 끝 테이프를 화면에서 누르면 색을 잡아요."),
                 12, Ui.TEXT, false);
         help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
         help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
@@ -1149,10 +1186,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
         bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
-        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : "테이프 색 잡기", click(new Runnable() {
+        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : batWord() + " 색 잡기", click(new Runnable() {
             public void run() {
                 pickColorNext = true;
-                toast("화면에서 배트 끝 테이프를 눌러 주세요");
+                toast(tapWhat());
             }
         }));
         Button sideB = Ui.secondary(this, pitcherLeft ? "공 오는 쪽: 왼쪽" : "공 오는 쪽: 오른쪽", click(new Runnable() {
@@ -1225,10 +1262,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         public void run() {
             if (screen != S_SIDE || sideInfo == null) return;
             String s;
-            if (!tracker.hasColor()) s = "테이프 색을 아직 안 잡았어요";
-            else if (tracker.found) s = "테이프 보여요" + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
+            if (!tracker.hasColor()) s = batWord() + " 색을 아직 안 잡았어요";
+            else if (tracker.found) s = batWord() + " 보여요" + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
                     ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
-            else s = "테이프가 안 보여요";
+            else s = batWord() + (wholeBat ? "가" : "가") + " 안 보여요";
             sideInfo.setText(s);
             sideInfo.setTextColor(tracker.found ? Ui.GREEN : Ui.YELLOW);
             overlay.invalidate();
@@ -1270,7 +1307,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(lw);
             if (screen == S_AUX) {
-                p.setColor(Ui.YELLOW);
+                p.setColor(lineColor());
                 c.drawLine(sx(auxIn), sy(0), sx(auxIn), sy(1), p);
                 p.setColor(0xFF6FB3FF);
                 c.drawLine(sx(auxOut), sy(0), sx(auxOut), sy(1), p);
@@ -1282,7 +1319,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     c.drawLine(sx(mid), sy(0.3f), sx(mid), sy(0.7f), p);
                 }
             } else {
-                p.setColor(Ui.YELLOW);
+                p.setColor(lineColor());
                 c.drawLine(sx(plateX), sy(0), sx(plateX), sy(1), p);
                 // zone height beside the line
                 float zw = small ? camera.dispW * 0.08f : Ui.dp(70);
@@ -1293,7 +1330,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     p.setStyle(Paint.Style.FILL);
                     c.drawCircle(sx(plateX), sy(zTop), Ui.dp(9), p);
                     c.drawCircle(sx(plateX), sy(zBot), Ui.dp(9), p);
-                    p.setColor(Ui.YELLOW);
+                    p.setColor(lineColor());
                     c.drawCircle(sx(plateX), sy(0.5f * (zTop + zBot)) + Ui.dp(60), Ui.dp(9), p);
                     tp.setTextAlign(Paint.Align.CENTER);
                     float ax = pitcherLeft ? sx(0) + Ui.dp(60) : sx(1) - Ui.dp(60);
@@ -1303,6 +1340,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
             if (!small) drawGuide(c);
             // the tape
+            if (tracker.found && tracker.wholeBat && tracker.gripFound) {
+                float[] a = orient(tracker.u, tracker.v), g = orient(tracker.gripU, tracker.gripV);
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(0xCCFF3D9A);
+                p.setStrokeWidth(small ? 2 : Ui.dp(3));
+                c.drawLine(sx(g[0]), sy(g[1]), sx(a[0]), sy(a[1]), p);
+            }
             if (tracker.found) {
                 float[] pq = orient(tracker.u, tracker.v);
                 p.setStyle(Paint.Style.FILL);
@@ -1380,6 +1424,33 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private static float clamp(float v, float lo, float hi) {
         return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** the upright picture point (0..1) back to the camera buffer */
+    private float[] unorient(float p, float q) {
+        switch (camera.rot) {
+            case 90: return new float[]{q, 1 - p};
+            case 180: return new float[]{1 - p, 1 - q};
+            case 270: return new float[]{1 - q, p};
+            default: return new float[]{p, q};
+        }
+    }
+
+    /** Whole-bat mode: the batter's chest, so the far end of the bat is the tip. Camera thread. */
+    private void setAnchor() {
+        if (!tracker.wholeBat || camera.dispW <= 0 || camera.dispH <= 0) return;
+        float p, q;
+        if (screen == S_AUX) {
+            p = auxIn - (auxOut - auxIn) * 0.8f;
+            q = 0.5f;
+        } else {
+            float zh = (zBot - zTop) * camera.dispH;
+            p = plateX + (pitcherLeft ? 1 : -1) * 0.5f * zh / camera.dispW;
+            q = zTop;
+        }
+        float[] b = unorient(p, q);
+        tracker.anchorU = b[0];
+        tracker.anchorV = b[1];
     }
 
     /** camera buffer point to the upright picture as shown (0..1) */
@@ -1498,7 +1569,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             if (span > 0.6f) return "폰이 너무 가까워요. 홈플레이트에서 1~1.5m 뒤로 떨어져 주세요";
             if (span < 0.12f) return "폰이 너무 멀어요. 홈플레이트 몸쪽·바깥 선이 더 벌어지게 가까이 와 주세요";
             if (mid < 0.3f || mid > 0.7f) return "홈플레이트가 화면 가운데 오게 폰 방향을 돌려 주세요";
-            if (!tracker.hasColor()) return "자리 좋아요. 이제 배트 끝 테이프 색을 잡아 주세요";
+            if (!tracker.hasColor()) return "자리 좋아요. 이제 " + (wholeBat ? "배트" : "배트 끝 테이프") + " 색을 잡아 주세요";
             ok[0] = true;
             return floor ? "보조 카메라(바닥) 자리 좋아요" : "보조 카메라(포수 자리) 자리 좋아요";
         }
@@ -1510,13 +1581,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (plateX - reach < -0.03f || plateX + reach > 1.03f || zh > 0.5f)
             return "배트가 화면 밖으로 나갈 수 있어요. 타자에서 조금 더 멀리(2.5~3m) 놓아 주세요";
         if (zh < 0.15f) return "타자가 너무 작게 보여요. 조금 더 가까이(2.5m 안쪽) 놓아 주세요";
-        if (plateX < 0.3f || plateX > 0.7f) return "노란 홈플레이트 선이 화면 가운데쯤 오게 폰 방향을 돌려 주세요";
+        if (plateX < 0.3f || plateX > 0.7f) return lineWord() + " 홈플레이트 선이 화면 가운데쯤 오게 폰 방향을 돌려 주세요";
         float d = ((zTop + zBot) / 2f - 0.5f) / Math.max(0.05f, zh);
         if (d < -0.5f) return "존 가운데가 파란 높이선보다 위예요. 폰을 조금 올려 주세요";
         if (d > 0.5f) return "존 가운데가 파란 높이선보다 아래예요. 폰을 조금 내려 주세요";
-        if (!tracker.hasColor()) return "자리 좋아요. 이제 배트 끝 테이프 색을 잡아 주세요";
+        if (!tracker.hasColor()) return "자리 좋아요. 이제 " + (wholeBat ? "배트" : "배트 끝 테이프") + " 색을 잡아 주세요";
         ok[0] = true;
-        return "폰 자리 좋아요. 타자는 노란 선 뒤(포수 쪽) 상자 안에 서요";
+        return "폰 자리 좋아요. 타자는 회색 사람 그림 자리에 서요";
     }
 
     /** How far the bat tip can go either side of the plate line, as a share of the picture width (about 1.1 m; the zone is about 0.6 m). */
@@ -1559,12 +1630,29 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             c.drawText(lvl ? "수평 OK" : "수평 " + Math.round(Math.abs(rollDeg)) + "°", cx, cy + Ui.dp(22), gt);
             gt.setTextAlign(Paint.Align.LEFT);
         }
-        if (screen == S_AUX) return;
+        if (screen == S_AUX) {
+            if (auxKind == 1) {
+                // a rough batter beyond the inside line, feet near the bottom
+                float span = Math.abs(auxOut - auxIn) * w;
+                float bxp = x0 + (auxIn - (auxOut - auxIn) * 0.8f) * w;
+                float H = Math.min(h * 0.9f, span * 3.7f);
+                drawBatter(c, bxp, y0 + h * 0.95f, H, 0, "타자 (대략)");
+            }
+            return;
+        }
         float zh = (zBot - zTop) * h;
         float px = x0 + plateX * w;
-        // where the batter stands: behind the plate line (catcher side)
+        int dir = pitcherLeft ? 1 : -1; // toward the catcher
+        // a person shape, sized so the green box runs knee to chest
+        float H = zh / 0.44f;
+        float bcx = px + dir * 0.5f * zh;
+        float floorY = y0 + zBot * h + 0.28f * H;
+        drawBatter(c, bcx, floorY, H, dir, null);
+        gp.setStrokeWidth(Ui.dp(1.5f));
+        gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
+        // where the batter stands: around the person shape, just behind the plate line
         float boxW = zh * 1.3f;
-        float bl = pitcherLeft ? px : px - boxW, br = pitcherLeft ? px + boxW : px;
+        float bl = bcx - boxW / 2f, br = bcx + boxW / 2f;
         float bt = y0 + zTop * h - zh * 1.2f, bb = y0 + zBot * h + zh * 0.9f;
         gp.setStrokeWidth(Ui.dp(1.5f));
         gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
@@ -1584,6 +1672,54 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         gp.setPathEffect(null);
     }
 
+    private final Paint sil = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /**
+     * A see-through grey person in a batting stance, facing the camera: where and how big the batter
+     * should look. dir points to the catcher side, where the hands and bat go (0 = bat straight up).
+     */
+    private void drawBatter(Canvas c, float cx, float floorY, float H, int dir, String label) {
+        float top = floorY - H;
+        int save = c.saveLayerAlpha(null, 110);
+        sil.setColor(0xFFB8C0CC);
+        sil.setStyle(Paint.Style.FILL);
+        sil.setStrokeCap(Paint.Cap.ROUND);
+        sil.setStrokeJoin(Paint.Join.ROUND);
+        // head
+        c.drawCircle(cx, top + 0.065f * H, 0.062f * H, sil);
+        // body: shoulders to hips
+        android.graphics.Path b = new android.graphics.Path();
+        float sy = top + 0.17f * H, hy = top + 0.50f * H;
+        b.moveTo(cx - 0.12f * H, sy);
+        b.lineTo(cx + 0.12f * H, sy);
+        b.lineTo(cx + 0.09f * H, hy);
+        b.lineTo(cx - 0.09f * H, hy);
+        b.close();
+        c.drawPath(b, sil);
+        sil.setStyle(Paint.Style.STROKE);
+        // legs: feet apart, knees a little bent
+        sil.setStrokeWidth(0.075f * H);
+        float ky = top + 0.74f * H;
+        c.drawLine(cx - 0.06f * H, hy, cx - 0.13f * H, ky, sil);
+        c.drawLine(cx - 0.13f * H, ky, cx - 0.16f * H, floorY - 0.02f * H, sil);
+        c.drawLine(cx + 0.06f * H, hy, cx + 0.13f * H, ky, sil);
+        c.drawLine(cx + 0.13f * H, ky, cx + 0.16f * H, floorY - 0.02f * H, sil);
+        // arms to the hands at the back shoulder
+        sil.setStrokeWidth(0.055f * H);
+        float hx = cx + dir * 0.13f * H, hdy = top + 0.21f * H;
+        if (dir == 0) hx = cx;
+        c.drawLine(cx - 0.11f * H, sy + 0.02f * H, hx, hdy, sil);
+        c.drawLine(cx + 0.11f * H, sy + 0.02f * H, hx, hdy, sil);
+        // the bat, held up and back
+        sil.setStrokeWidth(0.035f * H);
+        c.drawLine(hx, hdy, hx + dir * 0.16f * H, hdy - 0.36f * H, sil);
+        c.restoreToCount(save);
+        gt.setColor(0xDDE0E6EE);
+        gt.setTextAlign(Paint.Align.CENTER);
+        if (label != null) c.drawText(label, cx, Math.max(camera.offY + Ui.dp(14), top - Ui.dp(4)), gt);
+        gt.setTextAlign(Paint.Align.LEFT);
+    }
+
     // ---------------------------------------------------------------- camera frames (camera thread)
 
     @Override
@@ -1591,13 +1727,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         long ts = image.getTimestamp();
         long now = System.nanoTime();
         long t = camToNano(ts, now);
+        setAnchor();
         boolean took = tracker.process(image, ts);
         if (took) {
             final float[] c = tracker.color();
             ui.post(new Runnable() {
                 public void run() {
                     prefs.edit().putFloat("bat_cy", c[0]).putFloat("bat_cu", c[1]).putFloat("bat_cv", c[2]).apply();
-                    toast("테이프 색을 잡았어요");
+                    toast(batWord() + " 색을 잡았어요");
                     if (screen == S_SIDE) showSide();
                     else if (screen == S_AUX) showAux();
                 }
@@ -2022,8 +2159,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private void startSession() {
         if (!tracker.hasColor()) {
             new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                    .setTitle("테이프 색을 먼저 잡아 주세요")
-                    .setMessage("'테이프 색 잡기'를 누르고 화면에서 배트 끝 테이프를 눌러 주세요. 색을 알아야 스윙을 볼 수 있어요.")
+                    .setTitle(batWord() + " 색을 먼저 잡아 주세요")
+                    .setMessage("'" + batWord() + " 색 잡기'를 누르고 " + tapWhat().replace("눌러 주세요", "눌러 주세요.") + " 색을 알아야 스윙을 볼 수 있어요.")
                     .setPositiveButton("확인", null)
                     .show();
             return;
@@ -2799,7 +2936,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, "보조 카메라 · " + (auxKind == 2 ? "바닥" : "포수 자리") + " · 노란 선을 홈플레이트 몸쪽 끝, 파란 선을 바깥쪽 끝에 맞춰요. 영상은 안 보내고 결과만 보내요.",
+        TextView help = Ui.text(this, "보조 카메라 · " + (auxKind == 2 ? "바닥" : "포수 자리") + " · " + lineWord() + " 선을 홈플레이트 몸쪽 끝, 파란 선을 바깥쪽 끝에 맞춰요. 영상은 안 보내고 결과만 보내요.",
                 12, Ui.TEXT, false);
         help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
         help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
@@ -2817,10 +2954,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         LinearLayout bar = new LinearLayout(this);
         bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
         bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
-        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : "테이프 색 잡기", click(new Runnable() {
+        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : batWord() + " 색 잡기", click(new Runnable() {
             public void run() {
                 pickColorNext = true;
-                toast("화면에서 배트 끝 테이프를 눌러 주세요");
+                toast(tapWhat());
             }
         }));
         Button swapB = Ui.secondary(this, "선 바꾸기", click(new Runnable() {
@@ -2876,7 +3013,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private void refreshAux() {
         if (auxStatus == null || screen != S_AUX) return;
         String s = (auxLinked ? "타격 폰 연결됨" : "타격 폰 연결 안 됨") + " · 보낸 스윙 " + auxSent + (auxLast.isEmpty() ? "" : " · " + auxLast)
-                + (tracker.hasColor() ? (tracker.found ? " · 테이프 보임" : " · 테이프 안 보임") : " · 색을 잡아 주세요");
+                + (tracker.hasColor() ? (tracker.found ? " · " + batWord() + " 보임" : " · " + batWord() + " 안 보임") : " · 색을 잡아 주세요");
         auxStatus.setText(s);
         auxStatus.setTextColor(auxLinked ? Ui.GREEN : Ui.YELLOW);
         overlay.invalidate();

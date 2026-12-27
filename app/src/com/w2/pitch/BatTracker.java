@@ -28,6 +28,11 @@ final class BatTracker {
     volatile float u, v;
     volatile int strength;
     volatile float luma;
+    /** 1.0.2: the whole bat is one colour. Then u, v is the end of the coloured patch farthest from the anchor (the batter's body), grip the nearest end. */
+    volatile boolean wholeBat;
+    volatile float anchorU = 0.5f, anchorV = 0.5f;
+    volatile float gripU, gripV;
+    volatile boolean gripFound;
     /** 32 x 24 average brightness, for the TV lag test */
     final float[] cellLuma = new float[CELLS];
 
@@ -153,6 +158,10 @@ final class BatTracker {
                 masked[i] = false;
             }
         }
+        if (wholeBat) {
+            wholeBatResult(w, h, ts);
+            return took;
+        }
         int best = -1, bestScore = 0, near = -1, nearScore = 0;
         boolean havePrev = prevU >= 0 && ts - prevTs < 150_000_000L;
         for (int cy = 0; cy < GH; cy++) {
@@ -216,6 +225,106 @@ final class BatTracker {
         prevV = v;
         prevTs = ts;
         return took;
+    }
+
+    private final int[] comp = new int[CELLS];
+    private final int[] stack = new int[CELLS];
+
+    /**
+     * Whole-bat mode: group the matching cells into patches that touch, take the patch nearest the
+     * last bat (or the biggest), and read its two ends along the line from the batter's body:
+     * the far end is the tip, the near end the grip.
+     */
+    private void wholeBatResult(int w, int h, long ts) {
+        java.util.Arrays.fill(comp, 0);
+        int nComp = 0, bestC = 0;
+        float bestScore = 0;
+        boolean havePrev = prevU >= 0 && ts - prevTs < 150_000_000L;
+        float ax = anchorU * w, ay = anchorV * h;
+        for (int start = 0; start < CELLS; start++) {
+            if (comp[start] != 0 || count[start] < 2 || masked[start]) continue;
+            nComp++;
+            int sp = 0, total = 0;
+            float nearest = 1e9f;
+            stack[sp++] = start;
+            comp[start] = nComp;
+            while (sp > 0) {
+                int i = stack[--sp];
+                total += count[i];
+                if (havePrev && count[i] > 0) {
+                    float dx = sumX[i] / count[i] / w - prevU, dy = sumY[i] / count[i] / h - prevV;
+                    nearest = Math.min(nearest, dx * dx + dy * dy);
+                }
+                int cx = i % GW, cy = i / GW;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int yy = cy + dy;
+                    if (yy < 0 || yy >= GH) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = cx + dx;
+                        if (xx < 0 || xx >= GW) continue;
+                        int j = yy * GW + xx;
+                        if (comp[j] == 0 && count[j] >= 2 && !masked[j]) {
+                            comp[j] = nComp;
+                            stack[sp++] = j;
+                        }
+                    }
+                }
+            }
+            float score = total;
+            if (havePrev && nearest < 0.25f * 0.25f) score *= 2.5f; // keep following the same bat
+            if (score > bestScore) {
+                bestScore = score;
+                bestC = nComp;
+            }
+        }
+        int total = 0;
+        float dMax = -1, dMin = 1e18f;
+        if (bestC != 0) {
+            for (int i = 0; i < CELLS; i++) {
+                if (comp[i] != bestC) continue;
+                total += count[i];
+                float x = sumX[i] / count[i], y = sumY[i] / count[i];
+                float d = (x - ax) * (x - ax) + (y - ay) * (y - ay);
+                dMax = Math.max(dMax, d);
+                dMin = Math.min(dMin, d);
+            }
+        }
+        if (bestC == 0 || total < 6) {
+            found = false;
+            gripFound = false;
+            strength = 0;
+            return;
+        }
+        // the ends: cells within about one and a half cells of the farthest / nearest distance
+        float cell = 1.5f * Math.max(w / (float) GW, h / (float) GH);
+        float fMax = (float) Math.sqrt(dMax), fMin = (float) Math.sqrt(dMin);
+        float tx = 0, ty0 = 0, gx = 0, gy = 0;
+        int tn = 0, gn = 0;
+        for (int i = 0; i < CELLS; i++) {
+            if (comp[i] != bestC) continue;
+            float x = sumX[i] / count[i], y = sumY[i] / count[i];
+            float d = (float) Math.sqrt((x - ax) * (x - ax) + (y - ay) * (y - ay));
+            if (d >= fMax - cell) {
+                tx += sumX[i];
+                ty0 += sumY[i];
+                tn += count[i];
+            }
+            if (d <= fMin + cell) {
+                gx += sumX[i];
+                gy += sumY[i];
+                gn += count[i];
+            }
+        }
+        u = tx / tn / w;
+        v = ty0 / tn / h;
+        gripU = gx / gn / w;
+        gripV = gy / gn / h;
+        gripFound = fMax - fMin > 2 * cell;
+        strength = total;
+        found = true;
+        prevU = u;
+        prevV = v;
+        prevTs = ts;
     }
 
     /** colour around the tap: the most colourful half of the pixels in a small square */
