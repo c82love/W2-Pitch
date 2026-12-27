@@ -378,7 +378,43 @@ final class BallDetector {
         }
     }
 
+    /**
+     * 0.8.4: one plane of a camera picture, from the camera's own picture (Image) or, in the
+     * 120-frame mode, from the graphics chip's copy of the preview.
+     */
+    static final class Plane {
+        final ByteBuffer buf;
+        final int rowStride, pixelStride;
+
+        Plane(ByteBuffer buf, int rowStride, int pixelStride) {
+            this.buf = buf;
+            this.rowStride = rowStride;
+            this.pixelStride = pixelStride;
+        }
+
+        ByteBuffer getBuffer() {
+            return buf;
+        }
+
+        int getRowStride() {
+            return rowStride;
+        }
+
+        int getPixelStride() {
+            return pixelStride;
+        }
+    }
+
+    private final Plane[] imgPlanes = new Plane[3];
+
     void process(Image img) {
+        Image.Plane[] ip = img.getPlanes();
+        for (int i = 0; i < 3; i++) imgPlanes[i] = new Plane(ip[i].getBuffer(), ip[i].getRowStride(), ip[i].getPixelStride());
+        process(imgPlanes, img.getWidth(), img.getHeight(), img.getTimestamp());
+    }
+
+    /** Planes are Y, U, V; U and V at half the width and height, like the camera's YUV 4:2:0 picture. */
+    void process(Plane[] planes, int imgW, int imgH, long timestamp) {
         if (resetRequested) {
             resetRequested = false;
             frames = 0;
@@ -389,9 +425,8 @@ final class BallDetector {
             holdQuiet = false;
             clearBusy();
         }
-        Image.Plane[] planes = img.getPlanes();
-        int fw = img.getWidth() / 2;
-        int fh = img.getHeight() / 2;
+        int fw = imgW / 2;
+        int fh = imgH / 2;
         if (fw != w || fh != h || cur == null) {
             w = fw;
             h = fh;
@@ -410,13 +445,13 @@ final class BallDetector {
         Snap sn = snap;
         if (sn != null) {
             snap = null;
-            sn.onSnap(fullLuma(planes[0], img.getWidth(), img.getHeight()), img.getWidth(), img.getHeight());
+            sn.onSnap(fullLuma(planes[0], imgW, imgH), imgW, imgH);
         }
 
         if (sampleU >= 0) sampleColor(planes);
 
         frames++;
-        long now = img.getTimestamp();
+        long now = timestamp;
         lastNow = now;
         if (armRequested) {
             armRequested = false;
@@ -520,7 +555,7 @@ final class BallDetector {
         cur = t;
     }
 
-    private void readLuma(Image.Plane p) {
+    private void readLuma(Plane p) {
         ByteBuffer buf = p.getBuffer();
         int rs = p.getRowStride();
         int ps = p.getPixelStride();
@@ -540,7 +575,7 @@ final class BallDetector {
         }
     }
 
-    private static byte[] fullLuma(Image.Plane p, int fw, int fh) {
+    private static byte[] fullLuma(Plane p, int fw, int fh) {
         ByteBuffer buf = p.getBuffer();
         int rs = p.getRowStride(), ps = p.getPixelStride(), cap = buf.capacity();
         byte[] out = new byte[fw * fh];
@@ -560,14 +595,14 @@ final class BallDetector {
         return out;
     }
 
-    private static int at(Image.Plane p, int x, int y) {
+    private static int at(Plane p, int x, int y) {
         ByteBuffer b = p.getBuffer();
         int i = y * p.getRowStride() + x * p.getPixelStride();
         if (i < 0 || i >= b.capacity()) return 128;
         return b.get(i) & 0xff;
     }
 
-    private void sampleColor(Image.Plane[] planes) {
+    private void sampleColor(Plane[] planes) {
         int cx = Math.round(sampleU * (w - 1));
         int cy = Math.round(sampleV * (h - 1));
         sampleU = -1;
@@ -609,7 +644,7 @@ final class BallDetector {
         cb.onColorSampled(ballY, ballU, ballV);
     }
 
-    private boolean colorMatches(Image.Plane[] planes, int x, int y, int lum) {
+    private boolean colorMatches(Plane[] planes, int x, int y, int lum) {
         return near(at(planes[1], x, y), at(planes[2], x, y), lum, ballY, ballU, ballV);
     }
 
@@ -623,7 +658,7 @@ final class BallDetector {
         return chroma < 40 && Math.abs(lum - cy) < 50;
     }
 
-    private boolean ignoredColor(Image.Plane[] planes, int x, int y, int lum) {
+    private boolean ignoredColor(Plane[] planes, int x, int y, int lum) {
         int n = ignN;
         if (n == 0) return false;
         int u = at(planes[1], x, y), v = at(planes[2], x, y);
@@ -865,7 +900,7 @@ final class BallDetector {
     private final boolean[] cCol = new boolean[MAXC];
     private int nc;
 
-    private void detect(Image.Plane[] planes, long now) {
+    private void detect(Plane[] planes, long now) {
         if (!geometry()) return;
         int thr = threshold;
         dbg[0] = (float) rx0 / w;
@@ -1363,6 +1398,73 @@ final class BallDetector {
 
     /** The last call was a guess (the ball was seen only briefly). */
     volatile boolean lastEstimated;
+    /** 0.8.4: the last call's ball hit the floor before the zone (one bounce): always a ball. */
+    volatile boolean lastBounce;
+    /**
+     * 0.8.4, side camera phone only: judge where the flight crosses the middle of the box along the
+     * way it flies (the plate seen from the side), worked out between frames, so 30 fps is enough.
+     */
+    volatile boolean sideJudge;
+
+    /**
+     * One bounce: seen from the side (the ball crossing the picture sideways), a thrown ball only ever
+     * falls faster, so its lowest point is at the end. A ball that goes down, then clearly back up, and
+     * turns before reaching the zone, hit the floor. Returns false for flights that come at the camera
+     * or straight away from it (up or down the picture), where up and down mix with near and far.
+     */
+    static boolean bounced(List<float[]> p, float zcx, float zcy, float ex, float ey, float halfAlong, float zh, float ballD) {
+        int n = p.size();
+        if (n < 5 || Math.abs(ex) < Math.abs(ey) * 1.5f) return false;
+        int k = -1;
+        float maxY = -1e9f;
+        for (int i = 1; i <= n - 2; i++) {
+            if (p.get(i)[1] > maxY) {
+                maxY = p.get(i)[1];
+                k = i;
+            }
+        }
+        if (k < 1) return false;
+        float minBefore = 1e9f, minAfter = 1e9f;
+        for (int i = 0; i < k; i++) minBefore = Math.min(minBefore, p.get(i)[1]);
+        for (int i = k + 1; i < n; i++) minAfter = Math.min(minAfter, p.get(i)[1]);
+        float need = Math.max(ballD, zh * 0.12f);
+        float drop = maxY - minBefore, rise = maxY - minAfter;
+        if (drop < need || rise < need) return false;
+        if (n - 1 - k < 2 && rise < need * 2f) return false;
+        float[] q = p.get(k), e = p.get(n - 1);
+        float alongK = (q[0] - zcx) * ex + (q[1] - zcy) * ey;
+        float alongE = (e[0] - zcx) * ex + (e[1] - zcy) * ey;
+        // turned up before the zone, then kept going toward it
+        return alongK > halfAlong * 0.5f && alongE < alongK;
+    }
+
+    /** Side camera: where the flight crosses the box's middle along its way, between frames if need be. */
+    private float[] sideCross(float zcx, float zcy, float ex, float ey, float halfAlong) {
+        int n = pts.size();
+        float prevA = Float.NaN;
+        for (int i = 0; i < n; i++) {
+            float[] q = pts.get(i);
+            float a = (q[0] - zcx) * ex + (q[1] - zcy) * ey;
+            if (i == 0 && a <= 0) return new float[]{q[0], q[1]};
+            if (i > 0 && prevA > 0 && a <= 0) {
+                float[] o = pts.get(i - 1);
+                float f = prevA / (prevA - a);
+                return new float[]{o[0] + (q[0] - o[0]) * f, o[1] + (q[1] - o[1]) * f};
+            }
+            prevA = a;
+        }
+        // lost just before the middle: carry the last step on (no further than two box halves)
+        if (n >= 2 && prevA > 0 && prevA < halfAlong * 2f) {
+            float[] o = pts.get(n - 2), q = pts.get(n - 1);
+            float ao = (o[0] - zcx) * ex + (o[1] - zcy) * ey;
+            float step = ao - prevA;
+            if (step > 1e-3f) {
+                float f = prevA / step;
+                if (f <= 3f) return new float[]{q[0] + (q[0] - o[0]) * f, q[1] + (q[1] - o[1]) * f};
+            }
+        }
+        return null;
+    }
     static boolean ESTIMATE = true;
     static long EST_QUIET_NS = 1_000_000_000L;
     private long lastOutward = Long.MIN_VALUE / 2;
@@ -1537,8 +1639,12 @@ final class BallDetector {
                 return;
             }
         }
+        lastBounce = bounced(pts, zcx, zcy, ex, ey, halfAlong, zh, ballD);
         float[] end = pts.get(pts.size() - 1);
-        if (judgeCross) {
+        if (sideJudge) {
+            float[] sc = sideCross(zcx, zcy, ex, ey, halfAlong);
+            if (sc != null) end = sc;
+        } else if (judgeCross) {
             // where the flight passed through the zone box (the middle of the part inside it);
             // a flight that never touched the box is judged where it ended
             float[] cp = crossPoint(zcx - zw / 2f, zcy - zh / 2f, zcx + zw / 2f, zcy + zh / 2f);
@@ -1556,7 +1662,8 @@ final class BallDetector {
         holdUntil = restUntil + HOLD_MAX_NS;
         armUntil = 0;
         why = null;
-        if (logOn) cb.onLog("{\"ev\":\"call\",\"t\":" + now + ",\"u\":" + r3(end[0] / w) + ",\"v\":" + r3(end[1] / h) + ",\"n\":" + (track.length / 2) + "}");
+        if (logOn) cb.onLog("{\"ev\":\"call\",\"t\":" + now + ",\"u\":" + r3(end[0] / w) + ",\"v\":" + r3(end[1] / h) + ",\"n\":" + (track.length / 2)
+                + (lastBounce ? ",\"bounce\":1" : "") + "}");
         cb.onPitchDetected(end[0] / w, end[1] / h, track);
     }
 }

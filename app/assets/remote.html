@@ -9,59 +9,79 @@
   :root { --bg:#0E1116; --panel:#151A22; --line:#232B37; --border:#2F3A48; --y:#FFC93C; --g:#3DDC84; --r:#FF6B5E; --t:#E8EDF3; --sub:#9AA6B5; --sub2:#C3CCD7; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--t); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
-  body { display:flex; flex-direction:column; padding:10px 12px 14px; gap:10px; }
-  .top { display:flex; align-items:center; gap:8px; font-size:14px; }
-  .dot { width:10px; height:10px; border-radius:50%; background:var(--sub); flex:none; }
+  body { display:flex; flex-direction:column; padding:8px 10px 10px; gap:8px; overflow:hidden; }
+  .top { display:flex; align-items:center; gap:8px; font-size:14px; flex:none; }
+  .dot { width:12px; height:12px; border-radius:50%; background:var(--sub); flex:none; }
   .dot.on { background:var(--g); }
-  #st { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .main { flex:1; display:flex; flex-direction:column; gap:10px; min-height:0; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px 14px; }
-  .zonecard { flex:1; min-height:200px; position:relative; padding:0; overflow:hidden; }
+  .dot.wait { background:var(--y); animation:blink 0.8s infinite; }
+  .dot.off { background:var(--r); }
+  @keyframes blink { 50% { opacity:.3; } }
+  #st { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .main { flex:1; display:flex; flex-direction:column; gap:8px; min-height:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:10px 12px; }
+  .zonecard { flex:1; min-height:120px; position:relative; padding:0; overflow:hidden; }
   canvas { width:100%; height:100%; display:block; }
   #call { position:absolute; left:50%; top:14px; transform:translateX(-50%); padding:8px 22px 10px; border-radius:16px; border:2px solid; background:rgba(14,17,22,.88); font-weight:800; font-size:34px; text-align:center; display:none; white-space:nowrap; }
   #call small { display:block; font-size:13px; font-weight:400; color:var(--t); margin-top:2px; }
-  .board { display:flex; flex-direction:column; gap:8px; }
-  #inn { font-size:14px; color:var(--sub2); font-weight:700; }
-  .bso { display:flex; flex-direction:column; gap:6px; }
-  .row { display:flex; align-items:center; gap:8px; font-size:15px; }
-  .row b { width:22px; font-size:20px; }
-  .row span.w { width:56px; color:var(--sub2); font-size:13px; }
-  .pip { width:22px; height:22px; border-radius:50%; border:2px solid var(--border); }
-  #tot { font-size:13px; color:var(--sub2); }
-  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  /* every button: one height, one line, never wraps */
-  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:0 10px; font-size:16px; font-weight:700; height:56px; min-height:56px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .board { display:flex; align-items:center; gap:12px; flex:none; }
+  .big { text-align:center; flex:none; min-width:84px; }
+  .big .n { font-size:46px; font-weight:800; line-height:1; color:var(--t); }
+  .big .l { font-size:12px; color:var(--sub2); white-space:nowrap; }
+  .bsoBox { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  #inn { font-size:13px; color:var(--sub2); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bso { display:flex; flex-direction:column; gap:4px; }
+  .row { display:flex; align-items:center; gap:6px; font-size:14px; }
+  .row b { width:18px; font-size:18px; }
+  .pip { width:20px; height:20px; border-radius:50%; border:2px solid var(--border); flex:none; }
+  #tot { font-size:12px; color:var(--sub2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* every button: one line, never wraps, text shrinks to fit (fit()) */
+  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:0 8px; font-size:17px; font-weight:700; height:56px; min-height:56px; white-space:nowrap; overflow:hidden; min-width:0; }
+  button:active { filter:brightness(1.3); }
+  button:disabled { opacity:.4; }
+  button.wait { opacity:.7; border-style:dashed; }
   button.sel { background:var(--y); color:#14110A; border-color:var(--y); }
-  #go.sel { background:var(--g); border-color:var(--g); color:#0B1A10; }
-  #pause.sel { background:var(--r); border-color:var(--r); color:#1A0B0A; }
-  button:active { filter:brightness(1.25); }
-  button:disabled { opacity:.45; }
-  #arm { grid-column:1 / span 2; background:var(--y); color:#14110A; border:none; font-size:18px; }
-  #rec { grid-column:1 / span 2; }
-  #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:14px; }
-  #moved h2 { margin:0 0 4px; font-size:19px; color:var(--r); }
-  #moved p { margin:0 0 10px; font-size:14px; color:var(--sub2); }
+  /* the thumb's buttons sit at the bottom of the screen */
+  .pad { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .pad .main3 { height:76px; min-height:76px; font-size:19px; }
+  #play.run { background:var(--g); border-color:var(--g); color:#0B1A10; }
+  #play.stop { background:var(--r); border-color:var(--r); color:#1A0B0A; }
+  #ball { border-color:var(--g); color:var(--g); }
+  #strike { border-color:var(--y); color:var(--y); }
+  #arm { background:var(--y); color:#14110A; border:none; }
+  #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:10px 12px; flex:none; }
+  #moved h2 { margin:0 0 4px; font-size:17px; color:var(--r); }
+  #moved p { margin:0 0 8px; font-size:13px; color:var(--sub2); }
   #moved button { width:100%; }
-  #vbtn { height:44px; min-height:44px; padding:0 14px; font-size:14px; border-radius:999px; flex:none; }
+  #vbtn { height:40px; min-height:40px; padding:0 12px; font-size:13px; border-radius:999px; flex:none; }
   #vbtn.on { background:var(--y); color:#14110A; border-color:var(--y); }
   #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
-  #appbar { display:none; margin:0 0 8px; padding:10px 14px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:15px; }
+  #appbar { display:none; padding:8px 12px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:14px; flex:none; }
   #appbar b { color:var(--y); }
-  #opts { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 12px; }
-  #opts summary { font-size:15px; font-weight:700; padding:12px 0; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #opts summary small { font-weight:400; color:var(--sub); margin-left:6px; font-size:12px; }
-  .orow { margin:6px 0 8px; }
-  .orow .ol { font-size:12px; color:var(--sub); margin-bottom:4px; }
-  .orow .oc { display:flex; gap:6px; }
-  .orow button { flex:1; height:48px; min-height:48px; padding:0 4px; font-size:14px; font-weight:600; }
-  .orow button.sel { background:var(--y); color:#14110A; border-color:var(--y); font-weight:800; }
-  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
+  #sheet { position:fixed; inset:0; background:var(--bg); display:none; flex-direction:column; padding:10px 12px 12px; gap:8px; z-index:5; }
+  #sheet.open { display:flex; }
+  #sheet .scroll { flex:1; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  .sec { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 10px 10px; }
+  .sec h3 { margin:2px 0 6px; font-size:14px; color:var(--y); white-space:nowrap; }
+  .orow { margin:4px 0 8px; }
+  .orow .ol { font-size:12px; color:var(--sub); margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .oc { display:flex; gap:6px; }
+  .oc button { flex:1; height:50px; min-height:50px; font-size:15px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .grid button { height:54px; min-height:54px; font-size:15px; }
+  #close { flex:none; height:60px; background:var(--y); color:#14110A; border:none; font-size:18px; }
+  #toast { position:fixed; left:50%; bottom:180px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; z-index:9; max-width:90%; text-align:center; }
   @media (orientation:landscape) {
-    .main { flex-direction:row; }
+    body { flex-direction:row; flex-wrap:wrap; align-content:stretch; }
+    .top, #appbar { width:100%; }
+    .main { flex-direction:row; height:calc(100% - 48px); }
     .zonecard { flex:1; }
-    .side { width:46%; max-width:420px; display:flex; flex-direction:column; gap:10px; overflow:auto; }
+    .side { width:50%; max-width:460px; display:flex; flex-direction:column; gap:8px; min-height:0; }
+    .side .spacer { flex:1; }
+    .pad .main3 { height:64px; min-height:64px; }
+    .grid { grid-template-columns:repeat(4,1fr); }
+    #toast { bottom:40px; }
   }
-  @media (orientation:portrait) { .side { display:flex; flex-direction:column; gap:10px; } }
+  @media (orientation:portrait) { .side { display:flex; flex-direction:column; gap:8px; flex:none; } .side .spacer { display:none; } }
 </style>
 </head>
 <body>
@@ -72,53 +92,102 @@
   <div class="side">
     <div id="moved">
       <h2>카메라가 움직였어요</h2>
-      <p>판정을 멈췄어요. 카메라 폰에서 존을 다시 맞춰 주세요. 폰이 제자리에 있으면 그대로 계속할 수 있어요.</p>
+      <p>판정을 멈췄어요. 존을 다시 맞추거나, 폰이 제자리면 그대로 계속하세요.</p>
       <button id="resume">그대로 계속</button>
     </div>
     <div class="card board">
-      <div id="inn">-</div>
-      <div class="bso" id="bso"></div>
-      <div id="tot"></div>
+      <div class="big"><div class="n" id="pn">0</div><div class="l" id="pl">투구</div></div>
+      <div class="bsoBox"><div id="inn">-</div><div class="bso" id="bso"></div><div id="tot"></div></div>
     </div>
-    <div class="btns">
-      <button id="go">판정 시작</button>
-      <button id="pause">판정 멈춤</button>
-      <button id="arm">투구 시작</button>
-      <button id="ball">볼 넣기</button>
+    <div class="spacer"></div>
+    <div class="pad">
+      <button id="play" class="main3">판정 시작</button>
+      <button id="ball" class="main3">볼 넣기</button>
+      <button id="undo" class="main3">마지막 공 지우기</button>
+      <button id="strike">스트라이크 넣기</button>
       <button id="flip">S↔B 바꾸기</button>
-      <button id="undo">마지막 공 지우기</button>
-      <button id="rec" class="rec">시험 녹화 시작</button>
+      <button id="more">더 보기</button>
+      <button id="arm" style="grid-column:1 / span 3; display:none">투구 시작 (4초)</button>
     </div>
-    <details id="opts">
-      <summary>판정 옵션<small id="osum"></small></summary>
+  </div>
+</div>
+<div id="sheet">
+  <div class="scroll">
+    <div class="sec"><h3>화면</h3>
+      <div class="orow"><div class="ol">카메라 폰 화면 방향</div><div class="oc"><button data-o="o_r0">자동 회전</button><button data-o="o_r1">가로 고정</button><button data-o="o_r2">세로 고정</button></div></div>
+      <div class="grid">
+        <button data-c="zone" data-m="존 맞추기 화면으로 가요">존·확대 다시</button>
+        <button data-c="play" data-m="판정 화면으로 가요">판정 화면으로</button>
+        <button data-c="home" data-m="처음 화면으로 가요">처음 화면</button>
+      </div>
+    </div>
+    <div class="sec"><h3>존 맞추기 (존 화면에서)</h3>
+      <div class="grid">
+        <button data-c="zu">위로</button><button data-c="zb">크게</button><button data-c="zi">확대</button>
+        <button data-c="zl">왼쪽</button><button data-c="zs">작게</button><button data-c="zo">축소</button>
+        <button data-c="zr">오른쪽</button><button data-c="zd">아래로</button><button data-c="auto" data-m="자동으로 맞춰 봐요">자동 맞추기</button>
+      </div>
+    </div>
+    <div class="sec"><h3>판정 옵션</h3>
       <div class="orow"><div class="ol">입구 띠 (공이 처음 나타나는 곳)</div><div class="oc"><button data-o="o_g1">켬</button><button data-o="o_g0">끔</button></div></div>
       <div class="orow"><div class="ol">지켜보는 범위</div><div class="oc"><button data-o="o_w0">존 주변</button><button data-o="o_w1">화면 전체</button></div></div>
       <div class="orow"><div class="ol">판정 위치</div><div class="oc"><button data-o="o_j0">잡은 자리</button><button data-o="o_j1">네모 지날 때</button></div></div>
       <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
       <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
-    </details>
+      <div class="orow"><div class="ol">카메라 속도</div><div class="oc"><button data-o="o_h0">보통</button><button data-o="o_h1">120프레임 (시험)</button></div></div>
+      <div class="orow"><div class="ol">존 자동 맞추기</div><div class="oc"><button data-o="o_a0">끔</button><button data-o="o_a1">켬</button></div></div>
+      <div class="orow"><div class="ol" id="auxl">왼쪽 보조 카메라 (시험)</div><div class="oc"><button data-o="o_x0">끔</button><button data-o="o_x1">켬</button></div></div>
+    </div>
+    <div class="sec"><h3>소리·확인</h3>
+      <div class="orow"><div class="ol">소리</div><div class="oc"><button data-o="o_v1">켬</button><button data-o="o_v0">끔</button></div></div>
+      <div class="orow"><div class="ol">판정 외치기</div><div class="oc"><button data-o="o_c1">켬</button><button data-o="o_c0">끔</button></div></div>
+      <div class="orow"><div class="ol">감지 확인 모드</div><div class="oc"><button data-o="o_d0">끔</button><button data-o="o_d1">켬</button></div></div>
+    </div>
+    <div class="sec"><h3>경기</h3>
+      <div class="grid">
+        <button id="rec">시험 녹화 시작</button>
+        <button data-c="newgame" data-m="새 경기를 시작해요" data-ask="새 경기를 시작할까요? 지금 경기는 기록에 남아요.">새 경기</button>
+        <button data-c="go" data-m="판정을 시작해요">판정 시작</button>
+      </div>
+    </div>
   </div>
+  <button id="close">닫기</button>
 </div>
 <div id="toast"></div>
 <script>
 (function () {
   var code = location.pathname.split('/')[1] || '';
   var $ = function (id) { return document.getElementById(id); };
+  var inApp = location.search.indexOf('app=1') >= 0;
   // opened in a phone's web browser (not inside the app): offer to open the same screen in the app
-  if (/Android/i.test(navigator.userAgent) && location.search.indexOf('app=1') < 0) {
+  if (/Android/i.test(navigator.userAgent) && !inApp) {
     var bar = $('appbar');
     bar.href = 'intent://' + location.host + '/' + code + '#Intent;scheme=w2pitch;package=com.w2.pitch;S.browser_fallback_url='
       + encodeURIComponent(location.href) + ';end';
     bar.style.display = 'block';
   }
   var cv = $('cv'), ctx = cv.getContext('2d');
-  var S = null, lastCall = -1, fails = 0, busy = false;
+  var S = null, lastCall = -1, fails = 0, busy = false, lastOk = 0;
   var video = false, vbusy = false, picUrl = null;
   try { video = localStorage.getItem('w2video') === '1'; } catch (e) {}
+
+  // a label never wraps: shrink its text until it fits on one line
+  function fit(el) {
+    if (!el || !el.clientWidth) return;
+    el.style.fontSize = '';
+    var fs = parseFloat(getComputedStyle(el).fontSize), min = 10;
+    while (el.scrollWidth > el.clientWidth + 1 && fs > min) { fs -= 1; el.style.fontSize = fs + 'px'; }
+  }
+  function fitAll() {
+    var bs = document.querySelectorAll('button, #st, #inn, #tot, .ol, .big .l');
+    for (var i = 0; i < bs.length; i++) fit(bs[i]);
+  }
+  function setText(el, t) { if (el.textContent !== t) { el.textContent = t; fit(el); } }
+
   function setVideo(on) {
     video = on;
     try { localStorage.setItem('w2video', on ? '1' : '0'); } catch (e) {}
-    $('vbtn').textContent = on ? '카메라 화면 끄기' : '카메라 화면 켜기';
+    setText($('vbtn'), on ? '카메라 화면 끄기' : '카메라 화면 켜기');
     $('vbtn').className = on ? 'on' : '';
     $('pic').style.display = on ? 'block' : 'none';
     draw();
@@ -140,40 +209,88 @@
 
   function toast(t) {
     var e = $('toast'); e.textContent = t; e.style.display = 'block';
-    clearTimeout(toast.h); toast.h = setTimeout(function () { e.style.display = 'none'; }, 1600);
+    clearTimeout(toast.h); toast.h = setTimeout(function () { e.style.display = 'none'; }, 1800);
   }
 
-  function cmd(a, msg) {
-    fetch('/c/' + code + '/' + a, { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw 0; if (msg) toast(msg); poll(); })
-      .catch(function () { toast('보내지 못했어요. 연결을 확인해 주세요'); });
+  // Each press has its own id and is sent again and again (for up to 10 seconds) until the camera
+  // phone answers "ok". The camera phone does a press only once, however often it arrives.
+  var seq = 0;
+  function cmd(a, msg, btn) {
+    var id = Date.now().toString(36) + (seq++).toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    var t0 = Date.now(), n = 0;
+    if (btn) btn.classList.add('wait');
+    function once() {
+      n++;
+      var ctl = window.AbortController ? new AbortController() : null;
+      var tm = setTimeout(function () { if (ctl) ctl.abort(); }, 1500);
+      fetch('/c/' + code + '/' + a + '?id=' + id, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+        .then(function () {
+          clearTimeout(tm);
+          if (btn) btn.classList.remove('wait');
+          if (msg) toast(n > 1 ? msg + ' (다시 보내서 됐어요)' : msg);
+          if (navigator.vibrate) navigator.vibrate(25);
+          poll(true);
+        })
+        .catch(function (e) {
+          clearTimeout(tm);
+          if (e === 403) { if (btn) btn.classList.remove('wait'); toast('숫자 4자리가 맞지 않아요'); return; }
+          if (Date.now() - t0 < 10000) {
+            if (n === 2) toast('다시 보내는 중…');
+            setTimeout(once, 300);
+          } else {
+            if (btn) btn.classList.remove('wait');
+            toast('10초 동안 못 보냈어요. 카메라 폰과 같은 와이파이인지 봐 주세요');
+          }
+        });
+    }
+    once();
   }
-  $('arm').onclick = function () { cmd('arm'); };
-  $('go').onclick = function () { cmd('go', '판정을 시작해요'); };
-  $('pause').onclick = function () { cmd('pause', '판정을 멈춰요'); };
-  // judging options: each button sends its own setting; the camera phone's answer redraws them
-  var obtns = document.querySelectorAll('#opts button[data-o]');
+
+  $('play').onclick = function () {
+    var run = S && S.ok && !S.pa;
+    cmd(run ? 'pause' : 'go', run ? '판정을 멈춰요' : '판정을 시작해요', this);
+  };
+  $('ball').onclick = function () { cmd('ball', '볼 하나를 넣었어요', this); };
+  $('strike').onclick = function () { cmd('strike', '스트라이크 하나를 넣었어요', this); };
+  $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요', this); };
+  $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요', this); };
+  $('arm').onclick = function () { cmd('arm', null, this); };
+  $('resume').onclick = function () { cmd('resume', '그대로 계속해요', this); };
+  $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요', this); };
+  $('vbtn').onclick = function () { setVideo(!video); };
+  $('more').onclick = function () { $('sheet').className = 'open'; fitAll(); };
+  $('close').onclick = function () { $('sheet').className = ''; };
+  var obtns = document.querySelectorAll('#sheet button[data-o]');
   for (var oi = 0; oi < obtns.length; oi++) {
-    obtns[oi].onclick = function () { cmd(this.getAttribute('data-o')); };
+    obtns[oi].onclick = function () { cmd(this.getAttribute('data-o'), null, this); };
   }
+  var cbtns = document.querySelectorAll('#sheet button[data-c]');
+  for (var ci = 0; ci < cbtns.length; ci++) {
+    cbtns[ci].onclick = function () {
+      var ask = this.getAttribute('data-ask');
+      if (ask && !confirm(ask)) return;
+      cmd(this.getAttribute('data-c'), this.getAttribute('data-m'), this);
+    };
+  }
+  // op: [입구 띠, 판정 위치, 강도, 투구 시작, 지켜보는 범위, 존 자동, 보조 카메라, 외치기, 감지 확인, 소리, 화면 방향, 120프레임]
   function renderOpts() {
     if (!S || !S.op) return;
-    var want = ['o_g' + S.op[0], 'o_j' + S.op[1], 'o_l' + S.op[2], 'o_b' + S.op[3], 'o_w' + (S.op[4] || 0)];
+    var o = S.op;
+    var want = ['o_g' + o[0], 'o_j' + o[1], 'o_l' + o[2], 'o_b' + o[3], 'o_w' + (o[4] || 0), 'o_a' + (o[5] || 0), 'o_x' + (o[6] || 0),
+      'o_c' + (o[7] || 0), 'o_d' + (o[8] || 0), 'o_v' + (o[9] == null ? 1 : o[9]), 'o_r' + (o[10] || 0), 'o_h' + (o[11] || 0)];
     for (var i = 0; i < obtns.length; i++) {
-      obtns[i].className = want.indexOf(obtns[i].getAttribute('data-o')) >= 0 ? 'sel' : '';
+      var sel = want.indexOf(obtns[i].getAttribute('data-o')) >= 0;
+      if (obtns[i].classList.contains('sel') !== sel) obtns[i].classList.toggle('sel');
     }
-    $('osum').textContent = (S.op[0] ? '입구 띠 켬' : '입구 띠 끔') + ' · ' + (S.op[4] ? '화면 전체' : '존 주변') + ' · ' + (S.op[1] ? '네모 지날 때' : '잡은 자리') + ' · '
-      + ['엄격', '보통', '관대'][S.op[2]] + ' · ' + (S.op[3] ? '버튼 후 4초' : '자동');
+    setText($('auxl'), '왼쪽 보조 카메라 (시험)' + (S.aux === 2 ? ' · 연결됨' : S.aux === 1 ? ' · 연결 안 됨' : ''));
+    var zs = S.scr === 1;
+    var zb = document.querySelectorAll('#sheet button[data-c^="z"]:not([data-c="zone"]), #sheet button[data-c="auto"]');
+    for (var k = 0; k < zb.length; k++) zb[k].disabled = !zs && ['zi', 'zo', 'auto'].indexOf(zb[k].getAttribute('data-c')) >= 0 || S.scr === 0;
   }
-  $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요'); };
-  $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
-  $('ball').onclick = function () { cmd('ball', '볼 하나를 넣었어요'); };
-  $('vbtn').onclick = function () { setVideo(!video); };
-  $('resume').onclick = function () { cmd('resume', '그대로 계속해요'); };
-  $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요'); };
 
-  function rowHtml(letter, word, color, n, max) {
-    var h = '<div class="row"><b style="color:' + color + '">' + letter + '</b><span class="w">' + word + '</span>';
+  function rowHtml(letter, color, n, max) {
+    var h = '<div class="row"><b style="color:' + color + '">' + letter + '</b>';
     for (var i = 0; i < max; i++) {
       h += '<div class="pip" style="' + (i < n ? 'background:' + color + ';border-color:' + color : '') + '"></div>';
     }
@@ -278,37 +395,35 @@
   }
 
   function render() {
-    $('dot').className = 'dot on';
     renderOpts();
-    if (!S.ok) {
-      $('st').textContent = '카메라 폰이 판정 화면이 아니에요';
-      $('st').style.color = '#9AA6B5';
-    } else {
-      $('st').textContent = S.st; $('st').style.color = S.sc;
-    }
+    if (S.scr === 1) { setText($('st'), '카메라 폰: 존 맞추는 중 (더 보기에서 조정)'); $('st').style.color = '#C3CCD7'; }
+    else if (!S.ok) { setText($('st'), '카메라 폰이 처음 화면이에요 (더 보기 > 판정 화면으로)'); $('st').style.color = '#9AA6B5'; }
+    else { setText($('st'), S.st); $('st').style.color = S.sc; }
     $('moved').style.display = S.mv ? 'block' : 'none';
-    $('inn').textContent = S.inn || '-';
-    $('bso').innerHTML = rowHtml('B', '볼', '#3DDC84', S.b, 3) + rowHtml('S', '스트라이크', '#FFC93C', S.s, 2) + rowHtml('O', '아웃', '#FF6B5E', S.o, 2);
-    $('tot').textContent = S.tot || '';
+    setText($('inn'), S.inn || '-');
+    $('bso').innerHTML = rowHtml('B', '#3DDC84', S.b, 3) + rowHtml('S', '#FFC93C', S.s, 2) + rowHtml('O', '#FF6B5E', S.o, 2);
+    setText($('tot'), S.tot || '');
+    setText($('pn'), String(S.n == null ? 0 : S.n));
+    setText($('pl'), '투구 · 이 타석 ' + (S.ab || 0) + '구');
+    var play = $('play');
+    var run = S.ok && !S.pa;
+    play.disabled = !S.ok;
+    play.classList.toggle('run', run); play.classList.toggle('stop', S.ok && !!S.pa);
+    setText(play, run ? '● 판정 중 (멈춤)' : S.ok ? '■ 멈춤 (시작)' : '판정 시작');
     var arm = $('arm');
-    arm.disabled = !S.ok || !S.bm || S.mv;
-    arm.textContent = S.bm ? (S.arm > 0 ? '지금 던지세요 ' + Math.ceil(S.arm) + '초' : '투구 시작 (4초)') : '자동 판정 중';
-    arm.disabled = arm.disabled || !!S.pa;
-    $('go').disabled = !S.ok; $('pause').disabled = !S.ok;
-    $('go').className = S.ok && !S.pa ? 'sel' : '';
-    $('pause').className = S.ok && S.pa ? 'sel' : '';
-    $('go').textContent = S.ok && !S.pa ? '● 판정 중' : '판정 시작';
-    $('pause').textContent = S.ok && S.pa ? '● 멈춤' : '판정 멈춤';
+    arm.style.display = S.bm ? 'block' : 'none';
+    arm.disabled = !S.ok || S.mv || !!S.pa;
+    setText(arm, S.arm > 0 ? '지금 던지세요 ' + Math.ceil(S.arm) + '초' : '투구 시작 (4초)');
     $('flip').disabled = !S.any; $('undo').disabled = !S.any;
-    $('ball').disabled = !S.ok;
+    $('ball').disabled = !S.ok; $('strike').disabled = !S.ok;
     var rec = $('rec');
     rec.disabled = !S.ok;
     if (S.rec) {
       var rs = S.recs || 0;
-      rec.textContent = '● 녹화 중 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + ' (끝내기)';
+      setText(rec, '● 녹화 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + ' 끝내기');
       rec.style.borderColor = '#FF6B5E'; rec.style.color = '#FF6B5E';
     } else {
-      rec.textContent = '시험 녹화 시작';
+      setText(rec, '시험 녹화 시작');
       rec.style.borderColor = ''; rec.style.color = '';
     }
     if (S.call && S.call.id !== lastCall) {
@@ -359,28 +474,36 @@
   document.addEventListener('click', keepAwake);
   keepAwake();
 
-  function poll() {
-    if (busy) return;
+  // connection: green = fine, blinking yellow = trying again, red = lost for a while
+  var refindAt = 0;
+  function conn(state, text) {
+    $('dot').className = 'dot ' + state;
+    if (text) { setText($('st'), text); $('st').style.color = state === 'off' ? '#FF6B5E' : '#FFC93C'; }
+  }
+  function poll(force) {
+    if (busy && !force) return;
     busy = true;
     var ctl = window.AbortController ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2500);
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2000);
     fetch('/s/' + code, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
-      .then(function (j) { S = j; fails = 0; render(); })
+      .then(function (j) { S = j; fails = 0; lastOk = Date.now(); $('dot').className = 'dot on'; render(); })
       .catch(function (e) {
         fails++;
-        if (fails >= 3) {
-          $('dot').className = 'dot';
-          $('st').textContent = e === 403 ? '숫자 4자리가 맞지 않아요' : '카메라 폰에 연결이 안 돼요. 같은 와이파이인지 확인해 주세요';
-          $('st').style.color = '#FF6B5E';
-        }
+        if (e === 403) { conn('off', '숫자 4자리가 맞지 않아요'); return; }
+        var gone = lastOk ? Date.now() - lastOk : 99999;
+        if (fails >= 2 && gone < 8000) conn('wait', '다시 연결하는 중…');
+        else if (fails >= 2) conn('off', '카메라 폰 연결이 끊겼어요. 다시 찾는 중… (같은 와이파이, 카메라 폰 앱 켜짐)');
+        // inside the app: after a while, ask the app to look for the camera phone again (its address may have changed)
+        if (inApp && gone > 6000 && Date.now() - refindAt > 15000 && window.W2App && W2App.refind) { refindAt = Date.now(); try { W2App.refind(); } catch (x) {} }
       })
       .then(function () { clearTimeout(t); busy = false; });
   }
-  window.addEventListener('resize', draw);
+  window.addEventListener('resize', function () { fitAll(); draw(); });
   setInterval(poll, 400);
   setInterval(grab, 350);
   setVideo(video);
+  fitAll();
   poll();
 })();
 </script>

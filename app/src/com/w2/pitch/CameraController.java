@@ -51,6 +51,12 @@ final class CameraController {
 
         /** Called on the main thread whenever the picture's place on screen changes. */
         void onMapChanged();
+
+        /** 0.8.4: 120-frame mode, on the graphics chip's thread. Same as onFrame, in plane form. */
+        void onGlFrame(BallDetector.Plane[] planes, int w, int h, long timestamp);
+
+        /** 0.8.4: the 120-frame mode could not run on this phone; the camera went back to normal speed. Main thread. */
+        void onHighSpeedFailed(String why);
     }
 
     /** Test recording events, on the camera thread. */
@@ -95,6 +101,12 @@ final class CameraController {
 
     private Size previewSize;
     private Size analysisSize;
+    // 0.8.4 120-frame mode: asked for by the user, and whether it is running now
+    volatile boolean wantHighSpeed;
+    private volatile boolean hsActive, hsFailed;
+    private Size hsSize, normalAnalysis, normalPreview;
+    private Range<Integer> hsRange;
+    private GlReader glReader;
     private int sensorOrientation = 90;
     private Range<Integer> fpsRange;
     private boolean triedFallback;
@@ -254,6 +266,8 @@ final class CameraController {
         final CameraDevice d = device;
         final ImageReader r = reader;
         final HandlerThread t = thread;
+        final GlReader g = glReader;
+        glReader = null;
         session = null;
         device = null;
         reader = null;
@@ -278,6 +292,7 @@ final class CameraController {
                     if (r != null) r.close();
                 } catch (Exception ignored) {
                 }
+                if (g != null) g.release();
                 if (t != null) t.quitSafely();
             }
         });
@@ -319,10 +334,26 @@ final class CameraController {
             Integer so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = so == null ? 90 : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            analysisSize = pickAnalysis(map.getOutputSizes(ImageFormat.YUV_420_888));
-            previewSize = pickPreview(map.getOutputSizes(SurfaceTexture.class), analysisSize);
+            normalAnalysis = analysisSize = pickAnalysis(map.getOutputSizes(ImageFormat.YUV_420_888));
+            normalPreview = previewSize = pickPreview(map.getOutputSizes(SurfaceTexture.class), analysisSize);
             allFps = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             fpsRange = pickFps(allFps, FPS_MAX);
+            // 0.8.4: what this phone offers. Live analysis can only use the normal ranges above; the
+            // phone's high-speed (slow-motion) mode only feeds a video recorder or the preview, not the
+            // picture the app reads frame by frame.
+            highSpeedMax = 0;
+            try {
+                int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                boolean hs = false;
+                if (caps != null) for (int c : caps) if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO) hs = true;
+                if (hs && map != null) {
+                    Range<Integer>[] hr = map.getHighSpeedVideoFpsRanges();
+                    if (hr != null) for (Range<Integer> r : hr) highSpeedMax = Math.max(highSpeedMax, r.getUpper());
+                    pickHighSpeed(map);
+                }
+            } catch (Throwable ignored) {
+            }
+            useHighSpeedSizes(wantHighSpeed && !hsFailed && hsSize != null && recSurface == null);
             main.post(new Runnable() {
                 @Override
                 public void run() {
@@ -375,7 +406,135 @@ final class CameraController {
         });
     }
 
+    /** 120 frames a second, fixed (not "up to"), at the smallest picture that has it, at least 1280 wide. */
+    private void pickHighSpeed(StreamConfigurationMap map) {
+        hsSize = null;
+        hsRange = null;
+        Size[] sizes = map.getHighSpeedVideoSizes();
+        if (sizes == null) return;
+        for (Size sz : sizes) {
+            if (sz.getWidth() < 1280 || sz.getWidth() > 1920) continue;
+            Range<Integer>[] rs = map.getHighSpeedVideoFpsRangesFor(sz);
+            if (rs == null) continue;
+            for (Range<Integer> r : rs) {
+                if (r.getUpper() != 120 || r.getLower() != 120) continue;
+                if (hsSize == null || (long) sz.getWidth() * sz.getHeight() < (long) hsSize.getWidth() * hsSize.getHeight()) {
+                    hsSize = sz;
+                    hsRange = r;
+                }
+            }
+        }
+    }
+
+    private void useHighSpeedSizes(boolean on) {
+        hsActive = on;
+        if (on) {
+            previewSize = hsSize;
+            // the ball finder gets a 640-wide picture of the same shape
+            analysisSize = new Size(640, Math.round(640f * hsSize.getHeight() / hsSize.getWidth()) & ~1);
+        } else {
+            previewSize = normalPreview;
+            analysisSize = normalAnalysis;
+        }
+    }
+
+    /** Main thread, before start(): ask for the 120-frame mode (or not), trying again even if it failed before. */
+    void setHighSpeed(boolean on) {
+        wantHighSpeed = on;
+        hsFailed = false;
+    }
+
+    boolean highSpeedActive() {
+        return hsActive;
+    }
+
+    /** Whether this phone offers a fixed 120 frames a second for the fast mode (known once the camera opened). */
+    boolean highSpeedOffered() {
+        return hsSize != null;
+    }
+
+    /** The fast mode did not work: back to the normal camera, and tell the screen. Camera thread. */
+    private void highSpeedFailed(final String why) {
+        if (!hsActive) return;
+        hsFailed = true;
+        if (glReader != null) {
+            glReader.release();
+            glReader = null;
+        }
+        useHighSpeedSizes(false);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                updateTransform();
+                listener.onHighSpeedFailed(why);
+            }
+        });
+        CameraCaptureSession s = session;
+        session = null;
+        curPreview = null;
+        curReader = null;
+        try {
+            if (s != null) s.close();
+        } catch (Exception ignored) {
+        }
+        if (device != null) createSession();
+    }
+
+    private void createHighSpeedSession() {
+        try {
+            SurfaceTexture st = tv.getSurfaceTexture();
+            if (st == null || device == null) return;
+            st.setDefaultBufferSize(hsSize.getWidth(), hsSize.getHeight());
+            final Surface previewSurface = new Surface(st);
+            if (glReader != null) glReader.release();
+            glReader = new GlReader(analysisSize.getWidth(), analysisSize.getHeight(), new GlReader.FrameSink() {
+                @Override
+                public void onGlFrame(BallDetector.Plane[] planes, int w, int h, long ts) {
+                    lastFrameTs = ts;
+                    countFps(ts);
+                    listener.onGlFrame(planes, w, h, ts);
+                }
+            });
+            final Surface glSurface = glReader.start(hsSize.getWidth(), hsSize.getHeight());
+            if (glSurface == null) {
+                highSpeedFailed("그래픽 처리를 준비하지 못했어요");
+                return;
+            }
+            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(previewSurface, glSurface), new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession s) {
+                    if (!running || device == null) {
+                        s.close();
+                        return;
+                    }
+                    session = s;
+                    startRepeating(previewSurface, glSurface);
+                    // no frames after a while: this phone doesn't really give them, go back to normal
+                    final GlReader g = glReader;
+                    final Handler h = bg;
+                    if (h != null) h.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (hsActive && glReader == g && g != null && g.frames < 30) highSpeedFailed("120프레임 화면이 오지 않았어요");
+                        }
+                    }, 2500);
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession s) {
+                    highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+                }
+            }, bg);
+        } catch (Throwable e) {
+            highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+        }
+    }
+
     private void createSession() {
+        if (hsActive) {
+            createHighSpeedSession();
+            return;
+        }
         try {
             SurfaceTexture st = tv.getSurfaceTexture();
             if (st == null || device == null) return;
@@ -456,6 +615,24 @@ final class CameraController {
     private void startRepeating(Surface previewSurface, Surface readerSurface) {
         curPreview = previewSurface;
         curReader = readerSurface;
+        if (hsActive) {
+            try {
+                CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                b.addTarget(previewSurface);
+                b.addTarget(readerSurface);
+                b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, hsRange);
+                Rect crop = cropRect();
+                if (crop != null) b.set(CaptureRequest.SCALER_CROP_REGION, crop);
+                android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession hs =
+                        (android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession) session;
+                hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), null, bg);
+            } catch (Throwable e) {
+                highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+            }
+            return;
+        }
         try {
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             b.addTarget(previewSurface);
@@ -494,6 +671,10 @@ final class CameraController {
             public void run() {
                 if (recorder != null || device == null) {
                     if (device == null) l.onRecStopped("카메라가 아직 준비되지 않았어요");
+                    return;
+                }
+                if (hsActive) {
+                    l.onRecStopped("120프레임 모드에서는 시험 녹화를 할 수 없어요. 판정 옵션에서 카메라 속도를 '보통'으로 바꿔 주세요");
                     return;
                 }
                 recListener = l;
@@ -691,7 +872,23 @@ final class CameraController {
         return sensorOrientation;
     }
 
+    private volatile int highSpeedMax;
+
+    /** Highest frame rate the phone gives for normal capture (what live analysis can use). */
+    int normalMaxFps() {
+        int m = 0;
+        Range<Integer>[] r = allFps;
+        if (r != null) for (Range<Integer> x : r) m = Math.max(m, x.getUpper());
+        return m;
+    }
+
+    /** Highest slow-motion recording rate the phone has, 0 if none (not usable for live analysis). */
+    int highSpeedMaxFps() {
+        return highSpeedMax;
+    }
+
     int targetFps() {
+        if (hsActive) return 120;
         return fpsRange == null ? 30 : fpsRange.getUpper();
     }
 
@@ -710,7 +907,7 @@ final class CameraController {
         long dt = ts - fpsWindowStart;
         if (dt >= 1_000_000_000L) {
             final float fps = fpsFrames * 1e9f / dt;
-            final int target = fpsRange == null ? 30 : fpsRange.getUpper();
+            final int target = hsActive ? 120 : fpsRange == null ? 30 : fpsRange.getUpper();
             fpsWindowStart = ts;
             fpsFrames = 0;
             main.post(new Runnable() {

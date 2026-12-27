@@ -25,8 +25,11 @@ import java.util.Collections;
 final class RemoteServer {
 
     interface Host {
-        /** Server thread. a = arm, flip, undo or resume. */
+        /** Server thread. a = one command word from the other phone (go, pause, ball, undo, o_g1 ...). */
         void onRemoteCommand(String a);
+
+        /** Server thread. The side (auxiliary) camera phone saw a pitch cross the plate, or only says hello. */
+        void onAuxEvent(boolean hello, float ny, boolean bounce, boolean inZone);
     }
 
     static final int PORT = 8765;
@@ -51,6 +54,42 @@ final class RemoteServer {
         this.ctx = ctx.getApplicationContext();
         this.host = host;
         this.code = code;
+    }
+
+    /** When the side camera phone last said something. */
+    volatile long lastAux;
+
+    boolean auxConnected() {
+        return System.currentTimeMillis() - lastAux < 6000;
+    }
+
+    private final java.util.LinkedHashSet<String> seenIds = new java.util.LinkedHashSet<String>();
+
+    /** True the first time this press id arrives; the last 64 ids are kept. */
+    private boolean firstTime(String id) {
+        synchronized (seenIds) {
+            if (seenIds.contains(id)) return false;
+            seenIds.add(id);
+            if (seenIds.size() > 64) {
+                java.util.Iterator<String> it = seenIds.iterator();
+                it.next();
+                it.remove();
+            }
+            return true;
+        }
+    }
+
+    static String param(String query, String name) {
+        if (query == null) return null;
+        for (String kv : query.split("&")) {
+            int e = kv.indexOf('=');
+            String k = e < 0 ? kv : kv.substring(0, e);
+            if (k.equals(name)) {
+                String v = e < 0 ? "" : kv.substring(e + 1);
+                return v.length() > 40 ? v.substring(0, 40) : v;
+            }
+        }
+        return null;
     }
 
     boolean running() {
@@ -213,6 +252,22 @@ final class RemoteServer {
         }
     }
 
+    /** Side camera phone: one short GET to the judging phone; true when it answered "ok". */
+    static boolean get(String url, int timeoutMs) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setUseCaches(false);
+            return c.getResponseCode() == 200;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     synchronized void stop() {
         ServerSocket s = server;
         server = null;
@@ -266,7 +321,11 @@ final class RemoteServer {
             String[] parts = line.split(" ");
             String path = parts.length > 1 ? parts[1] : "/";
             int q = path.indexOf('?');
-            if (q >= 0) path = path.substring(0, q);
+            String query = "";
+            if (q >= 0) {
+                query = path.substring(q + 1);
+                path = path.substring(0, q);
+            }
             String[] seg = path.split("/");
             // seg[0] is "" because the path starts with "/"
             OutputStream out = c.getOutputStream();
@@ -281,14 +340,33 @@ final class RemoteServer {
                 if (f == null) send(out, 404, "text/plain; charset=utf-8", "아직 없어요".getBytes(UTF8));
                 else send(out, 200, "image/jpeg", f);
             } else if (seg.length >= 4 && seg[1].equals("c") && seg[2].equals(code)) {
+                // 0.8.4: every command word is passed on (0.8.2-0.8.3 let only a few through, so
+                // 판정 시작/멈춤 and 볼 넣기 always came back as "연결을 확인해 주세요").
+                // The other phone sends each press with its own id and sends it again until it hears
+                // "ok"; a press that already arrived is answered "ok" but not done twice.
                 String a = seg[3];
-                if (a.equals("arm") || a.equals("flip") || a.equals("undo") || a.equals("resume") || a.equals("rec")
-                        || a.matches("o_[gjb][01]|o_l[012]")) {
-                    host.onRemoteCommand(a);
+                if (a.matches("[a-z0-9_]{1,24}")) {
+                    String id = param(query, "id");
+                    if (id == null || firstTime(id)) host.onRemoteCommand(a);
                     send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
                 } else {
                     send(out, 404, "text/plain; charset=utf-8", "?".getBytes(UTF8));
                 }
+            } else if (seg.length >= 3 && seg[1].equals("x") && seg[2].equals(code)) {
+                // the side camera phone: "hello" now and then, and one line per pitch it saw
+                String id = param(query, "id");
+                if (id == null || firstTime(id)) {
+                    boolean hello = "1".equals(param(query, "hello"));
+                    float ny = Float.NaN;
+                    try {
+                        String v = param(query, "ny");
+                        if (v != null) ny = Float.parseFloat(v);
+                    } catch (NumberFormatException ignored) {
+                    }
+                    lastAux = System.currentTimeMillis();
+                    host.onAuxEvent(hello, ny, "1".equals(param(query, "b")), "1".equals(param(query, "in")));
+                }
+                send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
             } else if (seg.length <= 1 || seg[1].isEmpty()) {
                 send(out, 200, "text/html; charset=utf-8", ("<!doctype html><meta charset=utf-8>"
                         + "<meta name=viewport content='width=device-width'>"

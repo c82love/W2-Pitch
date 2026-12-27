@@ -141,7 +141,105 @@ final class Ui {
      * Run over a screen once it is built: every button gets the same height, keeps its label on one
      * line, and (where its width is set by the layout) shrinks the letters to fit instead of wrapping.
      */
+    /**
+     * 0.8.4: a one-line label never wraps or gets cut on a narrow screen (a TV or mirrored picture):
+     * its text gets smaller until it fits, and back to its own size when there is room again.
+     */
+    static void fitLine(final TextView t) {
+        if (t.getTag() instanceof Float) return;
+        t.setTag(t.getTextSize());
+        t.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int tp, int r, int b, int ol, int ot, int or, int ob) {
+                refit(t);
+            }
+        });
+        t.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            public void afterTextChanged(android.text.Editable e) {
+                t.post(new Runnable() {
+                    public void run() {
+                        refit(t);
+                    }
+                });
+            }
+        });
+    }
+
+    private static void refit(TextView t) {
+        if (!(t.getTag() instanceof Float)) return;
+        float base = (Float) t.getTag();
+        int avail = t.getWidth() - t.getCompoundPaddingLeft() - t.getCompoundPaddingRight();
+        android.view.ViewGroup.LayoutParams lp = t.getLayoutParams();
+        if (avail <= 0 || lp == null || lp.width == android.view.ViewGroup.LayoutParams.WRAP_CONTENT) return;
+        CharSequence txt = t.getText();
+        if (txt == null || txt.length() == 0) return;
+        android.graphics.Paint p = new android.graphics.Paint(t.getPaint());
+        p.setTextSize(base);
+        float w = p.measureText(txt, 0, txt.length());
+        float want = w <= avail ? base : Math.max(dp(9), base * avail / w * 0.97f);
+        if (Math.abs(want - t.getTextSize()) > 0.5f) t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, want);
+    }
+
+    /**
+     * 0.8.4: a row of pill buttons that size to their words (the top bar): when they don't fit across,
+     * all their words get smaller together, so nothing wraps or drops off the edge.
+     */
+    static void fitRow(final LinearLayout row) {
+        row.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int tp, int r, int b, int ol, int ot, int or, int ob) {
+                final int avail = row.getWidth() - row.getPaddingLeft() - row.getPaddingRight();
+                if (avail <= 0) return;
+                float need = 0;
+                java.util.List<Button> pills = new java.util.ArrayList<Button>();
+                for (int i = 0; i < row.getChildCount(); i++) {
+                    View c = row.getChildAt(i);
+                    if (c.getVisibility() == View.GONE) continue;
+                    android.view.ViewGroup.LayoutParams clp = c.getLayoutParams();
+                    if (c instanceof Button && clp != null && clp.width == android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                        Button bt = (Button) c;
+                        if (!(bt.getTag() instanceof Float)) bt.setTag(bt.getTextSize());
+                        pills.add(bt);
+                        android.graphics.Paint p = new android.graphics.Paint(bt.getPaint());
+                        p.setTextSize((Float) bt.getTag());
+                        CharSequence s = bt.getText();
+                        float tw = p.measureText(s, 0, s.length()) + bt.getPaddingLeft() + bt.getPaddingRight();
+                        need += Math.max(tw, bt.getMinimumWidth());
+                        if (clp instanceof android.view.ViewGroup.MarginLayoutParams) {
+                            android.view.ViewGroup.MarginLayoutParams m = (android.view.ViewGroup.MarginLayoutParams) clp;
+                            need += m.leftMargin + m.rightMargin;
+                        }
+                    }
+                }
+                // leave room for the status line beside them
+                float room = avail * 0.78f;
+                final float k = need > room ? Math.max(0.6f, room / need) : 1f;
+                for (final Button bt : pills) {
+                    final float want = (Float) bt.getTag() * k;
+                    if (Math.abs(want - bt.getTextSize()) > 0.5f) {
+                        row.post(new Runnable() {
+                            public void run() {
+                                bt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, want);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
     static void tidy(View v) {
+        if (v instanceof TextView && !(v instanceof Button) && !(v instanceof android.widget.EditText)) {
+            TextView t = (TextView) v;
+            if (t.getMaxLines() == 1) fitLine(t);
+            return;
+        }
         if (v instanceof Button) {
             Button b = (Button) v;
             b.setSingleLine(true);
@@ -156,6 +254,7 @@ final class Ui {
                 lp.height = dp(H);
                 b.setLayoutParams(lp);
             }
+            if (lp != null && lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT && android.os.Build.VERSION.SDK_INT < 26) fitLine(b);
             if (lp != null && lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT && android.os.Build.VERSION.SDK_INT >= 26) {
                 try {
                     int max = Math.max(dp(10), Math.round(b.getTextSize()));
