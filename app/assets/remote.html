@@ -108,6 +108,7 @@
       <button id="flip">S↔B 바꾸기</button>
       <button id="more">더 보기</button>
       <button id="arm" style="grid-column:1 / span 3; display:none">투구 시작 (4초)</button>
+      <button id="calshot" style="grid-column:1 / span 3; display:none">미트 찍기</button>
     </div>
   </div>
 </div>
@@ -132,11 +133,20 @@
       <div class="orow"><div class="ol">입구 띠 (공이 처음 나타나는 곳)</div><div class="oc"><button data-o="o_g1">켬</button><button data-o="o_g0">끔</button></div></div>
       <div class="orow"><div class="ol">지켜보는 범위</div><div class="oc"><button data-o="o_w0">존 주변</button><button data-o="o_w1">화면 전체</button></div></div>
       <div class="orow"><div class="ol">판정 위치</div><div class="oc"><button data-o="o_j0">잡은 자리</button><button data-o="o_j1">네모 지날 때</button></div></div>
+      <div class="orow"><div class="ol">미트 높이로 판정</div><div class="oc"><button data-o="o_m0">끔</button><button data-o="o_m1">켬</button></div></div>
       <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
       <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
       <div class="orow"><div class="ol">카메라 속도</div><div class="oc"><button data-o="o_h0">보통</button><button data-o="o_h1">120프레임 (시험)</button></div></div>
       <div class="orow"><div class="ol">존 자동 맞추기</div><div class="oc"><button data-o="o_a0">끔</button><button data-o="o_a1">켬</button></div></div>
       <div class="orow"><div class="ol" id="auxl">왼쪽 보조 카메라 (시험)</div><div class="oc"><button data-o="o_x0">끔</button><button data-o="o_x1">켬</button></div></div>
+    </div>
+    <div class="sec"><h3>미트 높이 맞추기</h3>
+      <div class="ol" id="calt">-</div>
+      <div class="grid">
+        <button data-c="cal" data-m="미트 높이 맞추기를 시작해요">시작 (위부터)</button>
+        <button data-c="cal_shot" data-m="찍었어요">찍기</button>
+        <button data-c="cal_x" data-m="그만뒀어요">취소</button>
+      </div>
     </div>
     <div class="sec"><h3>소리·확인</h3>
       <div class="orow"><div class="ol">소리</div><div class="oc"><button data-o="o_v1">켬</button><button data-o="o_v0">끔</button></div></div>
@@ -256,6 +266,7 @@
   $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요', this); };
   $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요', this); };
   $('arm').onclick = function () { cmd('arm', null, this); };
+  $('calshot').onclick = function () { cmd('cal_shot', '찍었어요', this); };
   $('resume').onclick = function () { cmd('resume', '그대로 계속해요', this); };
   $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요', this); };
   $('vbtn').onclick = function () { setVideo(!video); };
@@ -273,16 +284,17 @@
       cmd(this.getAttribute('data-c'), this.getAttribute('data-m'), this);
     };
   }
-  // op: [입구 띠, 판정 위치, 강도, 투구 시작, 지켜보는 범위, 존 자동, 보조 카메라, 외치기, 감지 확인, 소리, 화면 방향, 120프레임]
+  // op: [입구 띠, 판정 위치, 강도, 투구 시작, 지켜보는 범위, 존 자동, 보조 카메라, 외치기, 감지 확인, 소리, 화면 방향, 120프레임, 미트 높이]
   function renderOpts() {
     if (!S || !S.op) return;
     var o = S.op;
     var want = ['o_g' + o[0], 'o_j' + o[1], 'o_l' + o[2], 'o_b' + o[3], 'o_w' + (o[4] || 0), 'o_a' + (o[5] || 0), 'o_x' + (o[6] || 0),
-      'o_c' + (o[7] || 0), 'o_d' + (o[8] || 0), 'o_v' + (o[9] == null ? 1 : o[9]), 'o_r' + (o[10] || 0), 'o_h' + (o[11] || 0)];
+      'o_c' + (o[7] || 0), 'o_d' + (o[8] || 0), 'o_v' + (o[9] == null ? 1 : o[9]), 'o_r' + (o[10] || 0), 'o_h' + (o[11] || 0), 'o_m' + (o[12] || 0)];
     for (var i = 0; i < obtns.length; i++) {
       var sel = want.indexOf(obtns[i].getAttribute('data-o')) >= 0;
       if (obtns[i].classList.contains('sel') !== sel) obtns[i].classList.toggle('sel');
     }
+    setText($('calt'), '지금: ' + (S.calt || '-') + ' · 선 맞추기는 카메라 폰 화면에서 해요');
     setText($('auxl'), '왼쪽 보조 카메라 (시험)' + (S.aux === 2 ? ' · 연결됨' : S.aux === 1 ? ' · 연결 안 됨' : ''));
     var zs = S.scr === 1;
     var zb = document.querySelectorAll('#sheet button[data-c^="z"]:not([data-c="zone"]), #sheet button[data-c="auto"]');
@@ -412,6 +424,9 @@
     setText(play, run ? '● 판정 중 (멈춤)' : S.ok ? '■ 멈춤 (시작)' : '판정 시작');
     var arm = $('arm');
     arm.style.display = S.bm ? 'block' : 'none';
+    var cs = $('calshot');
+    cs.style.display = S.cal === 1 || S.cal === 2 ? 'block' : 'none';
+    setText(cs, S.cal === 1 ? '미트 찍기 (존 맨 위)' : '미트 찍기 (존 맨 아래)');
     arm.disabled = !S.ok || S.mv || !!S.pa;
     setText(arm, S.arm > 0 ? '지금 던지세요 ' + Math.ceil(S.arm) + '초' : '투구 시작 (4초)');
     $('flip').disabled = !S.any; $('undo').disabled = !S.any;

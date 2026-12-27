@@ -41,6 +41,9 @@ final class OverlayView extends View {
         float gateShare();
 
         void setGateDepth(float d, boolean done);
+
+        /** Saved glove top and bottom on the screen, or null. */
+        float[] calLinesOnView();
     }
 
     static final int MODE_ZONE = 1;
@@ -67,6 +70,17 @@ final class OverlayView extends View {
     boolean debugOn;
     private long trackAt;
 
+    // 0.8.5 set by the activity
+    /** Screen height of the camera's own level line (its centre), or NaN: shown on the zone screen as a placing guide. */
+    float guideY = Float.NaN;
+    /** Side camera: also mark where the plate should sit across the picture. */
+    boolean guideSide;
+    /** Glove height check: 0 off, 1 picture locked (taking shots), 2 moving the yellow line on a still picture. */
+    int calMode;
+    float calLineY = Float.NaN;
+    String calLabel = "";
+    private final Paint guide = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private static final int DRAG_NONE = 0, DRAG_MOVE = 1, DRAG_SIZE = 2, DRAG_GATE = 3;
     private int drag = DRAG_NONE;
     private float downX, downY;
@@ -84,6 +98,10 @@ final class OverlayView extends View {
         dash.setColor(0x66FFFFFF);
         dash.setPathEffect(new DashPathEffect(new float[]{Ui.dp(4), Ui.dp(4)}, 0));
         txt.setTextAlign(Paint.Align.CENTER);
+        guide.setStyle(Paint.Style.STROKE);
+        guide.setStrokeWidth(Ui.dp(2));
+        guide.setColor(0xE64FD1E8);
+        guide.setPathEffect(new DashPathEffect(new float[]{Ui.dp(8), Ui.dp(6)}, 0));
         scaler = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScaleBegin(ScaleGestureDetector d) {
@@ -230,6 +248,10 @@ final class OverlayView extends View {
         drawGate(c);
         RectF z = host.zoneOnView();
         if (z != null) drawZone(c, z);
+        if (mode == MODE_ZONE && calMode == 0) drawGuide(c);
+        float[] cl = mode == MODE_ZONE || calMode != 0 ? host.calLinesOnView() : null;
+        if (cl != null && z != null) drawCalLines(c, z, cl);
+        if (calMode == 2 && !Float.isNaN(calLineY)) drawCalEdit(c);
         if (debugOn && mode == MODE_LIVE) drawDebug(c);
 
         if (trackView != null && SystemClock.uptimeMillis() - trackAt < 2500) {
@@ -260,6 +282,59 @@ final class OverlayView extends View {
             c.drawText(samplingIgnore ? "누른 곳의 색은 공으로 보지 않아요" : "공을 존 근처에 들고 있으면 잘 돼요",
                     getWidth() / 2f, getHeight() / 2f + Ui.dp(26), txt);
         }
+    }
+
+    /** A small label with a dark back, left-aligned at x. */
+    private void tag(Canvas c, String s, float x, float y, int color) {
+        txt.setTextAlign(Paint.Align.LEFT);
+        txt.setTypeface(Typeface.DEFAULT);
+        txt.setTextSize(Ui.dp(11));
+        float tw = txt.measureText(s);
+        x = Math.max(Ui.dp(4), Math.min(getWidth() - tw - Ui.dp(10), x));
+        tmp.set(x - Ui.dp(5), y - Ui.dp(13), x + tw + Ui.dp(5), y + Ui.dp(5));
+        fill.setColor(0xC70E1116);
+        c.drawRoundRect(tmp, Ui.dp(5), Ui.dp(5), fill);
+        txt.setColor(color);
+        c.drawText(s, x, y, txt);
+        txt.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** The camera's level line (and for the side camera where the plate goes), to help place the phone. */
+    private void drawGuide(Canvas c) {
+        int w = getWidth(), h = getHeight();
+        if (!Float.isNaN(guideY) && guideY > Ui.dp(4) && guideY < h - Ui.dp(4)) {
+            c.drawLine(0, guideY, w, guideY, guide);
+            tag(c, "폰 높이선: 존 가운데가 이 선 가까이 오게", Ui.dp(10), guideY - Ui.dp(6), 0xFF4FD1E8);
+        }
+        if (guideSide) {
+            float x0 = w * 0.3f, x1 = w * 0.7f;
+            c.drawLine(x0, Ui.dp(110), x0, h - Ui.dp(80), guide);
+            c.drawLine(x1, Ui.dp(110), x1, h - Ui.dp(80), guide);
+            tag(c, "홈플레이트는 이 사이 가운데, 앞뒤 1m씩 보이게", x0, Ui.dp(128), 0xFF4FD1E8);
+        }
+    }
+
+    /** Saved glove heights: where the top and bottom of the zone are at the catch spot. */
+    private void drawCalLines(Canvas c, RectF z, float[] calLines) {
+        float ext = z.width() * 0.6f;
+        float l = Math.max(0, z.left - ext), r = Math.min(getWidth(), z.right + ext);
+        stroke.setColor(0xFF4FD1E8);
+        stroke.setStrokeWidth(Ui.dp(1.5f));
+        for (int i = 0; i < 2; i++) {
+            float y = calLines[i];
+            c.drawLine(l, y, r, y, stroke);
+            tag(c, i == 0 ? "미트 위" : "미트 아래", r + Ui.dp(6) > getWidth() - Ui.dp(60) ? l : r + Ui.dp(6), y + Ui.dp(4), 0xFF4FD1E8);
+        }
+    }
+
+    /** The line being placed on a still picture: drag it or tap the glove. */
+    private void drawCalEdit(Canvas c) {
+        stroke.setColor(Ui.YELLOW);
+        stroke.setStrokeWidth(Ui.dp(3));
+        c.drawLine(0, calLineY, getWidth(), calLineY, stroke);
+        fill.setColor(Ui.YELLOW);
+        c.drawCircle(getWidth() - Ui.dp(26), calLineY, Ui.dp(12), fill);
+        tag(c, calLabel, Ui.dp(10), calLineY - Ui.dp(8), Ui.YELLOW);
     }
 
     private void drawZone(Canvas c, RectF z) {
@@ -363,6 +438,16 @@ final class OverlayView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (calMode != 0) {
+            // glove height check: the picture is still, a touch only moves the yellow line
+            int am = e.getActionMasked();
+            if (calMode == 2 && (am == MotionEvent.ACTION_DOWN || am == MotionEvent.ACTION_MOVE || am == MotionEvent.ACTION_UP)) {
+                calLineY = Math.max(0, Math.min(getHeight(), e.getY()));
+                invalidate();
+            }
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            return true;
+        }
         if (sampling) {
             if (e.getActionMasked() == MotionEvent.ACTION_UP) host.onSampleTap(e.getX(), e.getY());
             return true;

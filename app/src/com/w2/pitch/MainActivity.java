@@ -37,6 +37,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.ImageView;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -173,6 +178,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         voiceOn = prefs.getBoolean("voice", true);
         level = prefs.getInt("level", BallDetector.LV_NORMAL);
         judgeCross = prefs.getBoolean("judgeCross", false);
+        calOn = prefs.getBoolean("calOn", false);
         gateOn = prefs.getBoolean("gateOn", true);
         watchAll = prefs.getBoolean("watchAll", false);
         autoZone = prefs.getBoolean("autoZone", false);
@@ -274,6 +280,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hideSystemBars();
         keepAwake();
         if (isCamScreen()) startCamera();
+        updateGuideSensor();
         if (screen == SCR_START) showStart();
         updater.onResume();
     }
@@ -281,6 +288,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onPause() {
         super.onPause();
+        if (calStep > 0) calCancel();
+        stopGuideSensor();
         stopCamera();
     }
 
@@ -372,7 +381,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         right.setGravity(Gravity.CENTER_VERTICAL);
         right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true));
         LinearLayout cards = Ui.row(this, 8,
-                camCard("pitcher", "투수 뒤 (삼각대)", "투수 머리 위 뒤에서 내려다봐요"),
+                camCard("pitcher", "투수 뒤 (삼각대)", "투수 뒤에서 존을 봐요. 폰 높이는 존 가운데쯤이 좋아요"),
                 camCard("floor", "바닥 (포수 앞)", "바닥에서 포수를 크게 찍어요"));
         for (int i = 0; i < cards.getChildCount(); i++) {
             ViewGroup.LayoutParams lp = cards.getChildAt(i).getLayoutParams();
@@ -758,6 +767,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (camScreen == null) buildCamScreen();
         boolean wasCam = isCamScreen();
         closeViewer();
+        if (calStep > 0 && mode != screen) calCancel();
         screen = mode;
         movedPanel.setVisibility(View.GONE);
         detector.guardOn = mode == SCR_LIVE;
@@ -772,6 +782,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         startCamera();
         ui.removeCallbacks(autoZoneRun);
         if (mode == SCR_ZONE && autoZone) ui.postDelayed(autoZoneRun, 1500);
+        if (mode == SCR_LIVE) remindGloveHeight();
     }
 
     @Override
@@ -795,6 +806,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         camFrame.setBackgroundColor(Ui.CAM_BG);
         texture = new TextureView(this);
         camFrame.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+        freezeView = new ImageView(this);
+        freezeView.setScaleType(ImageView.ScaleType.FIT_XY);
+        freezeView.setVisibility(View.GONE);
+        camFrame.addView(freezeView, new FrameLayout.LayoutParams(-1, -1));
         overlay = new OverlayView(this, this);
         camFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         overlay.debugOn = debugOn;
@@ -887,6 +902,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hlp.leftMargin = hlp.rightMargin = Ui.dp(8);
         camFrame.addView(zoneHint, hlp);
 
+        // 0.8.5: how to place the phone (level and height), on the zone screen
+        guideText = Ui.text(this, "", 12, Ui.TEXT, true);
+        guideText.setBackground(Ui.round(0xB30E1116, 0, 8, 0));
+        guideText.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
+        guideText.setMaxLines(2);
+        guideText.setVisibility(View.GONE);
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        glp.topMargin = Ui.dp(104);
+        glp.leftMargin = glp.rightMargin = Ui.dp(8);
+        camFrame.addView(guideText, glp);
+
         zoomCol = new LinearLayout(this);
         zoomCol.setOrientation(LinearLayout.VERTICAL);
         zoomCol.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -972,6 +998,26 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         movedPanel.setVisibility(View.GONE);
         FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(Ui.dp(340), -2, Gravity.CENTER);
         camFrame.addView(movedPanel, mlp);
+
+        // 0.8.5: glove height check, step by step
+        calPanel = Ui.vbox(this);
+        calPanel.setBackground(Ui.round(0xF2151A22, Ui.YELLOW, 14, 2));
+        calPanel.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(12));
+        calPanel.setClickable(true);
+        calTitle = Ui.text(this, "", 15, Ui.YELLOW, true);
+        calTitle.setSingleLine(true);
+        calPanel.addView(calTitle);
+        calText = Ui.text(this, "", 13, Ui.TEXT, false);
+        calText.setMaxLines(4);
+        calPanel.addView(calText, Ui.lpTop(-1, -2, 4));
+        calBtns = new LinearLayout(this);
+        calBtns.setOrientation(LinearLayout.HORIZONTAL);
+        calPanel.addView(calBtns, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        calPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams cpl = new FrameLayout.LayoutParams(Ui.dp(380), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        cpl.bottomMargin = Ui.dp(10);
+        cpl.leftMargin = cpl.rightMargin = Ui.dp(8);
+        camFrame.addView(calPanel, cpl);
 
         board = Ui.vbox(this);
         board.setBackground(Ui.round(0xE6151A22, Ui.LINE, 16, 1));
@@ -1132,10 +1178,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             detector.paused = false;
         }
         detector.buttonMode = live && buttonMode && !auxMode;
-        zoneHint.setText(auxMode ? "옆에서 본 스트라이크 존: 홈플레이트 위, 무릎~가슴 높이로 맞춰 주세요"
+        zoneHint.setText(auxMode ? "옆에서 본 존: 가로는 홈플레이트 앞끝~뒤끝, 세로는 무릎~가슴 높이"
                 : "두 손가락으로 확대 · 사각형을 끌어 홈플레이트 위로 · 노란 점으로 크기");
         zoneDone.setText(auxMode ? "완료, 보조 카메라 시작" : "완료, 판정 시작");
         overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
+        updateGuideSensor();
+        applyCalUi();
         updateTopButtons();
         updateChip();
         if (live) refreshLive();
@@ -1155,7 +1203,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else bottom = board.getHeight() + Ui.dp(12);
         }
         int top = screen == SCR_LIVE && !land ? topBar.getHeight() : 0;
-        View[] vs = {texture, overlay};
+        View[] vs = {texture, freezeView, overlay};
         for (View v : vs) {
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.getLayoutParams();
             if (p.rightMargin != right || p.bottomMargin != bottom || p.topMargin != top) {
@@ -1657,6 +1705,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         setJudgeCross(i == 1);
                     }
                 }, false);
+        addOptRow(p, "미트 높이로 판정", hints ? "켜면 포수가 공 잡는 자리에서 잰 미트 높이(존 맨 위·맨 아래)로 높고 낮음을 판정해요. 판정 위치가 잡은 자리일 때만 써요. 카메라나 존이 바뀌면 다시 맞춰요." : null,
+                new String[]{"끔", "켬", "다시 맞추기"}, new Opt() {
+                    public int get() {
+                        return calOn ? 1 : 0;
+                    }
+
+                    public void set(int i) {
+                        if (i == 2) {
+                            if (isCamScreen() && !auxMode) startCal();
+                            else Toast.makeText(MainActivity.this, "카메라 화면에서 맞춰 주세요", Toast.LENGTH_SHORT).show();
+                        } else setCalOn(i == 1);
+                    }
+                }, false);
         addOptRow(p, "판정 강도", hints ? "엄격: 헛판정이 적고 가끔 놓쳐요. 관대: 놓치는 게 적고 가끔 헛판정해요." : null,
                 LEVEL_NAMES, new Opt() {
                     public int get() {
@@ -1771,7 +1832,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             parts.add(opts.getChildAt(0));
             opts.removeViewAt(0);
         }
-        int cols = land ? 2 : 1;
+        int cols = land ? (parts.size() / 2 > 8 ? 3 : 2) : 1;
         LinearLayout cols2 = new LinearLayout(this);
         cols2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout[] col = new LinearLayout[cols];
@@ -1803,6 +1864,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         box.addView(close, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 8));
         Ui.tidy(box);
         d.setContentView(box);
+        optionsDialog = d;
         d.show();
     }
 
@@ -1983,6 +2045,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         menuItem(labels, acts, "판정 옵션", new Runnable() {
             public void run() {
                 showOptionsDialog();
+            }
+        });
+        menuItem(labels, acts, "미트 높이 맞추기", new Runnable() {
+            public void run() {
+                startCal();
             }
         });
         menuItem(labels, acts, "존·확대 다시 맞추기", new Runnable() {
@@ -2889,6 +2956,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 case 'v': setVoice(v == 1); break;
                 case 'r': setOrient(v); break;
                 case 'h': setHighSpeed(v == 1); break;
+                case 'm': setCalOn(v == 1); break;
                 default: break;
             }
             return;
@@ -2921,6 +2989,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "zi": if (screen == SCR_ZONE) zoomStep(1.25f); return;
             case "zo": if (screen == SCR_ZONE) zoomStep(1f / 1.25f); return;
             case "auto": if (screen == SCR_ZONE) runAutoZone(); return;
+            case "cal": if (cam) startCal(); return;
+            case "cal_shot": if (cam) calShoot(); return;
+            case "cal_x": if (calStep > 0) calCancel(); return;
             default: break;
         }
         if (screen != SCR_LIVE) return;
@@ -3007,7 +3078,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"pa\":").append(paused);
         sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(',').append(watchAll ? 1 : 0)
                 .append(',').append(autoZone ? 1 : 0).append(',').append(auxOn ? 1 : 0).append(',').append(callVoice ? 1 : 0)
-                .append(',').append(debugOn ? 1 : 0).append(',').append(voiceOn ? 1 : 0).append(',').append(orientMode).append(',').append(hs120 ? 1 : 0).append(']');
+                .append(',').append(debugOn ? 1 : 0).append(',').append(voiceOn ? 1 : 0).append(',').append(orientMode).append(',').append(hs120 ? 1 : 0).append(',').append(calOn ? 1 : 0).append(']');
+        sb.append(",\"cal\":").append(calStep).append(",\"calt\":").append(RemoteServer.q(calStateText()));
         sb.append(",\"scr\":").append(screen == SCR_LIVE ? 2 : screen == SCR_ZONE ? 1 : 0);
         sb.append(",\"hz\":").append(zone != null);
         sb.append(",\"n\":").append(t.total);
@@ -3428,6 +3500,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     sendAuxPitch(ny, bounce);
                     return;
                 }
+                // the side camera already called this pitch on its own: count it once
+                if (auxOn && SystemClock.uptimeMillis() - lastAuxAloneAt < AUX_BEFORE_MS) return;
+                // glove heights (0.8.5): high and low against where the glove really is at the catch spot
+                if (calOn && !judgeCross) {
+                    float[] cd = calData();
+                    if (cd != null) ny = (ny - cd[0]) / (cd[1] - cd[0]);
+                }
                 if (auxOn && remote.auxConnected()) {
                     // wait a moment for the side camera's height of the same pitch
                     pendNx = nx;
@@ -3445,9 +3524,381 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         });
     }
 
+
+    // ---------------------------------------------------------------- placing guide (0.8.5)
+
+    private TextView guideText;
+    private SensorManager sensors;
+    private float tiltDeg = Float.NaN;
+    private long guideAt;
+    private boolean guideListening;
+
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent e) {
+            float gx = e.values[0], gy = e.values[1], gz = e.values[2];
+            float g = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+            if (g < 1f) return;
+            // the back camera looks along the phone's -z: gravity along +z means it looks down
+            float t = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, gz / g))));
+            tiltDeg = Float.isNaN(tiltDeg) ? t : tiltDeg * 0.7f + t * 0.3f;
+            long now = SystemClock.uptimeMillis();
+            if (now - guideAt > 200) {
+                guideAt = now;
+                refreshGuide();
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
+
+    /** The guide is for the behind-pitcher view and the side camera, on the zone screen. */
+    private boolean guideWanted() {
+        return screen == SCR_ZONE && calStep == 0 && ("pitcher".equals(cam) || auxMode);
+    }
+
+    private void updateGuideSensor() {
+        if (guideWanted()) {
+            if (!guideListening) {
+                if (sensors == null) sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+                Sensor sg = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+                if (sg == null && sensors != null) sg = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                if (sg != null) guideListening = sensors.registerListener(tiltListener, sg, SensorManager.SENSOR_DELAY_UI);
+            }
+            refreshGuide();
+        } else {
+            stopGuideSensor();
+        }
+    }
+
+    private void stopGuideSensor() {
+        if (guideListening && sensors != null) sensors.unregisterListener(tiltListener);
+        guideListening = false;
+        tiltDeg = Float.NaN;
+        if (overlay != null) {
+            overlay.guideY = Float.NaN;
+            overlay.guideSide = false;
+        }
+        if (guideText != null) guideText.setVisibility(View.GONE);
+    }
+
+    /** The camera's level line on the screen and one line of advice: level, height, and for the side camera distance. */
+    private void refreshGuide() {
+        if (guideText == null || overlay == null) return;
+        if (!guideWanted() || camera == null || !camera.mapReady()) {
+            guideText.setVisibility(View.GONE);
+            overlay.guideY = Float.NaN;
+            overlay.guideSide = false;
+            overlay.invalidate();
+            return;
+        }
+        PointF cb = camera.fieldToBuf(0.5f, 0.5f);
+        PointF cv = camera.toView(cb.x, cb.y);
+        overlay.guideY = cv.y;
+        overlay.guideSide = auxMode;
+        RectF z = zoneOnView();
+        String msg;
+        boolean ok = false;
+        int t = Float.isNaN(tiltDeg) ? 0 : Math.round(tiltDeg);
+        float vw = overlay.getWidth() > 0 ? overlay.getWidth() : 1;
+        if (Math.abs(t) > 4) {
+            msg = t > 0 ? "폰이 아래로 " + t + "° 숙여졌어요. 똑바로 세워 주세요" : "폰이 위로 " + (-t) + "° 젖혀졌어요. 똑바로 세워 주세요";
+        } else if (z == null) {
+            msg = "존을 먼저 그려 주세요";
+        } else if (auxMode && z.width() / vw > 0.25f) {
+            msg = "폰이 너무 가까워요. 홈플레이트에서 옆으로 1.5~2m 떨어져 주세요";
+        } else if (auxMode && z.width() / vw < 0.06f) {
+            msg = "폰이 너무 멀어요. 홈플레이트에서 옆으로 1.5~2m가 좋아요";
+        } else if (auxMode && (z.centerX() / vw < 0.3f || z.centerX() / vw > 0.7f)) {
+            msg = "홈플레이트가 화면 가운데 오게 폰 방향을 돌려 주세요";
+        } else {
+            float d = (z.centerY() - cv.y) / Math.max(1f, z.height());
+            if (d < -0.4f) msg = "존 가운데가 점선보다 위예요. 폰을 조금 올려 주세요";
+            else if (d > 0.4f) msg = "존 가운데가 점선보다 아래예요. 폰을 조금 내려 주세요";
+            else {
+                ok = true;
+                msg = auxMode ? "보조 카메라 자리 좋아요" : "폰 높이 좋아요. 높이 판정이 가장 정확한 자리예요";
+            }
+        }
+        if (!auxMode && !ok) msg += " (투수 몸에 가리면 투수 옆으로 조금 비켜서)";
+        guideText.setText(msg);
+        guideText.setTextColor(ok ? Ui.GREEN : Ui.YELLOW);
+        guideText.setVisibility(View.VISIBLE);
+        overlay.invalidate();
+    }
+
+    // ---------------------------------------------------------------- glove heights (0.8.5)
+    // The catcher holds the glove at the top and at the bottom of the zone where the ball is caught.
+    // Those two heights (kept against the zone, so zooming keeps them) then say high and low
+    // instead of the zone box, which sits at the plate and looks higher or lower at the catch spot.
+
+    private boolean calOn;
+    private int calStep; // 0 off, 1 shoot top, 2 shoot bottom, 3 place top, 4 place bottom
+    private boolean calWasPaused;
+    private Bitmap calShotTop, calShotBot;
+    private float calTopY = Float.NaN, calBotY = Float.NaN;
+    private ImageView freezeView;
+    private LinearLayout calPanel, calBtns;
+    private TextView calTitle, calText;
+    private android.app.Dialog optionsDialog;
+
+    /** Saved glove top and bottom (parts of the zone height), only while the zone is the one they were measured on. */
+    private float[] calData() {
+        String s = prefs.getString(zoneKey("cal_"), null);
+        if (s == null || zone == null) return null;
+        String[] f = s.split(",");
+        if (f.length != 6) return null;
+        try {
+            float[] v = new float[6];
+            for (int i = 0; i < 6; i++) v[i] = Float.parseFloat(f[i]);
+            for (int i = 0; i < 4; i++) if (Math.abs(v[2 + i] - zone[i]) > 0.002f) return null;
+            if (v[1] - v[0] < 0.2f) return null;
+            return new float[]{v[0], v[1]};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private boolean calSavedAny() {
+        return prefs.getString(zoneKey("cal_"), null) != null;
+    }
+
+    /** Saved glove lines on the screen, for drawing. */
+    @Override
+    public float[] calLinesOnView() {
+        float[] cd = calData();
+        RectF z = zoneOnView();
+        if (cd == null || z == null) return null;
+        return new float[]{z.top + cd[0] * z.height(), z.top + cd[1] * z.height()};
+    }
+
+    private void setCalOn(boolean on) {
+        calOn = on;
+        prefs.edit().putBoolean("calOn", on).apply();
+        refreshOptions();
+        if (on && calData() == null) {
+            if (isCamScreen() && !auxMode) startCal();
+            else Toast.makeText(this, "판정 화면에서 미트 높이를 맞춰 주세요 (메뉴 > 미트 높이 맞추기)", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Going to judging with glove heights on but not measured for this zone: say so once. */
+    private void remindGloveHeight() {
+        if (!calOn || auxMode || calData() != null) return;
+        Toast.makeText(this, calSavedAny()
+                ? "존이나 카메라가 바뀌었어요. 미트 높이를 다시 맞춰 주세요 (메뉴 > 미트 높이 맞추기). 그 전까지는 존 높이로 판정해요"
+                : "미트 높이를 아직 안 맞췄어요 (메뉴 > 미트 높이 맞추기). 그 전까지는 존 높이로 판정해요", Toast.LENGTH_LONG).show();
+    }
+
+    private void startCal() {
+        if (!isCamScreen() || auxMode) return;
+        if (zone == null) {
+            Toast.makeText(this, "존을 먼저 맞춰 주세요", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (optionsDialog != null && optionsDialog.isShowing()) optionsDialog.dismiss();
+        if (zonePanelOpen) {
+            zonePanelOpen = false;
+            layoutCamScreen();
+        }
+        if (calStep == 0) calWasPaused = paused;
+        calStep = 1;
+        overlay.calLineY = Float.NaN;
+        recycleShots();
+        applyCalUi();
+    }
+
+    /** Remote or phone: take the picture for the current step. */
+    private void calShoot() {
+        if (calStep != 1 && calStep != 2) return;
+        Bitmap b = grabShot();
+        if (b == null) {
+            Toast.makeText(this, "사진을 못 찍었어요. 다시 눌러 주세요", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (voiceOn) beep(ToneGenerator.TONE_PROP_ACK, 120);
+        if (calStep == 1) {
+            calShotTop = b;
+            calStep = 2;
+        } else {
+            calShotBot = b;
+            RectF z = zoneOnView();
+            calTopY = z != null ? z.top : overlay.getHeight() * 0.4f;
+            calBotY = z != null ? z.bottom : overlay.getHeight() * 0.6f;
+            overlay.calLineY = calTopY;
+            calStep = 3;
+        }
+        applyCalUi();
+    }
+
+    private Bitmap grabShot() {
+        if (texture == null || !texture.isAvailable() || texture.getWidth() < 10) return null;
+        try {
+            return texture.getBitmap(Math.max(8, texture.getWidth() / 2), Math.max(8, texture.getHeight() / 2));
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void calNext() {
+        if (calStep == 3) {
+            calTopY = overlay.calLineY;
+            overlay.calLineY = calBotY;
+            calStep = 4;
+            applyCalUi();
+        } else if (calStep == 4) {
+            calBotY = overlay.calLineY;
+            calSave();
+        }
+    }
+
+    private void calSave() {
+        RectF z = zoneOnView();
+        if (z == null || zone == null) {
+            calCancel();
+            return;
+        }
+        float top = (calTopY - z.top) / z.height(), bot = (calBotY - z.top) / z.height();
+        if (bot - top < 0.2f) {
+            Toast.makeText(this, "아래 선이 위 선보다 충분히 아래에 있어야 해요. 다시 맞춰 주세요", Toast.LENGTH_LONG).show();
+            calStep = 3;
+            applyCalUi();
+            return;
+        }
+        prefs.edit().putString(zoneKey("cal_"), String.format(Locale.US, "%.4f,%.4f,%.5f,%.5f,%.5f,%.5f",
+                top, bot, zone[0], zone[1], zone[2], zone[3])).apply();
+        calOn = true;
+        prefs.edit().putBoolean("calOn", true).apply();
+        endCal();
+        refreshOptions();
+        Toast.makeText(this, "미트 높이를 맞췄어요. 이제 높이는 하늘색 선으로 판정해요", Toast.LENGTH_LONG).show();
+    }
+
+    private void calCancel() {
+        endCal();
+    }
+
+    private void endCal() {
+        calStep = 0;
+        recycleShots();
+        paused = calWasPaused;
+        detector.paused = paused;
+        applyCalUi();
+        updateTopButtons();
+        updateChip();
+    }
+
+    private void recycleShots() {
+        if (freezeView != null) freezeView.setImageBitmap(null);
+        if (calShotTop != null) calShotTop.recycle();
+        if (calShotBot != null) calShotBot.recycle();
+        calShotTop = calShotBot = null;
+    }
+
+    /** Puts the panel, the still picture and the line in place for the current step. */
+    private void applyCalUi() {
+        if (calPanel == null || overlay == null) return;
+        boolean on = calStep > 0 && isCamScreen();
+        boolean live = screen == SCR_LIVE;
+        if (!on) {
+            calPanel.setVisibility(View.GONE);
+            freezeView.setVisibility(View.GONE);
+            overlay.calMode = 0;
+            int zv = live ? View.GONE : View.VISIBLE;
+            zoneHint.setVisibility(zv);
+            zoomCol.setVisibility(zv);
+            zoneDone.setVisibility(zv);
+            updateGuideSensor();
+            overlay.invalidate();
+            return;
+        }
+        detector.paused = true;
+        stopGuideSensor();
+        zoneHint.setVisibility(View.GONE);
+        zoomCol.setVisibility(View.GONE);
+        zoneDone.setVisibility(View.GONE);
+        callView.setVisibility(View.GONE);
+        calPanel.setVisibility(View.VISIBLE);
+        calPanel.bringToFront();
+        calBtns.removeAllViews();
+        Button cancel = Ui.outline(this, "취소", Ui.SUB2, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                calCancel();
+            }
+        });
+        if (calStep <= 2) {
+            freezeView.setVisibility(View.GONE);
+            overlay.calMode = 1;
+            boolean top = calStep == 1;
+            calTitle.setText(top ? "미트 높이 맞추기 1/4 · 위" : "미트 높이 맞추기 2/4 · 아래");
+            calText.setText(top
+                    ? "포수가 공 잡는 자리에 앉아 미트를 존 맨 위(가슴 높이)에 대 주세요. 준비되면 찍기를 눌러요. 리모컨 더 보기에서도 찍을 수 있어요."
+                    : "이번엔 미트를 존 맨 아래(무릎 높이)에 대고 찍기를 눌러요.");
+            Button shoot = Ui.primary(this, "찍기", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    calShoot();
+                }
+            });
+            addCalBtn(shoot, true);
+            if (!top) addCalBtn(Ui.secondary(this, "위부터 다시", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startCal();
+                }
+            }), false);
+            addCalBtn(cancel, false);
+        } else {
+            boolean top = calStep == 3;
+            freezeView.setImageBitmap(top ? calShotTop : calShotBot);
+            freezeView.setVisibility(View.VISIBLE);
+            overlay.calMode = 2;
+            overlay.calLabel = top ? "미트 가운데 (위)" : "미트 가운데 (아래)";
+            if (Float.isNaN(overlay.calLineY)) overlay.calLineY = top ? calTopY : calBotY;
+            calTitle.setText(top ? "미트 높이 맞추기 3/4 · 위 선" : "미트 높이 맞추기 4/4 · 아래 선");
+            calText.setText("사진에서 미트 가운데(공이 들어가는 곳)를 누르거나 노란 선을 끌어 맞춘 뒤 " + (top ? "다음" : "저장") + "을 눌러요.");
+            addCalBtn(Ui.primary(this, top ? "다음" : "저장", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    calNext();
+                }
+            }), true);
+            addCalBtn(Ui.secondary(this, "다시 찍기", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startCal();
+                }
+            }), false);
+            addCalBtn(cancel, false);
+        }
+        Ui.tidy(calPanel);
+        overlay.invalidate();
+    }
+
+    private void addCalBtn(Button b, boolean first) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, first ? 1.3f : 1f);
+        if (calBtns.getChildCount() > 0) lp.leftMargin = Ui.dp(6);
+        calBtns.addView(b, lp);
+    }
+
+    private String calStateText() {
+        switch (calStep) {
+            case 1: return "1/4 미트를 존 맨 위에 대고 찍기";
+            case 2: return "2/4 미트를 존 맨 아래에 대고 찍기";
+            case 3: return "3/4 폰에서 위 선 맞추기";
+            case 4: return "4/4 폰에서 아래 선 맞추기";
+            default: return calOn ? (calData() != null ? "맞춰 둠" : "아직 안 맞춤") : "꺼짐";
+        }
+    }
+
     // ---------------------------------------------------------------- side camera (judging phone)
 
     private static final long AUX_WAIT_MS = 700, AUX_BEFORE_MS = 1500, AUX_ALONE_MS = 1300;
+    /** When this phone last called a pitch without the side camera, and when the side camera last called one alone. */
+    private long lastSoloCallAt = -100000, lastAuxAloneAt = -100000;
     private float pendNx = Float.NaN, pendNy;
     private boolean pendEst, pendBounce;
     private long pendAt = -1;
@@ -3477,6 +3928,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
      */
     private void callFromMain(float nx, float ny, boolean est, boolean bounce, float sideNy, boolean sideIn, boolean sideBounce) {
         boolean side = !Float.isNaN(sideNy);
+        if (!side && auxOn) lastSoloCallAt = SystemClock.uptimeMillis();
         boolean across = nx >= -0.08f && nx <= 1.08f;
         // the ball counts if any part of it touches the zone
         boolean high = side ? sideIn : ny >= -0.06f && ny <= 1.06f;
@@ -3505,6 +3957,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     resolvePending.run();
                     return;
                 }
+                // late for a pitch this phone already called alone: the same pitch, so it is not counted again
+                if (SystemClock.uptimeMillis() - lastSoloCallAt < AUX_BEFORE_MS) {
+                    auxUsed = true;
+                    return;
+                }
                 // only the side camera saw it: still a call (no pitch without one), marked as a guess
                 ui.removeCallbacks(auxAlone);
                 ui.postDelayed(auxAlone, AUX_ALONE_MS);
@@ -3517,6 +3974,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         public void run() {
             if (auxUsed || screen != SCR_LIVE || paused || !auxOn) return;
             auxUsed = true;
+            lastAuxAloneAt = SystemClock.uptimeMillis();
             addPitch(auxIn && !auxBounce, Float.NaN, Float.NaN, false, auxBounce ? "원바운드 · 옆 카메라만 봄" : "옆 카메라만 봄");
         }
     };
