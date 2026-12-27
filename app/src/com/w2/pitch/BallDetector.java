@@ -657,10 +657,11 @@ final class BallDetector {
         float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
         float sizeAlong = halfAlong * 2f;
 
-        float ballD = Math.max(2f, Math.min(zw, zh) / 5f);
+        // test recordings (0.7.0): the ball is about a seventh of the zone across
+        float ballD = Math.max(2f, Math.min(zw, zh) / 7f);
         int minA = Math.max(2, Math.round(ballD * ballD * 0.15f));
-        int maxA = Math.max(minA * 4, Math.round(ballD * ballD * 6f));
-        float maxSpan = Math.max(4f, ballD * 5f);
+        int maxA = Math.max(minA * 4, Math.round(ballD * ballD * 3f));
+        float maxSpan = Math.max(4f, ballD * 3f);
         int thr = threshold;
 
         // keep the compared area inside both frames after the shift
@@ -736,10 +737,30 @@ final class BallDetector {
             lb.append("{\"t\":").append(now).append(",\"sh\":[").append(shiftX).append(',').append(shiftY)
                     .append("],\"m\":").append(motion).append(",\"cm\":").append(coreMotion).append(",\"c\":[");
         }
-        float bestX = 0, bestY = 0, bestScore = Float.MAX_VALUE, bestSize = 0;
+        float bestX = 0, bestY = 0, bestScore = Float.MAX_VALUE, bestSize = 0, bestDim = 0;
+        // typical size of the ball on this flight so far (median), to tell it from the glove
+        float trackSize = 0, trackDim = 0, jumpCap = Float.MAX_VALUE;
+        if (tracking && pts.size() >= 2) {
+            float[] ss = new float[pts.size()], dd = new float[pts.size()];
+            for (int k = 0; k < pts.size(); k++) {
+                ss[k] = pts.get(k)[2];
+                dd[k] = pts.get(k)[4];
+            }
+            java.util.Arrays.sort(ss);
+            java.util.Arrays.sort(dd);
+            trackSize = ss[ss.length / 2];
+            trackDim = dd[dd.length / 2];
+            // the ball moves about as far each frame as before: a far jump is something else
+            float[] a0 = pts.get(0), a1 = pts.get(pts.size() - 1);
+            float frames = Math.max(1f, (a1[3] - a0[3]) * Math.max(15f, fps) / 1e9f);
+            float avgStep = (float) Math.hypot(a1[0] - a0[0], a1[1] - a0[1]) / frames;
+            float gap = Math.max(1f, (now - lastSeen) * Math.max(15f, fps) / 1e9f);
+            jumpCap = (avgStep * 2.5f + ballD * 1.2f) * gap;
+        }
         boolean found = false;
         float[] last = tracking && !pts.isEmpty() ? pts.get(pts.size() - 1) : null;
         float maxJump = Math.max(zw, zh) * (1.6f + (tracking && lastSeen > 0 ? Math.min(2f, (now - lastSeen) / 33_000_000f) * 0.8f : 0f));
+        maxJump = Math.min(maxJump, jumpCap);
         int label = 0;
 
         if (motion > 0) {
@@ -787,6 +808,8 @@ final class BallDetector {
                             // (a fast ball is smeared into a short streak: allow that)
                             && Math.max(bw, bh) <= 6f * Math.min(bw, bh) + 1
                             && cnt >= 0.2f * bw * bh
+                            // where the ball just was (background showing again) is not the ball
+                            && fg * 2 >= Math.min(cnt, 400)
                             && !(useColor && fg >= 3 && match < fg * 0.25f)
                             // glove / clothes colour (when the ball colour is set too, only if it fits better)
                             && !(fg >= 3 && ign >= fg * 0.4f && (!useColor || ign > match));
@@ -798,11 +821,17 @@ final class BallDetector {
                     }
                     if (debugOn && cnt >= Math.max(2, minA / 2)) addDbg(cx, cy, Math.max(bw, bh) / 2f, ballLike ? 1 : 0);
                     if (!ballLike) continue;
+                    int dim = Math.max(bw, bh);
                     if (last == null) {
                         // a new flight may only start on the pitcher's side, away from the zone:
                         // movement that first shows up at the zone (glove, hands) is never a pitch
                         float along = (cx - zcx) * ex + (cy - zcy) * ey;
                         if (along < halfAlong * 0.8f) continue;
+                        // and with something ball-sized, not an arm
+                        if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
+                    } else if (pts.size() >= 2) {
+                        // the ball keeps its size: a much bigger lump is the glove or a hand taking over
+                        if (cnt > trackSize * 2.2f + 6 || dim > trackDim * 1.9f + 2) continue;
                     }
                     float score;
                     if (last != null) {
@@ -819,6 +848,7 @@ final class BallDetector {
                         bestX = cx;
                         bestY = cy;
                         bestSize = cnt;
+                        bestDim = dim;
                         found = true;
                     }
                 }
@@ -847,7 +877,7 @@ final class BallDetector {
                 trackStart = now;
                 pts.clear();
             }
-            pts.add(new float[]{bestX, bestY, bestSize, (float) (now - trackStart)});
+            pts.add(new float[]{bestX, bestY, bestSize, (float) (now - trackStart), bestDim});
             if (debugOn) {
                 addDbg(bestX, bestY, ballD / 2f, 2);
                 for (float[] q : pts) addDbg(q[0], q[1], 1.5f, 3);
@@ -862,7 +892,13 @@ final class BallDetector {
             }
         } else if (tracking) {
             miss++;
-            if (now - lastSeen > MISS_NS) finish(now, ballD);
+            // the ball vanished at the zone: it is in the glove. Call it now, before the
+            // catcher moves the glove (framing) and the glove is taken for the ball.
+            float[] lp = pts.isEmpty() ? null : pts.get(pts.size() - 1);
+            boolean atCatch = lp != null && pts.size() >= 2
+                    && lp[0] >= zx0 - zw * 0.25f && lp[0] <= zx1 + zw * 0.25f
+                    && lp[1] >= zy0 - zh * 0.2f && lp[1] <= zy1 + zh * 0.2f;
+            if (atCatch || now - lastSeen > MISS_NS) finish(now, ballD);
         }
         endLog();
     }

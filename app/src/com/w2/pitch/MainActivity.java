@@ -147,6 +147,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // the screen stays on the whole time the app is open (camera phone and remote phone)
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         game = Game.load(prefs);
@@ -320,7 +322,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         stopCamera();
         closeViewer();
         screen = SCR_START;
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean land = landscape();
 
         LinearLayout left = Ui.vbox(this);
@@ -494,7 +495,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void showStats() {
         stopCamera();
         screen = SCR_STATS;
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean land = landscape();
 
         int total = 0, strikes = 0, k = 0, bb = 0;
@@ -1684,10 +1684,49 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         callView.setText(sb);
         callView.setTextColor(c.color);
         callView.setBackground(Ui.round(0xE00E1116, c.color, 16, 2));
+        placeCall();
         callView.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideCall);
         ui.postDelayed(hideCall, 1800);
         if (voiceOn && c.say != null) speak(c);
+    }
+
+    // put the call card next to the strike zone, never over it, so the pitch dots stay visible
+    private void placeCall() {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) callView.getLayoutParams();
+        RectF z = zoneOnView();
+        int fw = camFrame.getWidth(), fh = camFrame.getHeight();
+        if (z == null || fw <= 0 || fh <= 0) {
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.leftMargin = 0;
+            lp.topMargin = Ui.dp(64);
+            callView.setLayoutParams(lp);
+            return;
+        }
+        callView.measure(View.MeasureSpec.makeMeasureSpec(fw, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(fh, View.MeasureSpec.AT_MOST));
+        int cw = callView.getMeasuredWidth(), ch = callView.getMeasuredHeight();
+        int gap = Ui.dp(12), edge = Ui.dp(8);
+        float left = z.left, right = fw - z.right, above = z.top, below = fh - z.bottom;
+        int x, y;
+        if (Math.max(left, right) >= cw + gap + edge) {
+            // beside the zone, on the roomier side, level with it
+            x = right >= left ? Math.round(z.right + gap) : Math.round(z.left - gap - cw);
+            y = Math.round(z.centerY() - ch / 2f);
+        } else if (Math.max(above, below) >= ch + gap + edge) {
+            x = Math.round(z.centerX() - cw / 2f);
+            y = below >= above ? Math.round(z.bottom + gap) : Math.round(z.top - gap - ch);
+        } else {
+            // no free side: the corner farthest from the zone
+            x = z.centerX() > fw / 2f ? edge : fw - cw - edge;
+            y = z.centerY() > fh / 2f ? edge : fh - ch - edge;
+        }
+        x = Math.max(edge, Math.min(fw - cw - edge, x));
+        y = Math.max(edge, Math.min(fh - ch - edge, y));
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        callView.setLayoutParams(lp);
     }
 
     private void speak(Game.Call c) {

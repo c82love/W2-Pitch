@@ -143,6 +143,25 @@
     return h + '</div>';
   }
 
+  var zoneBox = null;
+  // the call card goes next to the zone, never over the pitch dots
+  function placeCall(c) {
+    c.style.transform = 'none';
+    var z = zoneBox;
+    if (!z) { c.style.left = '50%'; c.style.top = '14px'; c.style.transform = 'translateX(-50%)'; return; }
+    var ox = cv.offsetLeft, oy = cv.offsetTop, cw = c.offsetWidth, ch = c.offsetHeight, gap = 10, e = 6;
+    var left = z.l, right = z.cw - z.l - z.w, above = z.t, below = z.ch - z.t - z.h, x, y;
+    if (Math.max(left, right) >= cw + gap + e) {
+      x = right >= left ? z.l + z.w + gap : z.l - gap - cw; y = z.t + z.h / 2 - ch / 2;
+    } else if (Math.max(above, below) >= ch + gap + e) {
+      x = z.l + z.w / 2 - cw / 2; y = below >= above ? z.t + z.h + gap : z.t - gap - ch;
+    } else {
+      x = z.l + z.w / 2 > z.cw / 2 ? e : z.cw - cw - e; y = z.t + z.h / 2 > z.ch / 2 ? e : z.ch - ch - e;
+    }
+    x = Math.max(e, Math.min(z.cw - cw - e, x)); y = Math.max(e, Math.min(z.ch - ch - e, y));
+    c.style.left = (ox + x) + 'px'; c.style.top = (oy + y) + 'px';
+  }
+
   function draw() {
     var dpr = window.devicePixelRatio || 1;
     var w = cv.clientWidth, h = cv.clientHeight;
@@ -162,6 +181,7 @@
     ctx.setLineDash([]);
     ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2.5;
     ctx.strokeRect(left, top, zw, zh);
+    zoneBox = { l: left, t: top, w: zw, h: zh, cw: w, ch: h };
     // home plate under the zone
     var pw = zw * 0.9, py = top + zh + 18;
     ctx.fillStyle = 'rgba(255,255,255,.16)';
@@ -187,6 +207,7 @@
   // zone (and the at-bat's pitches) drawn over the camera picture, where the camera phone has them
   function drawOnPicture(w, h) {
     if (!S || !S.zr || !S.va) {
+      zoneBox = null;
       ctx.fillStyle = 'rgba(14,17,22,.7)'; ctx.fillRect(0, h - 30, w, 30);
       ctx.fillStyle = '#C3CCD7'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(S && S.ok === false ? '카메라 폰이 존 맞추기나 판정 화면일 때 보여요' : '카메라 화면을 받는 중…', w / 2, h - 15);
@@ -204,6 +225,7 @@
     }
     ctx.setLineDash([]);
     ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2.5; ctx.strokeRect(l, t, zw, zh);
+    zoneBox = { l: l, t: t, w: zw, h: zh, cw: w, ch: h };
     if (!S.pts) return;
     var r = Math.max(5, Math.min(zw, zh) * 0.07);
     for (var k = 0; k < S.pts.length; k++) {
@@ -250,12 +272,26 @@
         c.appendChild(document.createTextNode(S.call.t));
         if (S.call.sub) { var sm = document.createElement('small'); sm.textContent = S.call.sub; c.appendChild(sm); }
         c.style.color = S.call.c; c.style.borderColor = S.call.c; c.style.display = 'block';
+        placeCall(c);
         clearTimeout(render.h); render.h = setTimeout(function () { c.style.display = 'none'; }, 1800);
         if (navigator.vibrate) navigator.vibrate(60);
       }
     }
     draw();
   }
+
+  // keep this phone's screen on where the browser allows it (the W2-Pitch app always does)
+  var wake = null;
+  function keepAwake() {
+    try {
+      if (navigator.wakeLock && !wake && document.visibilityState === 'visible') {
+        navigator.wakeLock.request('screen').then(function (l) { wake = l; l.addEventListener('release', function () { wake = null; }); }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+  document.addEventListener('click', keepAwake);
+  keepAwake();
 
   function poll() {
     if (busy) return;

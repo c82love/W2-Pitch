@@ -75,6 +75,8 @@ final class CameraController {
     private Size recSize;
     private int recIndex;
     private boolean recPendingStart;
+    // the clip just started: the next camera frame's time marks the start of its video
+    private volatile boolean clipTsPending;
     private volatile boolean recording;
     private volatile long lastFrameTs;
 
@@ -395,6 +397,11 @@ final class CameraController {
                         if (img == null) return;
                         lastFrameTs = img.getTimestamp();
                         countFps(lastFrameTs);
+                        if (clipTsPending) {
+                            clipTsPending = false;
+                            RecListener rl = recListener;
+                            if (rl != null && recording) rl.onRecClip(currentRecFile, recIndex, lastFrameTs);
+                        }
                         listener.onFrame(img);
                     } catch (IllegalStateException ignored) {
                     } finally {
@@ -419,7 +426,9 @@ final class CameraController {
                         try {
                             recorder.start();
                             recording = true;
-                            if (recListener != null) recListener.onRecClip(currentRecFile, recIndex, lastFrameTs);
+                            // time the clip from the first frame after the start, not the last one
+                            // before the camera was set up again (that made the log run ahead of the video)
+                            clipTsPending = true;
                         } catch (RuntimeException e) {
                             endRecording("녹화를 시작하지 못했어요");
                         }
@@ -632,6 +641,7 @@ final class CameraController {
         releaseRecorder();
         recListener = null;
         recPendingStart = false;
+        clipTsPending = false;
         recording = false;
         if (l != null) l.onRecStopped(error);
     }
