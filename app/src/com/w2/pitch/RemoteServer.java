@@ -32,6 +32,16 @@ final class RemoteServer {
         void onAuxEvent(boolean hello, float ny, boolean bounce, boolean inZone);
     }
 
+    /** 1.0.0 batting: the side camera phone's swing reach (0 = inside edge of the plate, 1 = outside edge). */
+    interface BatAux {
+        /** Server thread. hello: only says it is there. r: how far across the plate the bat tip reached (NaN = no swing seen). */
+        void onBatAux(boolean hello, float r);
+    }
+
+    /** 1.0.0: the batting mode uses its own remote page and gets swing reports on /y. */
+    volatile String pageAsset = "remote.html";
+    volatile BatAux batAux;
+
     static final int PORT = 8765;
     /** UDP port where the camera phone says "I'm here" once a second, so the app on the other phone can find it. */
     static final int BEACON_PORT = 8780;
@@ -375,6 +385,20 @@ final class RemoteServer {
                     host.onAuxEvent(hello, ny, "1".equals(param(query, "b")), "1".equals(param(query, "in")));
                 }
                 send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
+            } else if (seg.length >= 3 && seg[1].equals("y") && seg[2].equals(code) && batAux != null) {
+                // 1.0.0 batting: the side camera phone's swing report
+                String id = param(query, "id");
+                if (id == null || firstTime(id)) {
+                    float r = Float.NaN;
+                    try {
+                        String v = param(query, "r");
+                        if (v != null) r = Float.parseFloat(v);
+                    } catch (NumberFormatException ignored) {
+                    }
+                    lastAux = System.currentTimeMillis();
+                    batAux.onBatAux("1".equals(param(query, "hello")), r);
+                }
+                send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
             } else if (seg.length <= 1 || seg[1].isEmpty()) {
                 send(out, 200, "text/html; charset=utf-8", ("<!doctype html><meta charset=utf-8>"
                         + "<meta name=viewport content='width=device-width'>"
@@ -394,7 +418,7 @@ final class RemoteServer {
 
     private synchronized byte[] page() throws Exception {
         if (page == null) {
-            InputStream in = ctx.getAssets().open("remote.html");
+            InputStream in = ctx.getAssets().open(pageAsset);
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;

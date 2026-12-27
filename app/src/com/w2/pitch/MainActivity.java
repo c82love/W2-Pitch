@@ -198,9 +198,23 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().setStatusBarColor(Ui.BG);
         getWindow().setNavigationBarColor(Ui.BG);
+        outer = new FrameLayout(this);
+        outer.setBackgroundColor(Ui.BG);
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
-        setContentView(root);
+        outer.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        buildNavBar();
+        setContentView(outer);
+        outer.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
+                insetL = in.getStableInsetLeft();
+                insetR = in.getStableInsetRight();
+                insetB = in.getStableInsetBottom();
+                layoutBars();
+                return in;
+            }
+        });
         keepAwake();
 
         String rc = prefs.getString("remoteCode", null);
@@ -283,6 +297,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         keepAwake();
         if (isCamScreen()) startCamera();
         updateGuideSensor();
+        if (auxOn && remote != null && !remote.running()) {
+            remote.start();
+            ui.removeCallbacks(publish);
+            ui.post(publish);
+        }
         if (screen == SCR_START) showStart();
         updater.onResume();
     }
@@ -315,9 +334,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @SuppressWarnings("deprecation")
     private void hideSystemBars() {
+        // 1.0.0: the app also covers the strip where the phone's back/home buttons sit, and puts its
+        // own 처음 / 존 맞추기 / 판정 row there (the rest of the screen keeps the room it had)
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     @Override
@@ -381,19 +402,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout left = Ui.vbox(this);
         left.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = Ui.text(this, "W2-Pitch", land ? 40 : 44, Ui.YELLOW, true);
+        title.setSingleLine(true);
         title.setTypeface(Ui.heavy());
         title.setIncludeFontPadding(false);
         left.addView(title);
-        TextView tag = Ui.text(this, "아이와 하는 투구 놀이,\n스트라이크·볼을 폰이 불러 줘요", land ? 17 : 19, Ui.TEXT, true);
-        left.addView(tag, Ui.lpTop(-2, -2, 10));
         TextView desc = Ui.text(this, "폰을 투수 뒤 삼각대에 세우거나 포수 앞 바닥에 두고, 포수와 홈플레이트가 화면에 다 보이게 놓아 주세요.", 12, Ui.SUB, false);
         left.addView(desc, Ui.lpTop(-1, -2, 8));
 
         // right: camera position, one big start button, the rest small in rows
         LinearLayout right = Ui.vbox(this);
         right.setGravity(Gravity.CENTER_VERTICAL);
-        right.addView(navRow(), new LinearLayout.LayoutParams(-1, Ui.dp(Ui.H)));
-        right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true), Ui.lpTop(-1, -2, 10));
+        right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true));
         LinearLayout cards = Ui.row(this, 8,
                 camCard("pitcher", "투수 뒤 (삼각대)", "투수 뒤에서 존을 봐요. 폰 높이는 존 가운데쯤이 좋아요"),
                 camCard("floor", "바닥 (포수 앞)", "바닥에서 포수를 크게 찍어요"));
@@ -415,6 +434,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         });
         go.setTextSize(16);
         right.addView(go, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 10));
+        // 1.0.0: batting practice is its own part of the app, with its own screens and remote
+        Button bat = Ui.outline(this, "타격 연습 (TV 가상 투수)", Ui.GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openBatting();
+            }
+        });
+        bat.setContentDescription("타격 연습 열기");
+        right.addView(bat, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
 
         List<Button> small = new ArrayList<Button>();
         small.add(Ui.secondary(this, ORIENT_NAMES[orientMode], new View.OnClickListener() {
@@ -587,6 +615,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
         Ui.tidy(v);
         keepAwake();
+        updateNav();
     }
 
     // the screen must never go dark while the app is open (0.7.2 test: it did). Set it three ways,
@@ -913,33 +942,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint.setMaxLines(2);
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         hlp.topMargin = Ui.dp(64);
-        hlp.leftMargin = hlp.rightMargin = Ui.dp(98);
+        hlp.leftMargin = hlp.rightMargin = Ui.dp(8);
         camFrame.addView(zoneHint, hlp);
 
-        // 0.8.5: always there, top left: 처음 / 존 맞추기 / 판정
-        navCol = new LinearLayout(this);
-        navCol.setOrientation(LinearLayout.VERTICAL);
-        navBtns = new Button[3];
-        for (int i = 0; i < 3; i++) {
-            final int k = i;
-            navBtns[i] = pill(NAV_NAMES[i], new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    navTo(k);
-                }
-            });
-            navBtns[i].setTextSize(13);
-            navBtns[i].setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
-            navBtns[i].setSingleLine(true);
-            Ui.fitLine(navBtns[i]);
-            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(Ui.dp(84), Ui.dp(44));
-            if (i > 0) nl.topMargin = Ui.dp(6);
-            navCol.addView(navBtns[i], nl);
-        }
-        FrameLayout.LayoutParams nvl = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP);
-        nvl.leftMargin = Ui.dp(8);
-        nvl.topMargin = Ui.dp(62);
-        camFrame.addView(navCol, nvl);
 
         // 0.8.5: how to place the phone (level and height), on the zone screen
         guideText = Ui.text(this, "", 12, Ui.TEXT, true);
@@ -949,7 +954,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         guideText.setVisibility(View.GONE);
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         glp.topMargin = Ui.dp(104);
-        glp.leftMargin = glp.rightMargin = Ui.dp(98);
+        glp.leftMargin = glp.rightMargin = Ui.dp(8);
         camFrame.addView(guideText, glp);
 
         zoomCol = new LinearLayout(this);
@@ -1979,87 +1984,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
      * Apps can't start screen mirroring themselves, so this opens the phone's own
      * screen-sharing picker (Smart View on Samsung) and the user picks the TV.
      */
-    /** TV button: Samsung Smart View (Miracast) or Google Cast (Mi Box, Chromecast, Android TV boxes). */
+    /** TV button: Samsung Smart View (Miracast) or Google Cast. */
     private void openCast() {
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("어떤 TV로 보낼까요?")
-                .setItems(new String[]{"삼성 TV · 스마트뷰 (미라캐스트)", "구글 캐스트 (미박스, 크롬캐스트, U+ 셋톱 등 안드로이드 TV)"},
-                        new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface d, int which) {
-                                if (which == 0) openSmartView();
-                                else openGoogleCast();
-                            }
-                        })
-                .show();
-    }
-
-    private static final String GOOGLE_HOME = "com.google.android.apps.chromecast.app";
-
-    private void openGoogleCast() {
-        final Intent home = getPackageManager().getLaunchIntentForPackage(GOOGLE_HOME);
-        AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("구글 캐스트로 TV에 보내기");
-        if (home != null) {
-            b.setMessage("구글 홈 앱에서 TV(셋톱)를 누르고 아래쪽 '내 화면 전송'을 누르세요. 전송이 시작되면 W2-Pitch로 돌아오면 돼요.\n\n"
-                    + "TV와 이 폰이 같은 와이파이에 있어야 해요.")
-                    .setPositiveButton("구글 홈 열기", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface d, int w) {
-                            try {
-                                startActivity(home);
-                            } catch (RuntimeException e) {
-                                Toast.makeText(MainActivity.this, "구글 홈 앱을 열지 못했어요", Toast.LENGTH_LONG).show();
-                            }
-                        }
-                    });
-        } else {
-            b.setMessage("구글 캐스트로 화면을 보내려면 구글 홈 앱이 필요해요. 설치한 뒤 TV(셋톱)를 고르고 '내 화면 전송'을 누르세요.\n\n"
-                    + "폰에 '화면 전송' 설정이 있으면 그걸로도 될 수 있어요.")
-                    .setPositiveButton("구글 홈 받기", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface d, int w) {
-                            try {
-                                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + GOOGLE_HOME)));
-                            } catch (RuntimeException e) {
-                                startActivity(new Intent(Intent.ACTION_VIEW,
-                                        Uri.parse("https://play.google.com/store/apps/details?id=" + GOOGLE_HOME)));
-                            }
-                        }
-                    });
-        }
-        b.setNeutralButton("폰 화면 전송 설정", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface d, int w) {
-                try {
-                    startActivity(new Intent("android.settings.CAST_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                } catch (RuntimeException e) {
-                    Toast.makeText(MainActivity.this, "이 폰에는 화면 전송 설정이 없어요. 구글 홈 앱을 써 주세요", Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-        b.setNegativeButton("닫기", null).show();
-    }
-
-    private void openSmartView() {
-        Intent[] tries = {
-                new Intent().setClassName("com.samsung.android.smartmirroring", "com.samsung.android.smartmirroring.CastingDialog"),
-                new Intent("android.settings.CAST_SETTINGS"),
-                new Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
-        };
-        for (Intent i : tries) {
-            try {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                return;
-            } catch (RuntimeException ignored) {
-            }
-        }
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("TV로 보기")
-                .setMessage("화면 위에서 아래로 두 번 내려 빠른 설정을 열고, 스마트뷰(화면 전송)를 눌러 TV를 고르세요.")
-                .setPositiveButton("확인", null)
-                .show();
+        Cast.open(this);
     }
 
     /**
@@ -2605,9 +2532,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else py1 = Math.min(py1, board.getTop());
         }
         int gap = Ui.dp(12), edge = Ui.dp(8);
-        // 0.8.5: the screen buttons sit at the top left; the card stays to their right
         int lb = px0;
-        if (navCol != null && navCol.getVisibility() == View.VISIBLE && navCol.getRight() > 0) lb = Math.max(px0, navCol.getRight());
         if (z0 == null || fw <= 0 || fh <= 0 || px1 - px0 < Ui.dp(80)) {
             lp.gravity = Gravity.TOP | Gravity.START;
             callView.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1, px1 - px0), View.MeasureSpec.AT_MOST),
@@ -3238,7 +3163,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .show();
     }
 
-    private static android.graphics.Bitmap qrBitmap(QrCode qr) {
+    static android.graphics.Bitmap qrBitmap(QrCode qr) {
         int quiet = 3, scale = 8;
         int n = (qr.size + quiet * 2) * scale;
         android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
@@ -3597,8 +3522,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- 0.8.5: moving between screens, zone from the remote, upside down
 
     static final String[] NAV_NAMES = {"처음", "존 맞추기", "판정"};
-    private LinearLayout navCol;
     private Button[] navBtns;
+    // 1.0.0: the row of screen buttons at the very bottom (where the phone's own buttons are)
+    private FrameLayout outer;
+    private LinearLayout navBar;
+    private int insetL, insetR, insetB;
     private boolean flip180;
     /** Between onResume and onPause: the camera and sensors run only then. */
     private boolean resumed;
@@ -3630,6 +3558,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void updateNav() {
         if (navBtns == null) return;
+        layoutBars();
         int cur = screen == SCR_ZONE ? 1 : screen == SCR_LIVE ? 2 : 0;
         for (int i = 0; i < 3; i++) {
             boolean on = i == cur;
@@ -3640,21 +3569,68 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
-    /** The same three places as a row, for the start screen. */
-    private View navRow() {
-        Button[] bs = new Button[3];
+    /** The bottom row: 처음 / 존 맞추기 / 판정, the same on the start screen and the camera screens. */
+    private void buildNavBar() {
+        navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setGravity(Gravity.CENTER);
+        navBar.setBackgroundColor(Ui.BG);
+        navBtns = new Button[3];
         for (int i = 0; i < 3; i++) {
             final int k = i;
-            bs[i] = i == 0 ? Ui.primary(this, NAV_NAMES[0], null) : Ui.secondary(this, NAV_NAMES[i], new View.OnClickListener() {
+            navBtns[i] = Ui.secondary(this, NAV_NAMES[i], new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     navTo(k);
                 }
             });
-            compact(bs[i]);
+            navBtns[i].setTextSize(13);
+            navBtns[i].setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
+            navBtns[i].setMinHeight(0);
+            navBtns[i].setMinimumHeight(0);
+            Ui.fitLine(navBtns[i]);
+            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(Ui.dp(104), -1);
+            nl.leftMargin = nl.rightMargin = Ui.dp(4);
+            nl.topMargin = nl.bottomMargin = Ui.dp(3);
+            navBar.addView(navBtns[i], nl);
         }
-        bs[0].setContentDescription("지금 화면: 처음");
-        return Ui.row(this, 8, bs[0], bs[1], bs[2]);
+        outer.addView(navBar, new FrameLayout.LayoutParams(-1, Ui.dp(46), Gravity.BOTTOM));
+    }
+
+    /** Shown on the start screen and the camera screens (not while the glove height is being set). */
+    private boolean navWanted() {
+        return (screen == SCR_START || isCamScreen()) && calStep == 0 && viewer == null;
+    }
+
+    /** The content keeps the room above the bottom row; the row sits in the phone's button strip. */
+    private void layoutBars() {
+        if (navBar == null || root == null) return;
+        boolean show = navWanted();
+        int band = Math.max(insetB, Ui.dp(46));
+        FrameLayout.LayoutParams rp = (FrameLayout.LayoutParams) root.getLayoutParams();
+        int bottom = show ? band : insetB;
+        if (rp.leftMargin != insetL || rp.rightMargin != insetR || rp.bottomMargin != bottom) {
+            rp.leftMargin = insetL;
+            rp.rightMargin = insetR;
+            rp.bottomMargin = bottom;
+            root.setLayoutParams(rp);
+        }
+        FrameLayout.LayoutParams np = (FrameLayout.LayoutParams) navBar.getLayoutParams();
+        if (np.height != band || np.leftMargin != insetL || np.rightMargin != insetR) {
+            np.height = band;
+            np.leftMargin = insetL;
+            np.rightMargin = insetR;
+            navBar.setLayoutParams(np);
+        }
+        navBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) navBar.bringToFront();
+    }
+
+    /** 1.0.0: batting practice runs in its own screen; this phone's little server stops so that one can start. */
+    private void openBatting() {
+        if (remote != null) remote.stop();
+        ui.removeCallbacks(publish);
+        startActivity(new Intent(this, BatActivity.class));
     }
 
     private void setFlip(boolean on) {
@@ -4002,14 +3978,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             zoneHint.setVisibility(zv);
             zoomCol.setVisibility(zv);
             zoneDone.setVisibility(zv);
-            navCol.setVisibility(View.VISIBLE);
+            layoutBars();
             updateGuideSensor();
             overlay.invalidate();
             return;
         }
         detector.paused = true;
         stopGuideSensor();
-        navCol.setVisibility(View.GONE);
+        layoutBars();
         zoneHint.setVisibility(View.GONE);
         zoomCol.setVisibility(View.GONE);
         zoneDone.setVisibility(View.GONE);

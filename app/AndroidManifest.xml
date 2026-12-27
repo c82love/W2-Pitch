@@ -34,6 +34,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 1.0.0 batting practice: its own screen, the pitching screens are not changed -->
+        <activity
+            android:name=".BatActivity"
+            android:exported="false"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
         <provider
             android:name=".ApkProvider"
             android:authorities="com.w2.pitch.apk"

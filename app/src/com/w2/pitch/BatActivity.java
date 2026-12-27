@@ -1,0 +1,2773 @@
+package com.w2.pitch;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.PointF;
+import android.graphics.SurfaceTexture;
+import android.media.Image;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 1.0.0 batting practice, its own module. The pitching screens (MainActivity) are not touched.
+ *
+ * One phone stands beside the batter. Its screen is the TV picture (sent with Smart View or
+ * Google Cast): a pitcher throws a pitch the app makes up, so the app knows to the hundredth of a
+ * second when the ball reaches the plate. The same phone's camera follows the bright tape on the
+ * bat tip and sees when it passes the front of the plate. Both times are on this one phone's
+ * clock, so nothing has to be matched between phones; the delay of the TV is measured once.
+ *
+ * A second phone can be the help camera (catcher spot or floor): it only sends how far across
+ * the plate the bat tip reached, no video.
+ */
+public class BatActivity extends Activity implements CameraController.Listener, RemoteServer.Host, RemoteServer.BatAux {
+
+    // ---------------------------------------------------------------- screens
+    static final int S_SETUP = 0, S_PITCHER = 1, S_SIDE = 2, S_PLAY = 3, S_SUMMARY = 4, S_AUX = 5;
+    private int screen = S_SETUP;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private SharedPreferences prefs;
+    private FrameLayout root, camBox, page;
+    private TextureView camTv, vidTv;
+    private SideOverlay overlay;
+    private BatView batView;
+    private CameraController camera;
+    private final BatTracker tracker = new BatTracker();
+    private RemoteServer remote;
+    private boolean resumed;
+
+    // ---------------------------------------------------------------- settings (saved)
+    private int mode;          // 0 fixed number of pitches, 1 at-bats
+    private int countIdx;      // index into COUNTS / ABS
+    private int pickMode;      // 0 app mixes, 1 set order, 2 picked on the remote
+    private boolean rhb = true, previewKind, showInset = true;
+    private int pitcherKind;   // 0 3D figure, 1 video
+    private int auxKind;       // 0 none, 1 catcher spot, 2 floor
+    private int tvLagMs = -1;  // -1 = not measured yet
+    private float plateX = 0.5f, zTop = 0.35f, zBot = 0.65f;
+    private boolean pitcherLeft = true, flip;
+    private final BatPitch.Maker maker = new BatPitch.Maker();
+
+    static final int[] COUNTS = {10, 20, 30, 0};
+    static final int[] ABS = {3, 5, 9, 0};
+
+    // ---------------------------------------------------------------- session
+    private boolean running, paused, done;
+    private int thrown, hits, misses, early, late, takes;
+    private int balls, strikes, outs, pas, walks, ks, abHits;
+    private BatPitch cur, last;
+    private long tArrive; // nanoTime the ball reaches the plate on this phone's screen
+    private static final int P_IDLE = 0, P_COUNT = 1, P_WIND = 2, P_FLY = 3, P_RESULT = 4;
+    private int phase = P_IDLE;
+    private long countEnd;
+    private String lastTitle, lastLine;
+    private int lastColor = Ui.TEXT;
+    private final List<float[]> log = new ArrayList<float[]>(); // type, kmh, result, dt, speed, strike
+    private boolean waitingRemote;
+
+    // ---------------------------------------------------------------- swing seen by the camera (camera thread)
+    private static final int RING = 64;
+    private final long[] rt = new long[RING];
+    private final float[] rp = new float[RING], rq = new float[RING];
+    private final boolean[] rf = new boolean[RING];
+    private int rn;
+    private volatile long judgeFrom, judgeUntil; // nanoTime window where a swing counts
+    private volatile boolean judging;
+    private int tsMode = -1; // 0 = same as nanoTime, 1 = elapsedRealtime, 2 = unknown (smallest delay)
+    private int tsVotes0, tsVotes1, tsVotesN;
+    private long minOff = Long.MAX_VALUE, minOffAt;
+    private volatile long lastSwingAt;
+    private volatile float lastSwingKmh = Float.NaN;
+
+    // help camera report (main phone)
+    private volatile long auxAt;
+    private volatile float auxR = Float.NaN;
+
+    // TV lag test
+    private boolean calib;
+    private final List<long[]> calFlash = new ArrayList<long[]>();
+    private final List<Long> calT = new ArrayList<Long>();
+    private final List<float[]> calL = new ArrayList<float[]>();
+    private volatile boolean calRecording;
+
+    // video pitcher
+    private MediaPlayer player;
+    private boolean playerReady, videoFailed;
+    private int vidRel;
+    private Surface vidSurface;
+
+    // help camera phone (this phone)
+    private String auxTarget;
+    private boolean auxLinked;
+    private float auxIn = 0.35f, auxOut = 0.65f;
+    private int auxSent;
+    private String auxLast = "";
+    private float swingMax = Float.NaN;
+    private long swingLastMove;
+    private boolean swingOn;
+
+    private boolean pickColorNext;
+
+    // ---------------------------------------------------------------- life cycle
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        Ui.density = getResources().getDisplayMetrics().density;
+        prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        loadPrefs();
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Ui.BG);
+        root.setKeepScreenOn(true);
+        vidTv = new TextureView(this);
+        vidTv.setVisibility(View.GONE);
+        root.addView(vidTv, new FrameLayout.LayoutParams(-1, -1));
+        batView = new BatView(this);
+        batView.setVisibility(View.GONE);
+        root.addView(batView, new FrameLayout.LayoutParams(-1, -1));
+        camBox = new FrameLayout(this);
+        camBox.setBackgroundColor(Ui.CAM_BG);
+        camTv = new TextureView(this);
+        camBox.addView(camTv, new FrameLayout.LayoutParams(-1, -1));
+        overlay = new SideOverlay();
+        camBox.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        camBox.setVisibility(View.GONE);
+        root.addView(camBox, new FrameLayout.LayoutParams(-1, -1));
+        page = new FrameLayout(this);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
+                page.setPadding(in.getStableInsetLeft(), 0, in.getStableInsetRight(), in.getStableInsetBottom());
+                return in;
+            }
+        });
+
+        camera = new CameraController(this, camTv, this);
+        camera.flip180 = flip;
+
+        vidTv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                vidSurface = new Surface(st);
+                if (player != null) player.setSurface(vidSurface);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                fitVideo();
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                if (player != null) {
+                    try {
+                        player.setSurface(null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                vidSurface = null;
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {
+            }
+        });
+
+        String rc = prefs.getString("remoteCode", null);
+        if (rc == null) {
+            rc = String.valueOf(1000 + new java.security.SecureRandom().nextInt(9000));
+            prefs.edit().putString("remoteCode", rc).apply();
+        }
+        remote = new RemoteServer(this, this, rc);
+        remote.pageAsset = "bat_remote.html";
+        remote.batAux = this;
+        remote.start();
+        ui.post(publish);
+
+        showSetup();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        hideBars();
+        if (needsCamera()) startCamera();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        if (running && !paused) setPaused(true);
+        stopCamera();
+        if (player != null && player.isPlaying()) player.pause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        remote.stop();
+        releasePlayer();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideBars();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void hideBars() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (calib) return;
+        redraw();
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                camera.updateTransform();
+                fitVideo();
+            }
+        }, 300);
+    }
+
+    @Override
+    public void onBackPressed() {
+        switch (screen) {
+            case S_PITCHER:
+            case S_SIDE:
+                showSetup();
+                break;
+            case S_PLAY:
+                endSession(true);
+                break;
+            case S_SUMMARY:
+                showSetup();
+                break;
+            case S_AUX:
+                auxTarget = null;
+                showSetup();
+                break;
+            default:
+                super.onBackPressed();
+        }
+    }
+
+    private void redraw() {
+        switch (screen) {
+            case S_PITCHER: showPitcher(); break;
+            case S_SIDE: showSide(); break;
+            case S_PLAY: showPlay(); break;
+            case S_SUMMARY: showSummary(); break;
+            case S_AUX: showAux(); break;
+            default: showSetup();
+        }
+    }
+
+    private boolean landscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    // ---------------------------------------------------------------- prefs
+
+    private void loadPrefs() {
+        mode = prefs.getInt("bat_mode", 0);
+        countIdx = prefs.getInt("bat_cnt", 1);
+        pickMode = prefs.getInt("bat_pick", 0);
+        rhb = prefs.getBoolean("bat_rhb", true);
+        previewKind = prefs.getBoolean("bat_preview", false);
+        showInset = prefs.getBoolean("bat_inset", true);
+        pitcherKind = prefs.getInt("bat_pitcher", 0);
+        auxKind = prefs.getInt("bat_aux", 0);
+        tvLagMs = prefs.getInt("bat_tvLag", -1);
+        plateX = prefs.getFloat("bat_plateX", 0.5f);
+        zTop = prefs.getFloat("bat_zt", 0.35f);
+        zBot = prefs.getFloat("bat_zb", 0.65f);
+        pitcherLeft = prefs.getBoolean("bat_pLeft", true);
+        flip = prefs.getBoolean("bat_flip", false);
+        maker.speedLevel = prefs.getInt("bat_speed", 1);
+        maker.speedAdd = prefs.getInt("bat_speedAdd", 0);
+        int k = prefs.getInt("bat_kinds", 7);
+        for (int i = 0; i < 4; i++) maker.kinds[i] = (k & (1 << i)) != 0;
+        maker.order = parseOrder(prefs.getString("bat_order", "0,0,1,2"));
+        maker.useOrder = pickMode == 1;
+        auxIn = prefs.getFloat("bat_auxIn", 0.35f);
+        auxOut = prefs.getFloat("bat_auxOut", 0.65f);
+        vidRel = prefs.getInt("bat_vidRel", -1);
+        if (prefs.contains("bat_cy")) tracker.setColor(prefs.getFloat("bat_cy", 0), prefs.getFloat("bat_cu", 0), prefs.getFloat("bat_cv", 0));
+        PitcherFigure f = batView == null ? null : batView.figure;
+        if (f != null) applyFigure(f);
+    }
+
+    private void applyFigure(PitcherFigure f) {
+        f.rightHanded = prefs.getBoolean("bat_hand", true);
+        f.setForm(prefs.getInt("bat_form", PitcherFigure.OVER));
+        f.shirt = PitcherFigure.COLORS[Math.max(0, Math.min(3, prefs.getInt("bat_color", 0)))];
+    }
+
+    private static int[] parseOrder(String s) {
+        List<Integer> l = new ArrayList<Integer>();
+        for (String p : s.split(",")) {
+            try {
+                int v = Integer.parseInt(p.trim());
+                if (v >= 0 && v <= 3) l.add(v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (l.isEmpty()) l.add(0);
+        int[] a = new int[l.size()];
+        for (int i = 0; i < a.length; i++) a[i] = l.get(i);
+        return a;
+    }
+
+    private static String orderText(int[] o) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < o.length; i++) {
+            if (i > 0) sb.append(" → ");
+            sb.append(BatPitch.NAMES[o[i]]);
+        }
+        return sb.toString();
+    }
+
+    private void save() {
+        int k = 0;
+        for (int i = 0; i < 4; i++) if (maker.kinds[i]) k |= 1 << i;
+        StringBuilder o = new StringBuilder();
+        for (int i = 0; i < maker.order.length; i++) o.append(i > 0 ? "," : "").append(maker.order[i]);
+        prefs.edit().putInt("bat_mode", mode).putInt("bat_cnt", countIdx).putInt("bat_pick", pickMode)
+                .putBoolean("bat_rhb", rhb).putBoolean("bat_preview", previewKind).putBoolean("bat_inset", showInset)
+                .putInt("bat_pitcher", pitcherKind).putInt("bat_aux", auxKind)
+                .putFloat("bat_plateX", plateX).putFloat("bat_zt", zTop).putFloat("bat_zb", zBot)
+                .putBoolean("bat_pLeft", pitcherLeft).putBoolean("bat_flip", flip)
+                .putInt("bat_speed", maker.speedLevel).putInt("bat_speedAdd", maker.speedAdd)
+                .putInt("bat_kinds", k).putString("bat_order", o.toString())
+                .putFloat("bat_auxIn", auxIn).putFloat("bat_auxOut", auxOut).apply();
+        maker.useOrder = pickMode == 1;
+    }
+
+    // ---------------------------------------------------------------- small ui helpers
+
+    private View.OnClickListener click(final Runnable r) {
+        return new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                r.run();
+            }
+        };
+    }
+
+    /** a row of choices, the chosen one in yellow; tapping one runs pick(i) */
+    private interface Pick {
+        void pick(int i);
+    }
+
+    private LinearLayout seg(String[] names, int sel, final Pick p) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            View.OnClickListener l = new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    p.pick(idx);
+                }
+            };
+            Button b = i == sel ? Ui.primary(this, names[i], l) : Ui.secondary(this, names[i], l);
+            b.setTextSize(13);
+            b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
+            r.addView(b, Ui.weight(1, i == 0 ? 0 : 4));
+        }
+        return r;
+    }
+
+    private LinearLayout optRow(String label, View right) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = Ui.text(this, label, 13, Ui.SUB2, true);
+        t.setSingleLine(true);
+        r.addView(t, new LinearLayout.LayoutParams(Ui.dp(84), -2));
+        r.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+        return r;
+    }
+
+    private void setPage(View v, boolean scroll) {
+        page.removeAllViews();
+        if (v == null) return;
+        if (scroll) {
+            ScrollView sv = new ScrollView(this);
+            sv.setFillViewport(true);
+            sv.addView(v);
+            v = sv;
+        }
+        page.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        Ui.tidy(v);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
+    private boolean needsCamera() {
+        return screen == S_SIDE || screen == S_AUX || (screen == S_PLAY && camUsedInPlay());
+    }
+
+    private boolean camUsedInPlay() {
+        return true; // the side camera judges the swing; without it there is no result
+    }
+
+    private void startCamera() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
+            return;
+        }
+        if (resumed) camera.start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code == 7 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+            if (needsCamera()) camera.start();
+        } else if (code == 7) {
+            toast("카메라를 쓸 수 있게 허락해 주세요. 배트 끝을 보려면 카메라가 필요해요");
+        }
+    }
+
+    private void stopCamera() {
+        camera.stop();
+    }
+
+    /** where the camera picture sits: full screen, a small box in a corner, or not at all */
+    private void placeCam(int how) {
+        FrameLayout.LayoutParams lp;
+        if (how == 0) {
+            camBox.setVisibility(View.GONE);
+            stopCamera();
+            return;
+        }
+        if (how == 1) {
+            lp = new FrameLayout.LayoutParams(-1, -1);
+        } else {
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            int w = Math.round(sw * (landscape() ? 0.24f : 0.42f));
+            lp = new FrameLayout.LayoutParams(w, Math.round(w * 0.75f), Gravity.BOTTOM | Gravity.LEFT);
+            lp.leftMargin = Ui.dp(8);
+            lp.bottomMargin = Ui.dp(8);
+        }
+        camBox.setLayoutParams(lp);
+        camBox.setAlpha(how == 2 && !showInset ? 0f : 1f);
+        camBox.setVisibility(View.VISIBLE);
+        overlay.small = how == 2;
+        overlay.invalidate();
+        startCamera();
+    }
+
+    // ---------------------------------------------------------------- SETUP
+
+    private void restartServer() {
+        if (!remote.running()) {
+            remote.start();
+            ui.removeCallbacks(publish);
+            ui.post(publish);
+        }
+    }
+
+    private void showSetup() {
+        screen = S_SETUP;
+        restartServer();
+        if (running) endSession(false);
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        placeCam(0);
+        boolean land = landscape();
+
+        LinearLayout a = Ui.vbox(this), b = Ui.vbox(this);
+        // left column: how the game goes
+        TextView title = Ui.text(this, "타격 연습", 22, Ui.TEXT, true);
+        title.setTypeface(Ui.heavy());
+        title.setSingleLine(true);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        Button back = Ui.secondary(this, "투구 판정으로", click(new Runnable() {
+            public void run() {
+                finish();
+            }
+        }));
+        head.addView(back, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
+        a.addView(head);
+        a.addView(Ui.text(this, "TV에 가상 투수가 던지고, 옆 폰 카메라가 배트 끝 테이프를 봐요", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 2));
+
+        a.addView(optRow("진행 방식", seg(new String[]{"정해진 개수", "타석 대결"}, mode, new Pick() {
+            public void pick(int i) {
+                mode = i;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 10));
+        String[] cn = mode == 0 ? new String[]{"10개", "20개", "30개", "끝없이"} : new String[]{"3타석", "5타석", "9타석", "끝없이"};
+        a.addView(optRow(mode == 0 ? "공 개수" : "타석 수", seg(cn, countIdx, new Pick() {
+            public void pick(int i) {
+                countIdx = i;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        a.addView(optRow("공 속도", seg(new String[]{"느리게", "보통", "빠르게"}, maker.speedLevel, new Pick() {
+            public void pick(int i) {
+                maker.speedLevel = i;
+                maker.speedAdd = 0;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        TextView sp = Ui.text(this, "직구 " + maker.speedText() + " · 다른 구종은 조금 느려요", 11, Ui.SUB, false);
+        sp.setPadding(Ui.dp(84), 0, 0, 0);
+        a.addView(sp);
+        a.addView(optRow("구종 고르기", seg(new String[]{"앱이 섞기", "순서 정하기", "리모컨으로"}, pickMode, new Pick() {
+            public void pick(int i) {
+                pickMode = i;
+                save();
+                if (i == 1) editOrder();
+                else showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        LinearLayout kinds = new LinearLayout(this);
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            View.OnClickListener l = click(new Runnable() {
+                public void run() {
+                    maker.kinds[k] = !maker.kinds[k];
+                    boolean any = false;
+                    for (boolean x : maker.kinds) any |= x;
+                    if (!any) maker.kinds[0] = true;
+                    save();
+                    showSetup();
+                }
+            });
+            Button bt = maker.kinds[i] ? Ui.outline(this, "✓ " + BatPitch.NAMES[i], Ui.GREEN, l) : Ui.secondary(this, BatPitch.NAMES[i], l);
+            bt.setTextSize(13);
+            bt.setPadding(Ui.dp(2), 0, Ui.dp(2), 0);
+            kinds.addView(bt, Ui.weight(1, i == 0 ? 0 : 4));
+        }
+        a.addView(optRow(pickMode == 1 ? "순서" : "넣을 구종", pickMode == 1 ? orderButton() : kinds), Ui.lpTop(-1, -2, 6));
+        a.addView(optRow("타자", seg(new String[]{"우타", "좌타"}, rhb ? 0 : 1, new Pick() {
+            public void pick(int i) {
+                rhb = i == 0;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        a.addView(optRow("구종 미리 보기", seg(new String[]{"숨김", "TV에 보여줌"}, previewKind ? 1 : 0, new Pick() {
+            public void pick(int i) {
+                previewKind = i == 1;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+
+        // right column: pitcher, cameras, TV, remote, start
+        LinearLayout pr = new LinearLayout(this);
+        pr.addView(seg(new String[]{"3D 투수", "투수 영상"}, pitcherKind, new Pick() {
+            public void pick(int i) {
+                pitcherKind = i;
+                save();
+                if (i == 1 && prefs.getString("bat_vidUri", null) == null) showPitcher();
+                else showSetup();
+            }
+        }), new LinearLayout.LayoutParams(0, -2, 2));
+        Button deco = Ui.secondary(this, "투수 꾸미기", click(new Runnable() {
+            public void run() {
+                showPitcher();
+            }
+        }));
+        deco.setTextSize(13);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(0, -2, 1);
+        dl.leftMargin = Ui.dp(4);
+        pr.addView(deco, dl);
+        b.addView(optRow("투수 모습", pr));
+        b.addView(optRow("보조 카메라", seg(new String[]{"없음", "포수 자리", "바닥"}, auxKind, new Pick() {
+            public void pick(int i) {
+                auxKind = i;
+                save();
+                showSetup();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        if (auxKind != 0) {
+            TextView at = Ui.text(this, remote.auxConnected() ? "보조 카메라 폰이 연결돼 있어요" : "다른 폰에서 W2-Pitch > 타격 연습 > '이 폰은 보조 카메라'를 눌러 주세요 (번호 " + remote.code + ")",
+                    11, remote.auxConnected() ? Ui.GREEN : Ui.SUB, false);
+            at.setPadding(Ui.dp(84), 0, 0, 0);
+            b.addView(at);
+        }
+        LinearLayout tvRow = new LinearLayout(this);
+        Button cast = Ui.secondary(this, "TV로 보내기", click(new Runnable() {
+            public void run() {
+                Cast.open(BatActivity.this);
+            }
+        }));
+        cast.setTextSize(13);
+        tvRow.addView(cast, new LinearLayout.LayoutParams(0, -2, 1));
+        Button lag = Ui.secondary(this, tvLagMs < 0 ? "TV 지연 재기 (아직 안 잼)" : "TV 지연 " + tvLagMs + "ms · 다시 재기", click(new Runnable() {
+            public void run() {
+                showSide();
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        askCalibrate();
+                    }
+                }, 400);
+            }
+        }));
+        lag.setTextSize(13);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(0, -2, 1.4f);
+        ll.leftMargin = Ui.dp(4);
+        tvRow.addView(lag, ll);
+        b.addView(optRow("TV", tvRow), Ui.lpTop(-1, -2, 6));
+        LinearLayout rmRow = new LinearLayout(this);
+        Button qr = Ui.secondary(this, "타격 리모컨 · 번호 " + remote.code, click(new Runnable() {
+            public void run() {
+                showRemoteQr();
+            }
+        }));
+        qr.setTextSize(13);
+        rmRow.addView(qr, new LinearLayout.LayoutParams(0, -2, 1));
+        Button asAux = Ui.secondary(this, "이 폰은 보조 카메라", click(new Runnable() {
+            public void run() {
+                askAuxTarget();
+            }
+        }));
+        asAux.setTextSize(13);
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(0, -2, 1);
+        al.leftMargin = Ui.dp(4);
+        rmRow.addView(asAux, al);
+        b.addView(optRow("다른 폰", rmRow), Ui.lpTop(-1, -2, 6));
+
+        Button go = Ui.primary(this, "옆 카메라 맞추고 시작", click(new Runnable() {
+            public void run() {
+                showSide();
+            }
+        }));
+        go.setTextSize(17);
+        b.addView(go, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 12));
+        TextView note = Ui.text(this, "배트 끝에 형광 테이프(주황·연두·분홍)를 감아 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요.", 11, Ui.SUB, false);
+        b.addView(note, Ui.lpTop(-1, -2, 6));
+
+        View v;
+        if (land) {
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+            row.addView(a, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, -2, 1);
+            bl.leftMargin = Ui.dp(16);
+            b.setPadding(0, Ui.dp(48), 0, 0);
+            row.addView(b, bl);
+            v = row;
+        } else {
+            LinearLayout col = Ui.vbox(this);
+            col.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(10));
+            col.addView(a);
+            col.addView(b, Ui.lpTop(-1, -2, 6));
+            v = col;
+        }
+        setPage(v, true);
+    }
+
+    private View orderButton() {
+        Button b = Ui.secondary(this, orderText(maker.order), click(new Runnable() {
+            public void run() {
+                editOrder();
+            }
+        }));
+        b.setTextSize(13);
+        return b;
+    }
+
+    private void editOrder() {
+        final List<Integer> seq = new ArrayList<Integer>();
+        for (int k : maker.order) seq.add(k);
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), Ui.dp(4));
+        final TextView shown = Ui.text(this, "", 15, Ui.YELLOW, true);
+        final Runnable upd = new Runnable() {
+            public void run() {
+                int[] o = new int[seq.size()];
+                for (int i = 0; i < o.length; i++) o[i] = seq.get(i);
+                shown.setText(o.length == 0 ? "(비어 있어요)" : orderText(o));
+            }
+        };
+        upd.run();
+        box.addView(Ui.text(this, "누른 순서대로 던지고, 끝나면 처음부터 다시 해요.", 12, Ui.SUB2, false));
+        box.addView(shown, Ui.lpTop(-1, -2, 8));
+        LinearLayout r = new LinearLayout(this);
+        for (int i = 0; i < 4; i++) {
+            final int k = i;
+            Button b = Ui.secondary(this, BatPitch.NAMES[i], click(new Runnable() {
+                public void run() {
+                    if (seq.size() < 12) seq.add(k);
+                    upd.run();
+                }
+            }));
+            b.setTextSize(13);
+            r.addView(b, Ui.weight(1, i == 0 ? 0 : 4));
+        }
+        box.addView(r, Ui.lpTop(-1, -2, 10));
+        box.addView(Ui.secondary(this, "하나 지우기", click(new Runnable() {
+            public void run() {
+                if (!seq.isEmpty()) seq.remove(seq.size() - 1);
+                upd.run();
+            }
+        })), Ui.lpTop(-1, -2, 8));
+        Ui.tidy(box);
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("구종 순서 정하기")
+                .setView(box)
+                .setPositiveButton("저장", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        if (!seq.isEmpty()) {
+                            int[] o = new int[seq.size()];
+                            for (int i = 0; i < o.length; i++) o[i] = seq.get(i);
+                            maker.order = o;
+                            for (int k : o) maker.kinds[k] = true;
+                        }
+                        maker.orderPos = 0;
+                        save();
+                        showSetup();
+                    }
+                })
+                .setNegativeButton("취소", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        showSetup();
+                    }
+                })
+                .show();
+    }
+
+    private void showRemoteQr() {
+        String addr = remote.address();
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(22), Ui.dp(16), Ui.dp(22), Ui.dp(8));
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (addr == null) {
+            box.addView(Ui.text(this, "이 폰이 와이파이에 연결돼 있지 않아요. 와이파이나 이 폰의 핫스팟을 켠 뒤 다시 열어 주세요.", 14, Ui.SUB2, false));
+        } else {
+            QrCode q = QrCode.encode(addr);
+            if (q != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(MainActivity.qrBitmap(q));
+                int sz = Math.min(Ui.dp(220), (int) (Math.min(getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels) * 0.5f));
+                box.addView(iv, new LinearLayout.LayoutParams(sz, sz));
+            }
+            TextView t = Ui.text(this, addr.replace("http://", ""), 18, Ui.YELLOW, true);
+            t.setGravity(Gravity.CENTER);
+            t.setTextIsSelectable(true);
+            box.addView(t, Ui.lpTop(-2, -2, 8));
+            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Pitch 처음 화면의 '다른 폰에서 보기'를 누르고 번호 "
+                    + remote.code + "를 넣어 주세요. 같은 와이파이여야 해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("타격 리모컨")
+                .setView(box)
+                .setPositiveButton("닫기", null)
+                .show();
+    }
+
+    // ---------------------------------------------------------------- PITCHER (look of the pitcher)
+
+    private Bitmap vidFrame;
+    private int vidPos, vidLen;
+    private boolean vidBusy;
+    private MediaMetadataRetriever retr;
+
+    private void showPitcher() {
+        screen = S_PITCHER;
+        placeCam(0);
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        boolean land = landscape();
+        LinearLayout opts = Ui.vbox(this);
+        TextView title = Ui.text(this, "투수 꾸미기", 20, Ui.TEXT, true);
+        title.setSingleLine(true);
+        opts.addView(title);
+        opts.addView(optRow("투수 모습", seg(new String[]{"3D 투수", "투수 영상"}, pitcherKind, new Pick() {
+            public void pick(int i) {
+                pitcherKind = i;
+                save();
+                showPitcher();
+            }
+        })), Ui.lpTop(-1, -2, 8));
+        final View preview;
+        if (pitcherKind == 0) {
+            opts.addView(optRow("던지는 손", seg(new String[]{"오른손", "왼손"}, prefs.getBoolean("bat_hand", true) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_hand", i == 0).apply();
+                    showPitcher();
+                }
+            })), Ui.lpTop(-1, -2, 6));
+            opts.addView(optRow("폼", seg(PitcherFigure.FORM_NAMES, prefs.getInt("bat_form", 0), new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putInt("bat_form", i).apply();
+                    showPitcher();
+                }
+            })), Ui.lpTop(-1, -2, 6));
+            opts.addView(optRow("유니폼 색", seg(PitcherFigure.COLOR_NAMES, prefs.getInt("bat_color", 0), new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putInt("bat_color", i).apply();
+                    showPitcher();
+                }
+            })), Ui.lpTop(-1, -2, 6));
+            opts.addView(Ui.text(this, "얼굴·이름 없는 기본 캐릭터예요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+            preview = new FigurePreview();
+        } else {
+            preview = videoMarker(opts);
+        }
+        Button ok = Ui.primary(this, "완료", click(new Runnable() {
+            public void run() {
+                releaseRetriever();
+                showSetup();
+            }
+        }));
+        opts.addView(ok, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 12));
+        View v;
+        if (land) {
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+            row.addView(preview, new LinearLayout.LayoutParams(0, -1, 1.2f));
+            LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(0, -2, 1);
+            ol.leftMargin = Ui.dp(14);
+            ScrollView sv = new ScrollView(this);
+            sv.addView(opts);
+            row.addView(sv, ol);
+            v = row;
+            setPage(v, false);
+        } else {
+            LinearLayout col = Ui.vbox(this);
+            col.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(10));
+            col.addView(preview, new LinearLayout.LayoutParams(-1, Ui.dp(260)));
+            col.addView(opts, Ui.lpTop(-1, -2, 8));
+            setPage(col, true);
+        }
+    }
+
+    /** the plain pitcher throwing over and over, to see the choices */
+    private final class FigurePreview extends View {
+        final PitcherFigure f = new PitcherFigure();
+        final long t0 = System.nanoTime();
+        final float[] h = new float[2];
+
+        FigurePreview() {
+            super(BatActivity.this);
+            applyFigure(f);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            c.drawColor(0xFF1B2836);
+            final float w = getWidth(), hh = getHeight();
+            final float sc = hh / 2.6f;
+            PitcherFigure.Projector pr = new PitcherFigure.Projector() {
+                public void project(float x, float y, float z, float[] out) {
+                    out[0] = w / 2f + x * sc + (PitcherFigure.RUBBER_Z - z) * 0.18f * sc;
+                    out[1] = hh * 0.92f - y * sc + (PitcherFigure.RUBBER_Z - z) * 0.05f * sc;
+                    out[2] = sc;
+                }
+            };
+            float k = ((System.nanoTime() - t0) / 1e9f % 2.6f) / PitcherFigure.WINDUP;
+            f.draw(c, pr, Math.min(1f, k), 1f, k < PitcherFigure.RELEASE_AT, h);
+            postInvalidateOnAnimation();
+        }
+    }
+
+    private View videoMarker(LinearLayout opts) {
+        final String uri = prefs.getString("bat_vidUri", null);
+        Button pick = Ui.secondary(this, uri == null ? "폰에서 영상 고르기" : "다른 영상 고르기", click(new Runnable() {
+            public void run() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("video/*");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try {
+                    startActivityForResult(i, 31);
+                } catch (RuntimeException e) {
+                    toast("영상을 고르는 창을 열지 못했어요");
+                }
+            }
+        }));
+        opts.addView(pick, Ui.lpTop(-1, -2, 8));
+        final ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setBackgroundColor(0xFF000000);
+        if (uri == null) {
+            opts.addView(Ui.text(this, "투수 뒤나 포수 쪽에서 찍은, 내 폰에 있는 영상을 골라요. 영상은 이 폰 안에서만 쓰고 어디에도 올리지 않아요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+            return iv;
+        }
+        if (retr == null) {
+            try {
+                retr = new MediaMetadataRetriever();
+                retr.setDataSource(this, Uri.parse(uri));
+                String d = retr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                vidLen = d == null ? 0 : Integer.parseInt(d);
+                vidPos = vidRel >= 0 ? vidRel : vidLen / 2;
+            } catch (Exception e) {
+                releaseRetriever();
+                opts.addView(Ui.text(this, "이 영상을 열지 못했어요. 다른 영상을 골라 주세요.", 12, Ui.RED, false), Ui.lpTop(-1, -2, 8));
+                return iv;
+            }
+        }
+        final TextView posT = Ui.text(this, "", 13, Ui.SUB2, false);
+        final SeekBar sb = new SeekBar(this);
+        sb.setMax(Math.max(1, vidLen));
+        sb.setProgress(vidPos);
+        final Runnable load = new Runnable() {
+            public void run() {
+                posT.setText(String.format(Locale.US, "%.2f초 / %.2f초", vidPos / 1000f, vidLen / 1000f)
+                        + (vidRel >= 0 ? String.format(Locale.US, " · 공 놓는 순간 %.2f초", vidRel / 1000f) : " · 공 놓는 순간 아직 안 정함"));
+                grabFrame(iv);
+            }
+        };
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean user) {
+                if (user) {
+                    vidPos = p;
+                    load.run();
+                }
+            }
+
+            public void onStartTrackingTouch(SeekBar s) {
+            }
+
+            public void onStopTrackingTouch(SeekBar s) {
+            }
+        });
+        opts.addView(posT, Ui.lpTop(-1, -2, 8));
+        opts.addView(sb, Ui.lpTop(-1, Ui.dp(40), 2));
+        LinearLayout step = new LinearLayout(this);
+        Button prev = Ui.secondary(this, "한 장 뒤로", click(new Runnable() {
+            public void run() {
+                vidPos = Math.max(0, vidPos - 33);
+                sb.setProgress(vidPos);
+                load.run();
+            }
+        }));
+        Button next = Ui.secondary(this, "한 장 앞으로", click(new Runnable() {
+            public void run() {
+                vidPos = Math.min(vidLen, vidPos + 33);
+                sb.setProgress(vidPos);
+                load.run();
+            }
+        }));
+        step.addView(prev, Ui.weight(1, 0));
+        step.addView(next, Ui.weight(1, 4));
+        opts.addView(step, Ui.lpTop(-1, -2, 6));
+        opts.addView(Ui.outline(this, "여기가 공 놓는 순간", Ui.YELLOW, click(new Runnable() {
+            public void run() {
+                vidRel = vidPos;
+                prefs.edit().putInt("bat_vidRel", vidRel).apply();
+                load.run();
+                toast("공 놓는 순간을 정했어요. 그림에서 손(공) 자리를 한 번 눌러 주세요");
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        opts.addView(Ui.text(this, "그림에서 공을 쥔 손을 누르면 공이 거기서 출발해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        iv.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() != MotionEvent.ACTION_UP || vidFrame == null) return true;
+                // where the picture sits inside the view (fit centre)
+                float bw = vidFrame.getWidth(), bh = vidFrame.getHeight();
+                float s = Math.min(v.getWidth() / bw, v.getHeight() / bh);
+                float ox = (v.getWidth() - bw * s) / 2f, oy = (v.getHeight() - bh * s) / 2f;
+                float hx = (e.getX() - ox) / (bw * s), hy = (e.getY() - oy) / (bh * s);
+                if (hx < 0 || hx > 1 || hy < 0 || hy > 1) return true;
+                prefs.edit().putFloat("bat_vidHX", hx).putFloat("bat_vidHY", hy).apply();
+                drawHand(iv);
+                toast("손 자리를 정했어요");
+                return true;
+            }
+        });
+        load.run();
+        return iv;
+    }
+
+    private void grabFrame(final ImageView iv) {
+        if (retr == null || vidBusy) return;
+        vidBusy = true;
+        final int at = vidPos;
+        final MediaMetadataRetriever r = retr;
+        new Thread(new Runnable() {
+            public void run() {
+                Bitmap bm = null;
+                try {
+                    bm = r.getFrameAtTime(at * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
+                } catch (Exception ignored) {
+                }
+                final Bitmap fb = bm;
+                ui.post(new Runnable() {
+                    public void run() {
+                        vidBusy = false;
+                        if (fb != null) {
+                            vidFrame = fb;
+                            drawHand(iv);
+                        }
+                        if (vidPos != at && screen == S_PITCHER) grabFrame(iv);
+                    }
+                });
+            }
+        }, "w2-vidframe").start();
+    }
+
+    private void drawHand(ImageView iv) {
+        if (vidFrame == null) return;
+        Bitmap b = vidFrame.copy(Bitmap.Config.ARGB_8888, true);
+        if (prefs.contains("bat_vidHX")) {
+            Canvas c = new Canvas(b);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(3, b.getWidth() / 200f));
+            p.setColor(Ui.YELLOW);
+            float r = b.getWidth() / 30f;
+            c.drawCircle(prefs.getFloat("bat_vidHX", 0.5f) * b.getWidth(), prefs.getFloat("bat_vidHY", 0.4f) * b.getHeight(), r, p);
+        }
+        iv.setImageBitmap(b);
+    }
+
+    private void releaseRetriever() {
+        if (retr != null) {
+            try {
+                retr.release();
+            } catch (Exception ignored) {
+            }
+            retr = null;
+        }
+        vidFrame = null;
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != 31 || res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri u = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+            // some pickers do not give a lasting permission; it still works until the app closes
+        }
+        releaseRetriever();
+        releasePlayer();
+        vidRel = -1;
+        prefs.edit().putString("bat_vidUri", u.toString()).putInt("bat_vidRel", -1).remove("bat_vidHX").remove("bat_vidHY").apply();
+        pitcherKind = 1;
+        save();
+        showPitcher();
+    }
+
+    // ---------------------------------------------------------------- SIDE camera setup
+
+    private TextView sideInfo;
+
+    private void showSide() {
+        screen = S_SIDE;
+        if (running) endSession(false);
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        camera.flip180 = flip;
+        placeCam(1);
+        boolean land = landscape();
+        FrameLayout f = new FrameLayout(this);
+        TextView help = Ui.text(this, "노란 선을 홈플레이트 앞쪽(공을 치는 자리)에 맞추고, 위아래 손잡이로 스트라이크 존 높이를 맞춰요. 배트 끝 테이프를 화면에서 한 번 누르면 색을 잡아요.",
+                12, Ui.TEXT, false);
+        help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
+        help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
+        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        hl.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), 0);
+        f.addView(help, hl);
+        sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
+        sideInfo.setSingleLine(true);
+        sideInfo.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
+        sideInfo.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
+        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+        il.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
+        f.addView(sideInfo, il);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
+        bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : "테이프 색 잡기", click(new Runnable() {
+            public void run() {
+                pickColorNext = true;
+                toast("화면에서 배트 끝 테이프를 눌러 주세요");
+            }
+        }));
+        Button sideB = Ui.secondary(this, pitcherLeft ? "공 오는 쪽: 왼쪽" : "공 오는 쪽: 오른쪽", click(new Runnable() {
+            public void run() {
+                pitcherLeft = !pitcherLeft;
+                save();
+                showSide();
+            }
+        }));
+        Button flipB = Ui.secondary(this, "화면 180도", click(new Runnable() {
+            public void run() {
+                flip = !flip;
+                save();
+                camera.flip180 = flip;
+                camera.updateTransform();
+            }
+        }));
+        Button lagB = Ui.secondary(this, tvLagMs < 0 ? "TV 지연 재기" : "TV 지연 " + tvLagMs + "ms", click(new Runnable() {
+            public void run() {
+                askCalibrate();
+            }
+        }));
+        Button backB = Ui.secondary(this, "설정", click(new Runnable() {
+            public void run() {
+                showSetup();
+            }
+        }));
+        Button startB = Ui.primary(this, "시작", click(new Runnable() {
+            public void run() {
+                startSession();
+            }
+        }));
+        Button[] all = {colorB, sideB, flipB, lagB, backB};
+        for (Button b : all) b.setTextSize(12);
+        startB.setTextSize(15);
+        if (land) {
+            LinearLayout r1 = new LinearLayout(this);
+            for (int i = 0; i < all.length; i++) r1.addView(all[i], Ui.weight(1, i == 0 ? 0 : 4));
+            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, -2, 1.3f);
+            sl.leftMargin = Ui.dp(6);
+            r1.addView(startB, sl);
+            bar.addView(r1);
+        } else {
+            LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this);
+            r1.addView(colorB, Ui.weight(1, 0));
+            r1.addView(sideB, Ui.weight(1, 4));
+            r1.addView(flipB, Ui.weight(1, 4));
+            r2.addView(lagB, Ui.weight(1, 0));
+            r2.addView(backB, Ui.weight(1, 4));
+            r2.addView(startB, Ui.weight(1.3f, 4));
+            bar.addView(r1);
+            bar.addView(r2, Ui.lpTop(-1, -2, 4));
+        }
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        bl.setMargins(Ui.dp(6), 0, Ui.dp(6), Ui.dp(6));
+        f.addView(bar, bl);
+        setPage(f, false);
+        // touches on the empty part of the page go to the camera picture
+        f.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                return overlay.dispatchTouchEvent(e);
+            }
+        });
+        ui.removeCallbacks(sideTick);
+        ui.post(sideTick);
+    }
+
+    private final Runnable sideTick = new Runnable() {
+        public void run() {
+            if (screen != S_SIDE || sideInfo == null) return;
+            String s;
+            if (!tracker.hasColor()) s = "테이프 색을 아직 안 잡았어요";
+            else if (tracker.found) s = "테이프 보여요" + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
+                    ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
+            else s = "테이프가 안 보여요";
+            sideInfo.setText(s);
+            sideInfo.setTextColor(tracker.found ? Ui.GREEN : Ui.YELLOW);
+            overlay.invalidate();
+            ui.postDelayed(this, 150);
+        }
+    };
+
+    private long lastSwingAtMs() {
+        long t = lastSwingAt;
+        return t == 0 ? 0 : SystemClock.elapsedRealtime() - (System.nanoTime() - t) / 1_000_000L;
+    }
+
+    /** The lines on the camera picture: plate line, zone top/bottom (main phone), or the two plate edges (help camera). */
+    private final class SideOverlay extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boolean small;
+        int drag = -1;
+
+        SideOverlay() {
+            super(BatActivity.this);
+            tp.setColor(0xFFFFFFFF);
+            tp.setTextSize(Ui.dp(12));
+            tp.setFakeBoldText(true);
+        }
+
+        float sx(float pp) {
+            return camera.offX + pp * camera.dispW;
+        }
+
+        float sy(float q) {
+            return camera.offY + q * camera.dispH;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            if (!camera.mapReady()) return;
+            float lw = small ? 2f : Ui.dp(2);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(lw);
+            if (screen == S_AUX) {
+                p.setColor(Ui.YELLOW);
+                c.drawLine(sx(auxIn), sy(0), sx(auxIn), sy(1), p);
+                p.setColor(0xFF6FB3FF);
+                c.drawLine(sx(auxOut), sy(0), sx(auxOut), sy(1), p);
+                if (!small) {
+                    c.drawText("몸쪽", sx(auxIn) + Ui.dp(6), sy(0.5f), tp);
+                    c.drawText("바깥", sx(auxOut) + Ui.dp(6), sy(0.5f), tp);
+                    float mid = (auxIn + auxOut) / 2f;
+                    p.setColor(0x66FFFFFF);
+                    c.drawLine(sx(mid), sy(0.3f), sx(mid), sy(0.7f), p);
+                }
+            } else {
+                p.setColor(Ui.YELLOW);
+                c.drawLine(sx(plateX), sy(0), sx(plateX), sy(1), p);
+                // zone height beside the line
+                float zw = small ? camera.dispW * 0.08f : Ui.dp(70);
+                float x0 = sx(plateX) - zw / 2f, x1 = sx(plateX) + zw / 2f;
+                p.setColor(0xFF3DDC84);
+                c.drawRect(x0, sy(zTop), x1, sy(zBot), p);
+                if (!small) {
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawCircle(sx(plateX), sy(zTop), Ui.dp(9), p);
+                    c.drawCircle(sx(plateX), sy(zBot), Ui.dp(9), p);
+                    p.setColor(Ui.YELLOW);
+                    c.drawCircle(sx(plateX), sy(0.5f * (zTop + zBot)) + Ui.dp(60), Ui.dp(9), p);
+                    tp.setTextAlign(Paint.Align.CENTER);
+                    float ax = pitcherLeft ? sx(0) + Ui.dp(60) : sx(1) - Ui.dp(60);
+                    c.drawText(pitcherLeft ? "← 공이 오는 쪽 (TV)" : "공이 오는 쪽 (TV) →", ax, sy(0.08f) + Ui.dp(40), tp);
+                    tp.setTextAlign(Paint.Align.LEFT);
+                }
+            }
+            // the tape
+            if (tracker.found) {
+                float[] pq = orient(tracker.u, tracker.v);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFFFF3D9A);
+                c.drawCircle(sx(pq[0]), sy(pq[1]), small ? 4 : Ui.dp(7), p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(0xFFFFFFFF);
+                p.setStrokeWidth(small ? 1 : Ui.dp(2));
+                c.drawCircle(sx(pq[0]), sy(pq[1]), small ? 6 : Ui.dp(11), p);
+            }
+            // the last swing path (main phone)
+            if (screen != S_AUX) {
+                synchronized (rt) {
+                    p.setColor(0x99FF7A00);
+                    p.setStrokeWidth(small ? 2 : Ui.dp(3));
+                    long now = System.nanoTime();
+                    float px = Float.NaN, py = 0;
+                    for (int k = Math.max(0, rn - 40); k < rn; k++) {
+                        int i = k % RING;
+                        if (!rf[i] || now - rt[i] > 1_500_000_000L) {
+                            px = Float.NaN;
+                            continue;
+                        }
+                        float x = sx(rp[i]), y = sy(rq[i]);
+                        if (!Float.isNaN(px)) c.drawLine(px, py, x, y, p);
+                        px = x;
+                        py = y;
+                    }
+                }
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (small || !camera.mapReady()) return false;
+            float x = e.getX(), y = e.getY();
+            float pp = (x - camera.offX) / camera.dispW, q = (y - camera.offY) / camera.dispH;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (pickColorNext) {
+                        pickColorNext = false;
+                        PointF b = camera.toBuf(x, y);
+                        tracker.pick(b.x, b.y);
+                        return true;
+                    }
+                    drag = -1;
+                    float tol = Ui.dp(28);
+                    if (screen == S_AUX) {
+                        if (Math.abs(x - sx(auxIn)) < tol) drag = 3;
+                        else if (Math.abs(x - sx(auxOut)) < tol) drag = 4;
+                    } else {
+                        if (Math.hypot(x - sx(plateX), y - sy(zTop)) < tol) drag = 1;
+                        else if (Math.hypot(x - sx(plateX), y - sy(zBot)) < tol) drag = 2;
+                        else if (Math.abs(x - sx(plateX)) < tol) drag = 0;
+                    }
+                    return drag >= 0;
+                case MotionEvent.ACTION_MOVE:
+                    if (drag == 0) plateX = clamp(pp, 0.05f, 0.95f);
+                    else if (drag == 1) zTop = clamp(q, 0.02f, zBot - 0.05f);
+                    else if (drag == 2) zBot = clamp(q, zTop + 0.05f, 0.98f);
+                    else if (drag == 3) auxIn = clamp(pp, 0.02f, 0.98f);
+                    else if (drag == 4) auxOut = clamp(pp, 0.02f, 0.98f);
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (drag >= 0) save();
+                    drag = -1;
+                    return true;
+                default:
+                    return true;
+            }
+        }
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** camera buffer point to the upright picture as shown (0..1) */
+    private float[] orient(float u, float v) {
+        switch (camera.rot) {
+            case 90: return new float[]{1 - v, u};
+            case 180: return new float[]{1 - u, 1 - v};
+            case 270: return new float[]{v, 1 - u};
+            default: return new float[]{u, v};
+        }
+    }
+
+    // ---------------------------------------------------------------- camera frames (camera thread)
+
+    @Override
+    public void onFrame(Image image) {
+        long ts = image.getTimestamp();
+        long now = System.nanoTime();
+        long t = camToNano(ts, now);
+        boolean took = tracker.process(image, ts);
+        if (took) {
+            final float[] c = tracker.color();
+            ui.post(new Runnable() {
+                public void run() {
+                    prefs.edit().putFloat("bat_cy", c[0]).putFloat("bat_cu", c[1]).putFloat("bat_cv", c[2]).apply();
+                    toast("테이프 색을 잡았어요");
+                    if (screen == S_SIDE) showSide();
+                    else if (screen == S_AUX) showAux();
+                }
+            });
+        }
+        if (calRecording) {
+            synchronized (calT) {
+                calT.add(t);
+                calL.add(tracker.cellLuma.clone());
+            }
+        }
+        float[] pq = tracker.found ? orient(tracker.u, tracker.v) : null;
+        if (screen == S_AUX) {
+            auxFrame(t, pq);
+            return;
+        }
+        int prevIdx;
+        synchronized (rt) {
+            int i = rn % RING;
+            rt[i] = t;
+            rf[i] = pq != null;
+            if (pq != null) {
+                rp[i] = pq[0];
+                rq[i] = pq[1];
+            }
+            prevIdx = rn;
+            rn++;
+        }
+        checkCross(prevIdx);
+    }
+
+    /** camera time to this phone's System.nanoTime */
+    private long camToNano(long ts, long now) {
+        if (tsMode < 0) {
+            long r = SystemClock.elapsedRealtimeNanos();
+            long offR = now - r;
+            long d0 = now - ts, d1 = now - (ts + offR);
+            if (d0 >= 0 && d0 < 300_000_000L) tsVotes0++;
+            else if (d1 >= 0 && d1 < 300_000_000L) tsVotes1++;
+            else tsVotesN++;
+            if (tsVotes0 + tsVotes1 + tsVotesN >= 10) {
+                tsMode = tsVotes0 >= 8 ? 0 : tsVotes1 >= 8 ? 1 : 2;
+            }
+        }
+        if (tsMode == 0) return ts;
+        if (tsMode == 1) return ts + (System.nanoTime() - SystemClock.elapsedRealtimeNanos());
+        // unknown clock: the smallest delay seen in the last 3 seconds
+        long off = now - ts;
+        if (off < minOff || now - minOffAt > 3_000_000_000L) {
+            minOff = off;
+            minOffAt = now;
+        }
+        return ts + minOff;
+    }
+
+    /** a swing: the tape went from the catcher side of the plate line to the pitcher side */
+    private void checkCross(int idx) {
+        if (idx < 1) return;
+        int i = idx % RING;
+        if (!rf[i]) return;
+        // the last frame where the tape was seen, at most 5 frames back
+        int j = -1;
+        for (int k = idx - 1; k >= Math.max(0, idx - 5); k--) {
+            if (rf[k % RING]) {
+                j = k % RING;
+                break;
+            }
+        }
+        if (j < 0) return;
+        float p0 = rp[j], p1 = rp[i];
+        boolean crossed = pitcherLeft ? (p0 > plateX && p1 <= plateX) : (p0 < plateX && p1 >= plateX);
+        if (!crossed) return;
+        float dtS = (rt[i] - rt[j]) / 1e9f;
+        if (dtS <= 0) return;
+        float speedW = Math.abs(p1 - p0) / dtS;
+        if (speedW < 0.5f) return; // a slow move (getting ready), not a swing
+        float a = (plateX - p0) / (p1 - p0);
+        long tc = rt[j] + (long) ((rt[i] - rt[j]) * a);
+        float qc = rq[j] + (rq[i] - rq[j]) * a;
+        // swing speed: the zone height is about 0.6 m
+        float zh = Math.max(0.05f, zBot - zTop) * camera.dispH;
+        float mpp = zh > 0 ? 0.6f / zh : 0;
+        float dx = (p1 - p0) * camera.dispW, dy = (rq[i] - rq[j]) * camera.dispH;
+        float kmh = (float) Math.sqrt(dx * dx + dy * dy) * mpp / dtS * 3.6f;
+        lastSwingAt = tc;
+        lastSwingKmh = mpp > 0 ? kmh : Float.NaN;
+        if (judging && tc >= judgeFrom && tc <= judgeUntil) {
+            judging = false;
+            final long ftc = tc;
+            final float fq = qc, fk = lastSwingKmh;
+            ui.post(new Runnable() {
+                public void run() {
+                    onSwing(ftc, fq, fk);
+                }
+            });
+        }
+    }
+
+    @Override
+    public void onFps(float fps, int targetFps) {
+    }
+
+    @Override
+    public void onCameraError(String message) {
+        toast(message);
+    }
+
+    @Override
+    public void onMapChanged() {
+        overlay.invalidate();
+    }
+
+    @Override
+    public void onGlFrame(BallDetector.Plane[] planes, int w, int h, long timestamp) {
+    }
+
+    @Override
+    public void onHighSpeedFailed(String why) {
+    }
+
+    // ---------------------------------------------------------------- TV lag test
+
+    private void askCalibrate() {
+        if (screen != S_SIDE) showSide();
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("TV 지연 재기")
+                .setMessage("TV에 이 폰 화면이 나오게 한 뒤(TV로 보내기), 이 폰 카메라가 TV 화면을 보게 잠깐 들어 주세요.\n\n"
+                        + "시작을 누르면 화면이 8번 깜빡여요. 그동안 폰을 움직이지 말아 주세요. 10초쯤 걸려요.")
+                .setPositiveButton("시작", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        startCalibrate();
+                    }
+                })
+                .setNeutralButton("직접 맞추기", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        manualLag();
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private void manualLag() {
+        final int[] v = {tvLagMs < 0 ? 150 : tvLagMs};
+        final TextView t = Ui.text(this, "", 22, Ui.YELLOW, true);
+        t.setGravity(Gravity.CENTER);
+        final Runnable upd = new Runnable() {
+            public void run() {
+                t.setText(v[0] + " ms");
+            }
+        };
+        upd.run();
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), Ui.dp(4));
+        box.addView(Ui.text(this, "공이 들어올 때 늘 '늦음'이 나오면 숫자를 키우고, '빠름'이 나오면 줄여요. 한 번에 10ms씩.", 12, Ui.SUB2, false));
+        box.addView(t, Ui.lpTop(-1, -2, 10));
+        LinearLayout r = new LinearLayout(this);
+        r.addView(Ui.secondary(this, "−10", click(new Runnable() {
+            public void run() {
+                v[0] = Math.max(0, v[0] - 10);
+                upd.run();
+            }
+        })), Ui.weight(1, 0));
+        r.addView(Ui.secondary(this, "+10", click(new Runnable() {
+            public void run() {
+                v[0] = Math.min(900, v[0] + 10);
+                upd.run();
+            }
+        })), Ui.weight(1, 6));
+        box.addView(r, Ui.lpTop(-1, -2, 10));
+        Ui.tidy(box);
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("TV 지연 직접 맞추기")
+                .setView(box)
+                .setPositiveButton("저장", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        tvLagMs = v[0];
+                        prefs.edit().putInt("bat_tvLag", tvLagMs).apply();
+                        redraw();
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private static final int FLASHES = 8;
+
+    private void startCalibrate() {
+        calib = true;
+        synchronized (calT) {
+            calT.clear();
+            calL.clear();
+        }
+        calFlash.clear();
+        page.setVisibility(View.GONE);
+        camBox.setAlpha(0f);
+        batView.setVisibility(View.VISIBLE);
+        batView.flash = 1;
+        batView.invalidate();
+        calRecording = true;
+        final long start = SystemClock.uptimeMillis() + 1000;
+        for (int k = 0; k < FLASHES; k++) {
+            final int kk = k;
+            ui.postAtTime(new Runnable() {
+                public void run() {
+                    if (!calib) return;
+                    batView.flash = 2;
+                    batView.invalidate();
+                    // the time this white picture is drawn: the next frame
+                    android.view.Choreographer.getInstance().postFrameCallback(new android.view.Choreographer.FrameCallback() {
+                        public void doFrame(long frameTimeNanos) {
+                            calFlash.add(new long[]{kk, frameTimeNanos});
+                        }
+                    });
+                }
+            }, start + k * 1000L);
+            ui.postAtTime(new Runnable() {
+                public void run() {
+                    if (!calib) return;
+                    batView.flash = 1;
+                    batView.invalidate();
+                }
+            }, start + k * 1000L + 500);
+        }
+        ui.postAtTime(new Runnable() {
+            public void run() {
+                finishCalibrate();
+            }
+        }, start + FLASHES * 1000L + 700);
+    }
+
+    private void finishCalibrate() {
+        calRecording = false;
+        calib = false;
+        batView.flash = 0;
+        batView.setVisibility(View.GONE);
+        page.setVisibility(View.VISIBLE);
+        camBox.setAlpha(1f);
+        long[] t;
+        float[][] l;
+        synchronized (calT) {
+            t = new long[calT.size()];
+            l = new float[calT.size()][];
+            for (int i = 0; i < t.length; i++) {
+                t[i] = calT.get(i);
+                l[i] = calL.get(i);
+            }
+        }
+        long[] flashAt = new long[calFlash.size()];
+        for (int i = 0; i < flashAt.length; i++) flashAt[i] = calFlash.get(i)[1];
+        int ms = measureLag(t, l, flashAt);
+        if (ms < 0) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("TV 지연을 못 쟀어요")
+                    .setMessage("카메라에서 TV 깜빡임을 충분히 못 봤어요. TV가 카메라 화면에 크게 보이게 하고 다시 해 주세요. 아니면 직접 맞추기로 숫자를 넣을 수 있어요.")
+                    .setPositiveButton("다시 재기", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            startCalibrate();
+                        }
+                    })
+                    .setNeutralButton("직접 맞추기", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            manualLag();
+                        }
+                    })
+                    .setNegativeButton("닫기", null)
+                    .show();
+        } else {
+            tvLagMs = ms;
+            prefs.edit().putInt("bat_tvLag", ms).apply();
+            toast("TV 지연은 약 " + ms + "ms예요. 판정에 넣었어요");
+        }
+        redraw();
+    }
+
+    /**
+     * The TV's delay from the frames of the test: the cells of the picture that change most are
+     * the TV; for each white flash, the time their brightness first goes past halfway, minus the
+     * time the white picture was drawn. The middle of at least 4 good flashes, else -1.
+     */
+    static int measureLag(long[] t, float[][] l, long[] flashAt) {
+        int n = t.length;
+        if (n < 30 || flashAt.length < 4) return -1;
+        int cells = l[0].length;
+        float[] range = new float[cells];
+        for (int c = 0; c < cells; c++) {
+            float lo = 999, hi = -1;
+            for (int i = 0; i < n; i++) {
+                lo = Math.min(lo, l[i][c]);
+                hi = Math.max(hi, l[i][c]);
+            }
+            range[c] = hi - lo;
+        }
+        float[] sorted = range.clone();
+        Arrays.sort(sorted);
+        float cut = sorted[Math.max(0, cells - 24)];
+        if (cut < 12) return -1; // nothing really changed
+        float[] sig = new float[n];
+        for (int i = 0; i < n; i++) {
+            float s = 0;
+            int m = 0;
+            for (int c = 0; c < cells; c++) {
+                if (range[c] >= cut) {
+                    s += l[i][c];
+                    m++;
+                }
+            }
+            sig[i] = s / Math.max(1, m);
+        }
+        float[] ss = sig.clone();
+        Arrays.sort(ss);
+        float low = ss[n / 10], high = ss[n * 9 / 10];
+        if (high - low < 8) return -1;
+        float mid = (low + high) / 2f;
+        List<Float> lags = new ArrayList<Float>();
+        for (long f : flashAt) {
+            long from = f + 20_000_000L, to = f + 980_000_000L;
+            for (int i = 1; i < n; i++) {
+                if (t[i] < from) continue;
+                if (t[i - 1] > to) break;
+                if (sig[i - 1] < mid && sig[i] >= mid) {
+                    float a = (mid - sig[i - 1]) / (sig[i] - sig[i - 1]);
+                    float te = t[i - 1] + (t[i] - t[i - 1]) * a;
+                    float lag = (te - f) / 1e9f;
+                    if (lag >= 0.02f && lag <= 0.9f) lags.add(lag);
+                    break;
+                }
+            }
+        }
+        if (lags.size() < 4) return -1;
+        float[] la = new float[lags.size()];
+        for (int i = 0; i < la.length; i++) la[i] = lags.get(i);
+        Arrays.sort(la);
+        float med = la[la.length / 2];
+        return Math.round(med * 1000);
+    }
+
+    // ---------------------------------------------------------------- PLAY
+
+    private LinearLayout playBar;
+
+    private void showPlay() {
+        screen = S_PLAY;
+        boolean vid = pitcherKind == 1 && !videoFailed && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
+        batView.videoPitcher = vid;
+        batView.vidHandX = prefs.getFloat("bat_vidHX", 0.5f);
+        batView.vidHandY = prefs.getFloat("bat_vidHY", 0.4f);
+        applyFigure(batView.figure);
+        batView.setVisibility(View.VISIBLE);
+        batView.camUsed = true;
+        vidTv.setVisibility(vid ? View.VISIBLE : View.GONE);
+        if (vid) preparePlayer();
+        camera.flip180 = flip;
+        placeCam(2);
+        FrameLayout f = new FrameLayout(this);
+        playBar = new LinearLayout(this);
+        playBar.setBackground(Ui.round(0xCC0E1116, 0, 14, 0));
+        playBar.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(4));
+        Button pa = Ui.secondary(this, paused ? "다시" : "멈춤", click(new Runnable() {
+            public void run() {
+                setPaused(!paused);
+            }
+        }));
+        Button th = Ui.primary(this, "던지기", click(new Runnable() {
+            public void run() {
+                throwNow(null);
+            }
+        }));
+        Button cam = Ui.secondary(this, showInset ? "카메라 숨기기" : "카메라 보기", click(new Runnable() {
+            public void run() {
+                showInset = !showInset;
+                save();
+                camBox.setAlpha(showInset ? 1f : 0f);
+                showPlay();
+            }
+        }));
+        Button end = Ui.secondary(this, "끝내기", click(new Runnable() {
+            public void run() {
+                endSession(true);
+            }
+        }));
+        Button[] bs = {th, pa, cam, end};
+        for (int i = 0; i < bs.length; i++) {
+            bs[i].setTextSize(12);
+            playBar.addView(bs[i], new LinearLayout.LayoutParams(Ui.dp(i == 2 ? 96 : 72), -2));
+            if (i > 0) ((LinearLayout.LayoutParams) bs[i].getLayoutParams()).leftMargin = Ui.dp(4);
+        }
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+        bl.setMargins(0, 0, Ui.dp(8), Ui.dp(8));
+        f.addView(playBar, bl);
+        // the buttons fade away so the TV shows only the game; a tap brings them back
+        f.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) showBar();
+                return true;
+            }
+        });
+        setPage(f, false);
+        showBar();
+        updateTop();
+        batView.invalidate();
+    }
+
+    private final Runnable hideBar = new Runnable() {
+        public void run() {
+            if (playBar != null) playBar.animate().alpha(0f).setDuration(400).start();
+        }
+    };
+
+    private void showBar() {
+        if (playBar == null) return;
+        playBar.animate().cancel();
+        playBar.setAlpha(1f);
+        ui.removeCallbacks(hideBar);
+        ui.postDelayed(hideBar, 4000);
+    }
+
+    private int target() {
+        return mode == 0 ? COUNTS[countIdx] : ABS[countIdx];
+    }
+
+    private void startSession() {
+        if (!tracker.hasColor()) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("테이프 색을 먼저 잡아 주세요")
+                    .setMessage("'테이프 색 잡기'를 누르고 화면에서 배트 끝 테이프를 눌러 주세요. 색을 알아야 스윙을 볼 수 있어요.")
+                    .setPositiveButton("확인", null)
+                    .show();
+            return;
+        }
+        if (tvLagMs < 0) toast("TV 지연을 아직 안 재서, 보통 값(150ms)으로 해요. 'TV 지연 재기'로 재면 더 정확해요");
+        running = true;
+        paused = false;
+        done = false;
+        thrown = hits = misses = early = late = takes = 0;
+        balls = strikes = outs = pas = walks = ks = abHits = 0;
+        log.clear();
+        last = null;
+        cur = null;
+        lastTitle = null;
+        lastLine = null;
+        maker.orderPos = 0;
+        batView.cardTitle = null;
+        batView.showMark = false;
+        showPlay();
+        nextPitch(1500);
+    }
+
+    private void endSession(boolean summary) {
+        running = false;
+        judging = false;
+        phase = P_IDLE;
+        ui.removeCallbacks(phaseTick);
+        ui.removeCallbacks(autoNext);
+        if (player != null && player.isPlaying()) player.pause();
+        batView.pitch = null;
+        batView.windStart = 0;
+        if (summary) {
+            done = true;
+            showSummary();
+        }
+    }
+
+    private void setPaused(boolean p) {
+        if (!running) return;
+        paused = p;
+        if (p) {
+            ui.removeCallbacks(autoNext);
+            if (phase == P_COUNT) {
+                phase = P_RESULT;
+                batView.center = "잠깐 멈춤";
+            } else if (phase == P_RESULT || phase == P_IDLE) {
+                batView.center = "잠깐 멈춤";
+            }
+        } else {
+            batView.center = null;
+            if (phase == P_RESULT || phase == P_IDLE) nextPitch(800);
+        }
+        batView.invalidate();
+        if (screen == S_PLAY) showPlay();
+    }
+
+    /** after a result: wait, then count down and throw (or wait for the remote when it picks) */
+    private void nextPitch(long delayMs) {
+        ui.removeCallbacks(autoNext);
+        if (!running || paused) return;
+        if (pickMode == 2) {
+            waitingRemote = true;
+            batView.center = "리모컨에서 구종을 고르고 던지기를 눌러 주세요";
+            batView.invalidate();
+            return;
+        }
+        ui.postDelayed(autoNext, delayMs);
+    }
+
+    private final Runnable autoNext = new Runnable() {
+        public void run() {
+            if (!running || paused) return;
+            BatPitch p = maker.next(rhb, batView.figure.rightHanded);
+            startCountdown(p);
+        }
+    };
+
+    private BatPitch pendingPitch;
+
+    private void startCountdown(BatPitch p) {
+        pendingPitch = p;
+        phase = P_COUNT;
+        countEnd = SystemClock.uptimeMillis() + 3000;
+        batView.cardTitle = null;
+        batView.showMark = false;
+        batView.timing = Float.NaN;
+        batView.preview = previewKind ? "다음 공: " + BatPitch.NAMES[p.type] : null;
+        ui.removeCallbacks(phaseTick);
+        ui.post(phaseTick);
+    }
+
+    private final Runnable phaseTick = new Runnable() {
+        public void run() {
+            if (!running) return;
+            long now = SystemClock.uptimeMillis();
+            if (phase == P_COUNT) {
+                if (paused) return;
+                long left = countEnd - now;
+                if (left <= 0) {
+                    batView.center = null;
+                    beginThrow(pendingPitch);
+                } else {
+                    batView.center = "투수 준비 중 · " + ((left + 999) / 1000) + "초 뒤 던져요";
+                    batView.invalidate();
+                    ui.postDelayed(this, 100);
+                    return;
+                }
+            }
+            if (phase == P_WIND && batView.videoPitcher) pollVideo();
+            if (phase == P_WIND || phase == P_FLY) ui.postDelayed(this, 8);
+            batView.invalidate();
+        }
+    };
+
+    /** throw right away (remote or the button): p = null makes one up */
+    private void throwNow(BatPitch p) {
+        if (!running) {
+            startSession();
+            return;
+        }
+        if (phase == P_WIND || phase == P_FLY) return;
+        if (paused) {
+            paused = false;
+            batView.center = null;
+        }
+        ui.removeCallbacks(autoNext);
+        waitingRemote = false;
+        if (p == null) p = maker.next(rhb, batView.figure.rightHanded);
+        batView.center = null;
+        // a short count so the batter can get ready
+        pendingPitch = p;
+        phase = P_COUNT;
+        countEnd = SystemClock.uptimeMillis() + 1500;
+        batView.cardTitle = null;
+        batView.showMark = false;
+        batView.timing = Float.NaN;
+        batView.preview = previewKind ? "다음 공: " + BatPitch.NAMES[p.type] : null;
+        ui.removeCallbacks(phaseTick);
+        ui.post(phaseTick);
+    }
+
+    private void beginThrow(BatPitch p) {
+        cur = p;
+        phase = P_WIND;
+        long now = System.nanoTime();
+        if (batView.videoPitcher && playerReady) {
+            // the video runs; the ball leaves when it reaches the marked moment (pollVideo)
+            batView.pitch = null;
+            batView.tRelease = 0;
+            try {
+                player.seekTo(Math.max(0, vidRel - 2200));
+                player.start();
+            } catch (Exception e) {
+                videoFailed = true;
+                batView.videoPitcher = false;
+                vidTv.setVisibility(View.GONE);
+            }
+            p.rx = batView.figure.rightHanded ? -0.45f : 0.45f;
+            p.ry = 1.75f;
+            if (!videoFailed) {
+                batView.pitch = p;
+                ui.post(phaseTick);
+                return;
+            }
+        }
+        // 3D pitcher
+        PitcherFigure f = batView.figure;
+        float[] rpnt = f.releasePoint();
+        p.rx = rpnt[0];
+        p.ry = rpnt[1];
+        batView.windStart = now;
+        long rel = now + (long) (PitcherFigure.RELEASE_AT * PitcherFigure.WINDUP * 1e9);
+        launch(p, rel);
+        ui.post(phaseTick);
+    }
+
+    private void pollVideo() {
+        if (player == null || cur == null || batView.tRelease != 0) return;
+        int pos;
+        try {
+            pos = player.getCurrentPosition();
+        } catch (Exception e) {
+            return;
+        }
+        if (pos >= vidRel) {
+            long rel = System.nanoTime() - (long) (pos - vidRel) * 1_000_000L;
+            launch(cur, rel);
+            ui.postDelayed(new Runnable() {
+                public void run() {
+                    try {
+                        if (player != null && player.isPlaying()) player.pause();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }, 900);
+        }
+    }
+
+    private void launch(BatPitch p, long rel) {
+        batView.pitch = p;
+        batView.tRelease = rel;
+        tArrive = rel + (long) (p.flight * 1e9);
+        long lag = (tvLagMs < 0 ? 150 : tvLagMs) * 1_000_000L;
+        // a swing counts from shortly after the release until well after the ball went by (as seen on the TV)
+        judgeFrom = rel + lag;
+        judgeUntil = tArrive + lag + 600_000_000L;
+        auxR = Float.NaN;
+        auxAt = 0;
+        judging = true;
+        phase = P_FLY;
+        thrown++;
+        last = p.copy();
+        updateTop();
+        long waitMs = (judgeUntil - System.nanoTime()) / 1_000_000L + 20;
+        ui.postDelayed(noSwing, Math.max(50, waitMs));
+    }
+
+    private final Runnable noSwing = new Runnable() {
+        public void run() {
+            if (!judging || cur == null) return;
+            judging = false;
+            result(4, Float.NaN, Float.NaN, Float.NaN, null);
+        }
+    };
+
+    /** the camera saw the tape pass the plate line */
+    private void onSwing(long tc, float q, float kmh) {
+        if (cur == null || phase != P_FLY) return;
+        ui.removeCallbacks(noSwing);
+        final long lag = (tvLagMs < 0 ? 150 : tvLagMs) * 1_000_000L;
+        final float dt = (tc - (tArrive + lag)) / 1e9f; // minus = early
+        // height: where the ball was at the plate on the picture, against where the tape went through
+        float ballQ = zBot - cur.zoneHeight() * (zBot - zTop);
+        final float dh = (q - ballQ) / Math.max(0.02f, zBot - zTop); // plus = bat lower than the ball
+        final float batH = (zBot - q) / Math.max(0.02f, zBot - zTop);
+        final float fk = kmh;
+        if (auxKind != 0 && remote.auxConnected()) {
+            // wait a little for the help camera's reach
+            final long swingAt = System.nanoTime();
+            ui.postDelayed(new Runnable() {
+                int n;
+
+                public void run() {
+                    long a = auxAt;
+                    boolean got = a != 0 && a >= swingAt - 200_000_000L && a <= swingAt + 900_000_000L;
+                    if (got || ++n > 16) {
+                        judge(dt, dh, batH, fk, got ? auxR : Float.NaN);
+                    } else {
+                        ui.postDelayed(this, 50);
+                    }
+                }
+            }, 50);
+        } else {
+            judge(dt, dh, batH, fk, Float.NaN);
+        }
+    }
+
+    private void judge(float dt, float dh, float batH, float kmh, float reach) {
+        boolean heightOk = Math.abs(dh) <= 0.28f;
+        String why = null;
+        int res;
+        float b = cur.zoneAcross();
+        if (!Float.isNaN(reach) && reach < b - 0.1f) {
+            res = 3;
+            why = "배트 끝이 공까지 닿지 않았어요 (보조 카메라)";
+        } else if (Math.abs(dt) > 0.11f) {
+            res = 3;
+            why = String.format(Locale.US, "%.2f초 %s", Math.abs(dt), dt < 0 ? "빨랐어요" : "늦었어요");
+        } else if (!heightOk) {
+            res = 3;
+            why = dh < 0 ? "배트가 공보다 높게 지나갔어요" : "배트가 공보다 낮게 지나갔어요";
+        } else if (Math.abs(dt) <= 0.035f) {
+            res = 0;
+            if (!Float.isNaN(reach) && reach > b + 0.75f) why = "먹힌 타구예요 (몸쪽, 보조 카메라)";
+        } else {
+            res = dt < 0 ? 1 : 2;
+        }
+        result(res, dt, batH, kmh, why);
+    }
+
+    /** 0 정타, 1 빠름, 2 늦음, 3 헛스윙, 4 그냥 보냄 */
+    private void result(int res, float dt, float batH, float kmh, String why) {
+        judging = false;
+        BatPitch p = cur;
+        if (p == null) return;
+        phase = P_RESULT;
+        String title, l1, l2 = null;
+        int color;
+        String pitchTxt = p.describe();
+        boolean pull3b = rhb; // a right-handed batter pulls to the 3rd base side
+        switch (res) {
+            case 0:
+                title = "정타";
+                color = Ui.GREEN;
+                hits++;
+                l1 = pitchTxt + (Float.isNaN(dt) ? "" : String.format(Locale.US, " · %.2f초 %s", Math.abs(dt), dt < 0 ? "빠름" : "늦음"));
+                l2 = why != null ? why : "좋아요! 타이밍이 딱 맞았어요";
+                break;
+            case 1:
+                title = "빠름";
+                color = Ui.YELLOW;
+                early++;
+                l1 = pitchTxt + String.format(Locale.US, " · %.2f초 빨랐어요", Math.abs(dt));
+                l2 = "당겨친 파울 (" + (pull3b ? "3루" : "1루") + " 쪽)";
+                break;
+            case 2:
+                title = "늦음";
+                color = 0xFF6FB3FF;
+                late++;
+                l1 = pitchTxt + String.format(Locale.US, " · %.2f초 늦었어요", Math.abs(dt));
+                l2 = "밀어친 파울 (" + (pull3b ? "1루" : "3루") + " 쪽)";
+                break;
+            case 3:
+                title = "헛스윙";
+                color = Ui.RED;
+                misses++;
+                l1 = pitchTxt;
+                l2 = why;
+                break;
+            default:
+                title = "그냥 보냄";
+                color = Ui.SUB2;
+                takes++;
+                l1 = pitchTxt;
+                l2 = p.isStrike() ? "스트라이크였어요 (" + BatPitch.COURSE_NAMES[p.course] + ")" : "볼이었어요, 잘 참았어요";
+        }
+        if (res != 4 && !p.isStrike()) l2 = (l2 == null ? "" : l2 + " · ") + "볼에 손이 나갔어요";
+        if (!Float.isNaN(kmh) && res != 4) l1 = l1 + String.format(Locale.US, " · 배트 약 %.0f km/h(추정)", kmh);
+
+        // count (at-bat mode)
+        String abEnd = null;
+        if (mode == 1) {
+            if (res == 0) {
+                abHits++;
+                abEnd = "안타!";
+            } else if (res == 4 && !p.isStrike()) {
+                balls++;
+            } else if (res == 1 || res == 2) {
+                if (strikes < 2) strikes++;
+            } else {
+                strikes++;
+            }
+            if (balls >= 4) {
+                walks++;
+                abEnd = "볼넷";
+            } else if (strikes >= 3) {
+                ks++;
+                outs++;
+                abEnd = "삼진";
+            }
+            if (abEnd != null) {
+                pas++;
+                balls = 0;
+                strikes = 0;
+                l2 = abEnd + (l2 != null ? " · " + l2 : "");
+            }
+        }
+        log.add(new float[]{p.type, p.kmh, res, dt, kmh, p.isStrike() ? 1 : 0});
+        lastTitle = title;
+        lastLine = l1;
+        lastColor = color;
+        batView.cardTitle = title;
+        batView.cardLine1 = l1;
+        batView.cardLine2 = l2;
+        batView.cardColor = color;
+        batView.timing = res == 4 || Float.isNaN(dt) ? Float.NaN : dt;
+        batView.batHeight = res == 4 ? Float.NaN : batH;
+        batView.showMark = true;
+        batView.preview = null;
+        batView.windStart = 0;
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                if (phase == P_RESULT) batView.pitch = null;
+                batView.invalidate();
+            }
+        }, 600);
+        updateTop();
+        batView.invalidate();
+        int tgt = target();
+        boolean over = tgt > 0 && (mode == 0 ? thrown >= tgt : pas >= tgt);
+        if (over) {
+            ui.postDelayed(new Runnable() {
+                public void run() {
+                    if (running) endSession(true);
+                }
+            }, 3500);
+        } else {
+            nextPitch(3500);
+        }
+    }
+
+    private String countText() {
+        int tgt = target();
+        if (mode == 0) {
+            return "던진 공 " + thrown + (tgt > 0 ? " / " + tgt : "") + " · 정타 " + hits + " · 헛스윙 " + misses;
+        }
+        return balls + "볼 " + strikes + "스트 · " + outs + "아웃 · " + (pas + 1) + (tgt > 0 ? "/" + tgt : "") + "번째 타석";
+    }
+
+    private void updateTop() {
+        batView.topLeft = countText();
+        batView.topRight = last == null ? (rhb ? "우타" : "좌타") : last.describe();
+        batView.invalidate();
+    }
+
+    // ---------------------------------------------------------------- video pitcher playback
+
+    private void preparePlayer() {
+        if (player != null || videoFailed) return;
+        String u = prefs.getString("bat_vidUri", null);
+        if (u == null) return;
+        try {
+            player = new MediaPlayer();
+            player.setDataSource(this, Uri.parse(u));
+            player.setVolume(0f, 0f);
+            if (vidSurface != null) player.setSurface(vidSurface);
+            player.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                public void onPrepared(MediaPlayer mp) {
+                    playerReady = true;
+                    try {
+                        mp.seekTo(Math.max(0, vidRel - 2200));
+                    } catch (Exception ignored) {
+                    }
+                    fitVideo();
+                }
+            });
+            player.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                public void onVideoSizeChanged(MediaPlayer mp, int w, int h) {
+                    fitVideo();
+                }
+            });
+            player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                public boolean onError(MediaPlayer mp, int what, int extra) {
+                    videoFailed = true;
+                    toast("투수 영상을 틀지 못해서 3D 투수로 바꿨어요");
+                    releasePlayer();
+                    if (screen == S_PLAY) showPlay();
+                    return true;
+                }
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            videoFailed = true;
+            releasePlayer();
+            toast("투수 영상을 열지 못해서 3D 투수로 바꿨어요");
+        }
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            try {
+                player.release();
+            } catch (Exception ignored) {
+            }
+        }
+        player = null;
+        playerReady = false;
+    }
+
+    /** the video sits in the middle of the screen without being stretched */
+    private void fitVideo() {
+        if (player == null || !playerReady) return;
+        int vw, vh;
+        try {
+            vw = player.getVideoWidth();
+            vh = player.getVideoHeight();
+        } catch (Exception e) {
+            return;
+        }
+        float w = vidTv.getWidth(), h = vidTv.getHeight();
+        if (vw <= 0 || vh <= 0 || w <= 0 || h <= 0) return;
+        float s = Math.min(w / vw, h / vh);
+        float dw = vw * s, dh = vh * s;
+        Matrix m = new Matrix();
+        m.setScale(dw / w, dh / h, w / 2f, h / 2f);
+        vidTv.setTransform(m);
+        batView.videoRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f);
+    }
+
+    // ---------------------------------------------------------------- SUMMARY
+
+    private void showSummary() {
+        screen = S_SUMMARY;
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        placeCam(0);
+        boolean land = landscape();
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(12));
+        TextView title = Ui.text(this, "오늘 타격 정리", 22, Ui.TEXT, true);
+        title.setSingleLine(true);
+        box.addView(title);
+        String sub = mode == 0 ? "던진 공 " + thrown + "개" : pas + "타석 · 안타 " + abHits + " · 볼넷 " + walks + " · 삼진 " + ks;
+        box.addView(Ui.text(this, sub, 13, Ui.SUB2, false), Ui.lpTop(-1, -2, 2));
+        LinearLayout nums = new LinearLayout(this);
+        String[] names = {"정타", "빠름", "늦음", "헛스윙", "그냥 보냄"};
+        int[] vals = {hits, early, late, misses, takes};
+        int[] cols = {Ui.GREEN, Ui.YELLOW, 0xFF6FB3FF, Ui.RED, Ui.SUB2};
+        for (int i = 0; i < 5; i++) {
+            LinearLayout c = Ui.vbox(this);
+            c.setGravity(Gravity.CENTER);
+            c.setBackground(Ui.round(Ui.PANEL, Ui.LINE, 12, 1));
+            c.setPadding(0, Ui.dp(6), 0, Ui.dp(6));
+            TextView n = Ui.text(this, String.valueOf(vals[i]), 26, cols[i], true);
+            n.setGravity(Gravity.CENTER);
+            TextView l = Ui.text(this, names[i], 12, Ui.SUB2, false);
+            l.setSingleLine(true);
+            l.setGravity(Gravity.CENTER);
+            c.addView(n);
+            c.addView(l);
+            nums.addView(c, Ui.weight(1, i == 0 ? 0 : 6));
+        }
+        box.addView(nums, Ui.lpTop(-1, -2, 10));
+
+        // per kind: swings and the average timing
+        StringBuilder tab = new StringBuilder();
+        String tip = null;
+        float worst = 0;
+        int worstK = -1;
+        box.addView(Ui.text(this, "구종별 스윙 타이밍", 14, Ui.TEXT, true), Ui.lpTop(-1, -2, 12));
+        for (int k = 0; k < 4; k++) {
+            int n = 0, sw = 0, hit = 0;
+            float sum = 0;
+            for (float[] r : log) {
+                if ((int) r[0] != k) continue;
+                n++;
+                if (r[2] != 4) sw++;
+                if (r[2] == 0) hit++;
+                if (!Float.isNaN(r[3]) && r[2] != 4 && Math.abs(r[3]) <= 0.3f) sum += r[3];
+            }
+            if (n == 0) continue;
+            int cnt = 0;
+            for (float[] r : log) if ((int) r[0] == k && !Float.isNaN(r[3]) && r[2] != 4 && Math.abs(r[3]) <= 0.3f) cnt++;
+            float avg = cnt > 0 ? sum / cnt : Float.NaN;
+            String t = String.format(Locale.US, "%s · 공 %d · 스윙 %d · 정타 %d · 평균 %s", BatPitch.NAMES[k], n, sw, hit,
+                    Float.isNaN(avg) ? "-" : String.format(Locale.US, "%.2f초 %s", Math.abs(avg), avg < 0 ? "빠름" : "늦음"));
+            TextView row = Ui.text(this, t, 13, Ui.SUB2, false);
+            row.setSingleLine(true);
+            box.addView(row, Ui.lpTop(-1, -2, 4));
+            if (cnt >= 2 && !Float.isNaN(avg) && Math.abs(avg) > Math.abs(worst)) {
+                worst = avg;
+                worstK = k;
+            }
+        }
+        if (log.isEmpty()) box.addView(Ui.text(this, "아직 던진 공이 없어요", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        if (worstK >= 0 && Math.abs(worst) > 0.03f) {
+            tip = worst < 0 ? BatPitch.NAMES[worstK] + "에서 스윙이 빨랐어요. 느린 공은 한 박자 더 기다려 보기."
+                    : BatPitch.NAMES[worstK] + "에서 스윙이 늦었어요. 조금 더 일찍 준비해 보기.";
+        } else if (!log.isEmpty()) {
+            tip = "구종마다 타이밍이 고르게 맞았어요.";
+        }
+        if (tip != null) {
+            TextView tt = Ui.text(this, tip, 14, Ui.YELLOW, true);
+            tt.setBackground(Ui.round(Ui.PANEL, Ui.LINE, 12, 1));
+            tt.setPadding(Ui.dp(12), Ui.dp(8), Ui.dp(12), Ui.dp(8));
+            box.addView(tt, Ui.lpTop(-1, -2, 10));
+        }
+        LinearLayout btns = new LinearLayout(this);
+        btns.addView(Ui.primary(this, "한 번 더 하기", click(new Runnable() {
+            public void run() {
+                showSide();
+            }
+        })), Ui.weight(1.3f, 0));
+        btns.addView(Ui.secondary(this, "설정", click(new Runnable() {
+            public void run() {
+                showSetup();
+            }
+        })), Ui.weight(1, 6));
+        box.addView(btns, Ui.lpTop(-1, -2, 12));
+        setPage(box, true);
+        if (land) box.setPadding(Ui.dp(40), Ui.dp(10), Ui.dp(40), Ui.dp(10));
+    }
+
+    // ---------------------------------------------------------------- remote (other phone)
+
+    @Override
+    public void onRemoteCommand(final String a) {
+        ui.post(new Runnable() {
+            public void run() {
+                remoteCommand(a);
+            }
+        });
+    }
+
+    private void remoteCommand(String a) {
+        if (a.equals("go")) {
+            if (!running) remoteStart();
+            else throwNow(null);
+        } else if (a.startsWith("gp_")) {
+            String[] s = a.split("_");
+            if (s.length < 4) return;
+            int t, c, k;
+            try {
+                t = Integer.parseInt(s[1]);
+                c = Integer.parseInt(s[2]);
+                k = Integer.parseInt(s[3]);
+            } catch (NumberFormatException e) {
+                return;
+            }
+            if (!running) {
+                remoteStart();
+                return;
+            }
+            boolean rh = batView.figure.rightHanded;
+            int type = t >= 0 && t <= 3 ? t : maker.pickKind();
+            int course = c >= 0 && c <= 12 ? c : maker.pickCourse();
+            float kmh = k >= 30 ? k : maker.pickFastSpeed() * BatPitch.SPEED_MUL[type];
+            BatPitch p = maker.picked(type, course, Math.round(kmh), rhb, rh);
+            throwNow(p);
+        } else if (a.equals("again")) {
+            if (running && last != null) {
+                BatPitch p = last.copy();
+                p.build();
+                throwNow(p);
+            }
+        } else if (a.equals("pause")) {
+            setPaused(true);
+        } else if (a.equals("resume")) {
+            setPaused(false);
+        } else if (a.equals("sp_u") || a.equals("sp_d")) {
+            maker.speedAdd = Math.max(-20, Math.min(20, maker.speedAdd + (a.equals("sp_u") ? 2 : -2)));
+            save();
+        } else if (a.equals("start")) {
+            if (!running) remoteStart();
+        } else if (a.equals("restart")) {
+            if (running) endSession(false);
+            remoteStart();
+        }
+    }
+
+    private void remoteStart() {
+        if (screen == S_AUX) return;
+        if (screen != S_SIDE && screen != S_PLAY) {
+            showSide();
+        }
+        startSession();
+    }
+
+    private final Runnable publish = new Runnable() {
+        public void run() {
+            StringBuilder sb = new StringBuilder("{\"ok\":true");
+            sb.append(",\"run\":").append(running);
+            sb.append(",\"done\":").append(done);
+            sb.append(",\"pa\":").append(paused);
+            sb.append(",\"n\":").append(thrown);
+            sb.append(",\"tot\":").append(mode == 0 ? target() : 0);
+            sb.append(",\"hit\":").append(hits);
+            sb.append(",\"miss\":").append(misses);
+            sb.append(",\"cnt\":").append(RemoteServer.q(running || done ? countText() : "타격 폰에서 시작을 눌러 주세요"));
+            sb.append(",\"lt\":").append(RemoteServer.q(lastTitle));
+            sb.append(",\"ll\":").append(RemoteServer.q(lastLine));
+            sb.append(",\"lc\":").append(RemoteServer.color(lastColor));
+            sb.append(",\"mode\":\"").append(pickMode == 2 ? "r" : pickMode == 1 ? "o" : "m").append('"');
+            sb.append(",\"kinds\":[");
+            for (int i = 0; i < 4; i++) sb.append(i > 0 ? "," : "").append(maker.kinds[i]);
+            sb.append("]");
+            sb.append(",\"kmh\":").append(maker.baseSpeed());
+            sb.append(",\"has\":").append(last != null);
+            String ph = !running ? "idle" : phase == P_COUNT ? "count" : phase == P_WIND ? "wind" : phase == P_FLY ? "fly" : "result";
+            sb.append(",\"ph\":\"").append(ph).append('"');
+            sb.append(",\"aux\":").append(remote.auxConnected());
+            sb.append('}');
+            remote.state = sb.toString();
+            ui.postDelayed(this, 400);
+        }
+    };
+
+    // ---------------------------------------------------------------- help camera report (main phone, server thread)
+
+    @Override
+    public void onAuxEvent(boolean hello, float ny, boolean bounce, boolean inZone) {
+        // the pitching side camera's message; not used here
+    }
+
+    @Override
+    public void onBatAux(boolean hello, float r) {
+        if (hello) return;
+        auxR = r;
+        auxAt = System.nanoTime();
+    }
+
+    // ---------------------------------------------------------------- AUX: this phone is the help camera
+
+    private void askAuxTarget() {
+        // this phone is not the batting phone now: its own server must not answer the search
+        remote.stop();
+        ui.removeCallbacks(publish);
+        final EditText codeIn = new EditText(this);
+        codeIn.setSingleLine(true);
+        codeIn.setTextColor(Ui.TEXT);
+        codeIn.setTextSize(22);
+        codeIn.setHint("타격 폰의 4자리 번호");
+        codeIn.setHintTextColor(Ui.SUB);
+        codeIn.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+        final EditText hostIn = new EditText(this);
+        hostIn.setSingleLine(true);
+        hostIn.setTextColor(Ui.TEXT);
+        hostIn.setHint("예: 192.168.0.12:8765");
+        hostIn.setHintTextColor(Ui.SUB);
+        String saved = prefs.getString("bat_auxAddr", "");
+        int sl = saved.indexOf('/');
+        if (sl > 0) {
+            hostIn.setText(saved.substring(0, sl));
+            codeIn.setText(saved.substring(sl + 1));
+        }
+        final TextView status = Ui.text(this, "같은 와이파이에서 타격 폰을 찾는 중이에요…", 13, Ui.YELLOW, false);
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
+        box.addView(status);
+        box.addView(Ui.text(this, "타격 폰(타자 옆 폰)의 타격 연습 설정에서 보조 카메라를 '포수 자리'나 '바닥'으로 하고, '타격 리모컨'에 나오는 4자리 번호를 넣어 주세요. 이 폰은 공 결과만 보내고 영상은 안 보내요.",
+                12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
+        box.addView(codeIn, Ui.lpTop(-1, -2, 8));
+        box.addView(Ui.text(this, "타격 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        box.addView(hostIn, Ui.lpTop(-1, -2, 2));
+        final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("이 폰은 보조 카메라")
+                .setView(box)
+                .setPositiveButton("연결", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String h = hostIn.getText().toString().trim().replace("http://", "");
+                        String c = codeIn.getText().toString().trim();
+                        int s = h.indexOf('/');
+                        if (s >= 0) {
+                            if (c.isEmpty()) c = h.substring(s + 1);
+                            h = h.substring(0, s);
+                        }
+                        if (h.isEmpty() || !c.matches("[0-9]{4}")) {
+                            toast("주소와 4자리 번호를 넣어 주세요");
+                            return;
+                        }
+                        auxTarget = h + "/" + c;
+                        prefs.edit().putString("bat_auxAddr", auxTarget).apply();
+                        showAux();
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .create();
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) {
+                if (screen != S_AUX) restartServer();
+            }
+        });
+        dlg.show();
+        final android.content.Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            public void run() {
+                final String found = RemoteServer.find(app, 4000);
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (!dlg.isShowing()) return;
+                        if (found != null) {
+                            hostIn.setText(found);
+                            status.setText("타격 폰을 찾았어요 (" + found + "). 4자리 번호를 넣고 연결을 누르세요.");
+                            status.setTextColor(Ui.GREEN);
+                        } else {
+                            status.setText("자동으로 못 찾았어요. 타격 폰이 타격 연습 화면에 있는지, 같은 와이파이인지 확인하고 주소를 넣어 주세요.");
+                            status.setTextColor(Ui.SUB2);
+                        }
+                    }
+                });
+            }
+        }, "w2-bat-find").start();
+    }
+
+    private TextView auxStatus;
+
+    private void showAux() {
+        screen = S_AUX;
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        camera.flip180 = prefs.getBoolean("bat_auxFlip", false);
+        placeCam(1);
+        boolean land = landscape();
+        FrameLayout f = new FrameLayout(this);
+        TextView help = Ui.text(this, "보조 카메라 · " + (auxKind == 2 ? "바닥" : "포수 자리") + " · 노란 선을 홈플레이트 몸쪽 끝, 파란 선을 바깥쪽 끝에 맞춰요. 영상은 안 보내고 결과만 보내요.",
+                12, Ui.TEXT, false);
+        help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
+        help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
+        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        hl.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), 0);
+        f.addView(help, hl);
+        auxStatus = Ui.text(this, "", 13, Ui.YELLOW, true);
+        auxStatus.setSingleLine(true);
+        auxStatus.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
+        auxStatus.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+        sl.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
+        f.addView(auxStatus, sl);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
+        bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : "테이프 색 잡기", click(new Runnable() {
+            public void run() {
+                pickColorNext = true;
+                toast("화면에서 배트 끝 테이프를 눌러 주세요");
+            }
+        }));
+        Button swapB = Ui.secondary(this, "선 바꾸기", click(new Runnable() {
+            public void run() {
+                float t = auxIn;
+                auxIn = auxOut;
+                auxOut = t;
+                save();
+                overlay.invalidate();
+            }
+        }));
+        Button flipB = Ui.secondary(this, "화면 180도", click(new Runnable() {
+            public void run() {
+                boolean fl = !prefs.getBoolean("bat_auxFlip", false);
+                prefs.edit().putBoolean("bat_auxFlip", fl).apply();
+                camera.flip180 = fl;
+                camera.updateTransform();
+            }
+        }));
+        Button endB = Ui.secondary(this, "끝내기", click(new Runnable() {
+            public void run() {
+                auxTarget = null;
+                showSetup();
+            }
+        }));
+        Button[] bs = {colorB, swapB, flipB, endB};
+        for (int i = 0; i < bs.length; i++) {
+            bs[i].setTextSize(12);
+            bar.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 4));
+        }
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        bl.setMargins(Ui.dp(6), 0, Ui.dp(6), Ui.dp(6));
+        f.addView(bar, bl);
+        f.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                return overlay.dispatchTouchEvent(e);
+            }
+        });
+        setPage(f, false);
+        ui.removeCallbacks(auxHello);
+        ui.post(auxHello);
+        refreshAux();
+    }
+
+    private void refreshAux() {
+        if (auxStatus == null || screen != S_AUX) return;
+        String s = (auxLinked ? "타격 폰 연결됨" : "타격 폰 연결 안 됨") + " · 보낸 스윙 " + auxSent + (auxLast.isEmpty() ? "" : " · " + auxLast)
+                + (tracker.hasColor() ? (tracker.found ? " · 테이프 보임" : " · 테이프 안 보임") : " · 색을 잡아 주세요");
+        auxStatus.setText(s);
+        auxStatus.setTextColor(auxLinked ? Ui.GREEN : Ui.YELLOW);
+        overlay.invalidate();
+    }
+
+    private String auxUrl(String q) {
+        String t = auxTarget;
+        int sl = t.indexOf('/');
+        return "http://" + t.substring(0, sl) + "/y/" + t.substring(sl + 1) + "?id=" + Long.toHexString(new java.util.Random().nextLong()) + q;
+    }
+
+    private final Runnable auxHello = new Runnable() {
+        public void run() {
+            if (screen != S_AUX || auxTarget == null) return;
+            final String url = auxUrl("&hello=1");
+            new Thread(new Runnable() {
+                public void run() {
+                    final boolean ok = RemoteServer.get(url, 1500);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            auxLinked = ok;
+                            refreshAux();
+                        }
+                    });
+                }
+            }, "w2-bat-hello").start();
+            refreshAux();
+            ui.postDelayed(this, 2000);
+        }
+    };
+
+    /** help camera, camera thread: a swing is a burst of fast tape moves; its reach is the farthest point toward the outside line */
+    private float prevAuxP = Float.NaN;
+    private long prevAuxT;
+
+    private void auxFrame(long t, float[] pq) {
+        if (pq == null) {
+            maybeEndSwing(t);
+            return;
+        }
+        float span = auxOut - auxIn;
+        if (Math.abs(span) < 0.02f) return;
+        float r = (pq[0] - auxIn) / span;
+        if (!Float.isNaN(prevAuxP)) {
+            float dts = (t - prevAuxT) / 1e9f;
+            float v = dts > 0 ? Math.abs(pq[0] - prevAuxP) / dts : 0;
+            if (v > 1.0f) {
+                if (!swingOn) {
+                    swingOn = true;
+                    swingMax = r;
+                }
+                swingLastMove = t;
+            }
+        }
+        if (swingOn) swingMax = Math.max(swingMax, r);
+        prevAuxP = pq[0];
+        prevAuxT = t;
+        maybeEndSwing(t);
+    }
+
+    private void maybeEndSwing(long t) {
+        if (!swingOn || t - swingLastMove < 250_000_000L) return;
+        swingOn = false;
+        final float r = swingMax;
+        prevAuxP = Float.NaN;
+        ui.post(new Runnable() {
+            public void run() {
+                sendAuxSwing(r);
+            }
+        });
+    }
+
+    private void sendAuxSwing(float r) {
+        if (auxTarget == null) return;
+        auxSent++;
+        auxLast = r < 0.1f ? "몸쪽까지만" : r > 0.9f ? "바깥까지" : "가운데까지";
+        refreshAux();
+        final String url = auxUrl(String.format(Locale.US, "&r=%.3f", r));
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                for (int i = 0; i < 3 && !ok; i++) ok = RemoteServer.get(url, 600);
+                final boolean sent = ok;
+                ui.post(new Runnable() {
+                    public void run() {
+                        auxLinked = sent;
+                        if (!sent) auxLast += " (못 보냄)";
+                        refreshAux();
+                    }
+                });
+            }
+        }, "w2-bat-send").start();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        if (screen == S_PLAY && e.getAction() == MotionEvent.ACTION_DOWN) showBar();
+        return super.dispatchTouchEvent(e);
+    }
+
+    @SuppressWarnings("unused")
+    private static ViewGroup.LayoutParams none() {
+        return null;
+    }
+}
