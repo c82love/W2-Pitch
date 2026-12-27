@@ -106,6 +106,13 @@ final class RemoteServer {
     }
 
     /** True while the other phone shows the camera picture. */
+    private volatile long lastBigAsk;
+
+    /** 0.8.5: the other phone is drawing the zone on the picture, so it wants a sharper one. */
+    boolean wantsBig() {
+        return System.currentTimeMillis() - lastBigAsk < 3000;
+    }
+
     boolean wantsVideo() {
         return System.currentTimeMillis() - lastFrameAsk < 2000;
     }
@@ -336,6 +343,7 @@ final class RemoteServer {
                 send(out, 200, "application/json; charset=utf-8", state.getBytes(UTF8));
             } else if (seg.length >= 3 && seg[1].equals("v") && seg[2].equals(code)) {
                 lastFrameAsk = System.currentTimeMillis();
+                if ("1".equals(param(query, "big"))) lastBigAsk = lastFrameAsk;
                 byte[] f = frame;
                 if (f == null) send(out, 404, "text/plain; charset=utf-8", "아직 없어요".getBytes(UTF8));
                 else send(out, 200, "image/jpeg", f);

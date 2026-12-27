@@ -1412,6 +1412,19 @@ final class BallDetector {
      * turns before reaching the zone, hit the floor. Returns false for flights that come at the camera
      * or straight away from it (up or down the picture), where up and down mix with near and far.
      */
+    /** Which way the screen's down is in the picture: 0 +v, 1 -v, 2 +u, 3 -u. */
+    volatile int downAxis;
+
+    /** A turn of the picture that puts the screen's down along +y. */
+    private float[] turnDown(float u, float v) {
+        switch (downAxis) {
+            case 1: return new float[]{-u, -v};
+            case 2: return new float[]{-v, u};
+            case 3: return new float[]{v, -u};
+            default: return new float[]{u, v};
+        }
+    }
+
     static boolean bounced(List<float[]> p, float zcx, float zcy, float ex, float ey, float halfAlong, float zh, float ballD) {
         int n = p.size();
         if (n < 5 || Math.abs(ex) < Math.abs(ey) * 1.5f) return false;
@@ -1639,7 +1652,15 @@ final class BallDetector {
                 return;
             }
         }
-        lastBounce = bounced(pts, zcx, zcy, ex, ey, halfAlong, zh, ballD);
+        if (downAxis == 0) lastBounce = bounced(pts, zcx, zcy, ex, ey, halfAlong, zh, ballD);
+        else {
+            // the picture is turned on the screen (0.8.5: phone upside down or standing up): look at the
+            // flight with the screen's down as down, turning every point the same way
+            List<float[]> rp = new ArrayList<float[]>(pts.size());
+            for (float[] q : pts) rp.add(turnDown(q[0], q[1]));
+            float[] zc = turnDown(zcx, zcy), ev = turnDown(ex, ey);
+            lastBounce = bounced(rp, zc[0], zc[1], ev[0], ev[1], halfAlong, zh, ballD);
+        }
         float[] end = pts.get(pts.size() - 1);
         if (sideJudge) {
             float[] sc = sideCross(zcx, zcy, ex, ey, halfAlong);

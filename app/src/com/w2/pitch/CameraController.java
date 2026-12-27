@@ -113,6 +113,8 @@ final class CameraController {
 
     // where the picture sits on the TextureView
     volatile int rot;
+    /** 0.8.5: the phone is fixed upside down (on a wall): turn the picture half round on the screen. */
+    volatile boolean flip180;
     volatile float offX, offY, dispW, dispH;
 
     // digital zoom: the part of the camera's full picture ("field") that is shown, all 0..1 of the field
@@ -983,12 +985,13 @@ final class CameraController {
         Matrix m = new Matrix();
         m.postScale(wn / vw, hn / vh);
         m.postTranslate(-wn / 2f, -hn / 2f);
-        m.postRotate((360 - d) % 360);
+        int extra = flip180 ? 180 : 0;
+        m.postRotate((360 - d + extra) % 360);
         m.postScale(s, s);
         m.postTranslate(vw / 2f, vh / 2f);
         tv.setTransform(m);
 
-        rot = (sensorOrientation - d + 360) % 360;
+        rot = (sensorOrientation - d + extra + 360) % 360;
         dispW = wr * s;
         dispH = hr * s;
         offX = (vw - dispW) / 2f;

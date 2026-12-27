@@ -179,6 +179,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         level = prefs.getInt("level", BallDetector.LV_NORMAL);
         judgeCross = prefs.getBoolean("judgeCross", false);
         calOn = prefs.getBoolean("calOn", false);
+        flip180 = prefs.getBoolean("flip180", false);
         gateOn = prefs.getBoolean("gateOn", true);
         watchAll = prefs.getBoolean("watchAll", false);
         autoZone = prefs.getBoolean("autoZone", false);
@@ -379,7 +380,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // right: camera position, one big start button, the rest small in rows
         LinearLayout right = Ui.vbox(this);
         right.setGravity(Gravity.CENTER_VERTICAL);
-        right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true));
+        right.addView(navRow(), new LinearLayout.LayoutParams(-1, Ui.dp(Ui.H)));
+        right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true), Ui.lpTop(-1, -2, 10));
         LinearLayout cards = Ui.row(this, 8,
                 camCard("pitcher", "투수 뒤 (삼각대)", "투수 뒤에서 존을 봐요. 폰 높이는 존 가운데쯤이 좋아요"),
                 camCard("floor", "바닥 (포수 앞)", "바닥에서 포수를 크게 찍어요"));
@@ -899,8 +901,30 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint.setMaxLines(2);
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         hlp.topMargin = Ui.dp(64);
-        hlp.leftMargin = hlp.rightMargin = Ui.dp(8);
+        hlp.leftMargin = hlp.rightMargin = Ui.dp(98);
         camFrame.addView(zoneHint, hlp);
+
+        // 0.8.5: always there, top left: 처음 / 존 맞추기 / 판정
+        navCol = new LinearLayout(this);
+        navCol.setOrientation(LinearLayout.VERTICAL);
+        navBtns = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            navBtns[i] = pill(NAV_NAMES[i], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    navTo(k);
+                }
+            });
+            navBtns[i].setTextSize(13);
+            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(Ui.dp(84), Ui.dp(44));
+            if (i > 0) nl.topMargin = Ui.dp(6);
+            navCol.addView(navBtns[i], nl);
+        }
+        FrameLayout.LayoutParams nvl = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP);
+        nvl.leftMargin = Ui.dp(8);
+        nvl.topMargin = Ui.dp(62);
+        camFrame.addView(navCol, nvl);
 
         // 0.8.5: how to place the phone (level and height), on the zone screen
         guideText = Ui.text(this, "", 12, Ui.TEXT, true);
@@ -910,7 +934,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         guideText.setVisibility(View.GONE);
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         glp.topMargin = Ui.dp(104);
-        glp.leftMargin = glp.rightMargin = Ui.dp(8);
+        glp.leftMargin = glp.rightMargin = Ui.dp(98);
         camFrame.addView(guideText, glp);
 
         zoomCol = new LinearLayout(this);
@@ -1047,6 +1071,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         camScreen.addView(panelScroll);
 
         camera = new CameraController(this, texture, this);
+        camera.flip180 = flip180;
         camera.setHighSpeed(hs120);
         hsLive = hs120;
     }
@@ -1184,6 +1209,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
         updateGuideSensor();
         applyCalUi();
+        updateNav();
         updateTopButtons();
         updateChip();
         if (live) refreshLive();
@@ -1236,6 +1262,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         autoZoneBox.addView(autoZoneStatus, Ui.lpTop(-1, -2, 4));
         p.addView(autoZoneBox, Ui.lpTop(-1, -2, 10));
         updateAutoZoneUi();
+        flipBtn = Ui.secondary(this, flipText(), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setFlip(!flip180);
+            }
+        });
+        p.addView(flipBtn, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
@@ -1832,7 +1865,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             parts.add(opts.getChildAt(0));
             opts.removeViewAt(0);
         }
-        int cols = land ? (parts.size() / 2 > 8 ? 3 : 2) : 1;
+        int cols = land ? (parts.size() / 2 > 8 ? 3 : 2) : (parts.size() / 2 > 9 ? 2 : 1);
         LinearLayout cols2 = new LinearLayout(this);
         cols2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout[] col = new LinearLayout[cols];
@@ -2065,6 +2098,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         menuItem(labels, acts, "기록 보기", new Runnable() {
             public void run() {
                 showStats();
+            }
+        });
+        menuItem(labels, acts, "화면 180도: " + (flip180 ? "켜짐" : "꺼짐"), new Runnable() {
+            public void run() {
+                setFlip(!flip180);
             }
         });
         menuItem(labels, acts, "화면: " + ORIENT_NAMES[orientMode], new Runnable() {
@@ -2957,6 +2995,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 case 'r': setOrient(v); break;
                 case 'h': setHighSpeed(v == 1); break;
                 case 'm': setCalOn(v == 1); break;
+                case 'f': setFlip(v == 1); break;
                 default: break;
             }
             return;
@@ -2964,21 +3003,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         boolean cam = isCamScreen();
         switch (a) {
             case "zone":
-                if (screen == SCR_LIVE || screen == SCR_START) openCamScreen(SCR_ZONE);
+                if (calStep == 0) navTo(1);
                 return;
             case "play":
                 // from the start screen or the zone screen to judging, with the zone as it is
-                if (screen == SCR_ZONE && zone != null) {
-                    saveZone();
-                    saveZoom();
-                    zonePanelOpen = false;
-                    openCamScreen(SCR_LIVE);
-                } else if (screen == SCR_START && zone != null) {
-                    openCamScreen(SCR_LIVE);
-                }
+                if (calStep == 0) navTo(2);
                 return;
             case "home":
-                showStart();
+                if (calStep > 0) calCancel();
+                navTo(0);
                 return;
             case "zu": if (cam) nudgeZone(0, -1, 0); return;
             case "zd": if (cam) nudgeZone(0, 1, 0); return;
@@ -2993,6 +3026,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "cal_shot": if (cam) calShoot(); return;
             case "cal_x": if (calStep > 0) calCancel(); return;
             default: break;
+        }
+        if (a.startsWith("zset_") && cam) {
+            zoneFromRemote(a);
+            return;
+        }
+        if (a.startsWith("caly_") && cam) {
+            calLineFromRemote(a);
+            return;
         }
         if (screen != SCR_LIVE) return;
         if ("go".equals(a) || "pause".equals(a)) {
@@ -3030,11 +3071,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         long t = SystemClock.uptimeMillis();
         if (t - lastFrameAt < 280 || !frameBusy.compareAndSet(false, true)) return;
         lastFrameAt = t;
-        int fw = 360;
+        int fw = remote.wantsBig() ? 960 : 360;
         int fh = Math.max(10, Math.round(fw * texture.getHeight() / (float) texture.getWidth()));
         final Bitmap bm;
         try {
-            bm = texture.getBitmap(fw, fh);
+            Bitmap shot = calStep == 3 ? calShotTop : calStep == 4 ? calShotBot : null;
+            if (shot != null && !shot.isRecycled()) {
+                // placing the glove line: the other phone sees the still picture, like this phone
+                Bitmap sc = Bitmap.createScaledBitmap(shot, fw, fh, true);
+                bm = sc == shot ? shot.copy(Bitmap.Config.ARGB_8888, false) : sc;
+            } else {
+                bm = texture.getBitmap(fw, fh);
+            }
         } catch (Throwable e) {
             frameBusy.set(false);
             return;
@@ -3048,7 +3096,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             public void run() {
                 try {
                     java.io.ByteArrayOutputStream os = new java.io.ByteArrayOutputStream(24000);
-                    bm.compress(Bitmap.CompressFormat.JPEG, 55, os);
+                    bm.compress(Bitmap.CompressFormat.JPEG, bm.getWidth() > 500 ? 72 : 55, os);
                     remote.frame = os.toByteArray();
                 } catch (Throwable ignored) {
                 } finally {
@@ -3078,8 +3126,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"pa\":").append(paused);
         sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(',').append(watchAll ? 1 : 0)
                 .append(',').append(autoZone ? 1 : 0).append(',').append(auxOn ? 1 : 0).append(',').append(callVoice ? 1 : 0)
-                .append(',').append(debugOn ? 1 : 0).append(',').append(voiceOn ? 1 : 0).append(',').append(orientMode).append(',').append(hs120 ? 1 : 0).append(',').append(calOn ? 1 : 0).append(']');
+                .append(',').append(debugOn ? 1 : 0).append(',').append(voiceOn ? 1 : 0).append(',').append(orientMode).append(',').append(hs120 ? 1 : 0).append(',').append(calOn ? 1 : 0).append(',').append(flip180 ? 1 : 0).append(']');
         sb.append(",\"cal\":").append(calStep).append(",\"calt\":").append(RemoteServer.q(calStateText()));
+        if ((calStep == 3 || calStep == 4) && texture != null && texture.getHeight() > 0 && !Float.isNaN(overlay.calLineY))
+            sb.append(String.format(Locale.US, ",\"cly\":%.4f", overlay.calLineY / texture.getHeight()));
         sb.append(",\"scr\":").append(screen == SCR_LIVE ? 2 : screen == SCR_ZONE ? 1 : 0);
         sb.append(",\"hz\":").append(zone != null);
         sb.append(",\"n\":").append(t.total);
@@ -3525,6 +3575,107 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
 
+
+    // ---------------------------------------------------------------- 0.8.5: moving between screens, zone from the remote, upside down
+
+    static final String[] NAV_NAMES = {"처음", "존 맞추기", "판정"};
+    private LinearLayout navCol;
+    private Button[] navBtns;
+    private boolean flip180;
+    private Button flipBtn;
+
+    private String flipText() {
+        return flip180 ? "화면 180도 돌림 끄기" : "화면 180도 돌리기 (폰을 거꾸로 붙였을 때)";
+    }
+
+    /** 0 start screen, 1 zone screen, 2 judging: the same three places from every screen. */
+    private void navTo(int k) {
+        if (k == 0) {
+            if (screen != SCR_START) showStart();
+        } else if (k == 1) {
+            if (screen != SCR_ZONE) openCamScreen(SCR_ZONE);
+        } else {
+            if (screen == SCR_LIVE) return;
+            if (screen == SCR_ZONE && zone != null) {
+                saveZone();
+                saveZoom();
+                zonePanelOpen = false;
+                openCamScreen(SCR_LIVE);
+            } else {
+                openCamScreen(zone != null ? SCR_LIVE : SCR_ZONE);
+                if (zone == null) Toast.makeText(this, "존을 먼저 맞춰 주세요", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void updateNav() {
+        if (navBtns == null) return;
+        int cur = screen == SCR_ZONE ? 1 : screen == SCR_LIVE ? 2 : 0;
+        for (int i = 0; i < 3; i++) {
+            boolean on = i == cur;
+            navBtns[i].setText(i == 2 && auxMode ? "보조 시작" : NAV_NAMES[i]);
+            navBtns[i].setTextColor(on ? Ui.DARK_TEXT : Ui.TEXT);
+            navBtns[i].setBackground(Ui.round(on ? Ui.YELLOW : 0xE61E2530, on ? Ui.YELLOW : Ui.LINE, 10, 1));
+            navBtns[i].setContentDescription((on ? "지금 화면: " : "") + navBtns[i].getText());
+        }
+    }
+
+    /** The same three places as a row, for the start screen. */
+    private View navRow() {
+        Button[] bs = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            bs[i] = i == 0 ? Ui.primary(this, NAV_NAMES[0], null) : Ui.secondary(this, NAV_NAMES[i], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    navTo(k);
+                }
+            });
+            compact(bs[i]);
+        }
+        bs[0].setContentDescription("지금 화면: 처음");
+        return Ui.row(this, 8, bs[0], bs[1], bs[2]);
+    }
+
+    private void setFlip(boolean on) {
+        flip180 = on;
+        prefs.edit().putBoolean("flip180", on).apply();
+        if (camera != null) {
+            camera.flip180 = on;
+            camera.updateTransform();
+        }
+        if (flipBtn != null) flipBtn.setText(flipText());
+        Toast.makeText(this, on ? "화면을 180도 돌렸어요 (폰을 거꾸로 붙였을 때)" : "화면을 원래대로 돌렸어요", Toast.LENGTH_SHORT).show();
+        refreshOptions();
+    }
+
+    /** "zset_LLLL_TTTT_RRRR_BBBB": a zone the other phone drew on the camera picture (parts of 10000). */
+    private void zoneFromRemote(String a) {
+        String[] f = a.split("_");
+        if (f.length != 5 || texture == null || texture.getWidth() < 10 || calStep > 0) return;
+        try {
+            float tw = texture.getWidth(), th = texture.getHeight();
+            float l = Integer.parseInt(f[1]) / 10000f * tw, t = Integer.parseInt(f[2]) / 10000f * th;
+            float r = Integer.parseInt(f[3]) / 10000f * tw, b = Integer.parseInt(f[4]) / 10000f * th;
+            if (r - l < Ui.dp(16) || b - t < Ui.dp(16)) return;
+            setZoneFromView(new RectF(l, t, r, b), true);
+            overlay.invalidate();
+            refreshGuide();
+            Toast.makeText(this, "리모컨에서 그린 존으로 바꿨어요", Toast.LENGTH_SHORT).show();
+            if (screen == SCR_LIVE) remindGloveHeight();
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
+    /** "caly_NNNN": the glove line placed on the other phone (part of 10000 of the picture's height), then the next step. */
+    private void calLineFromRemote(String a) {
+        if ((calStep != 3 && calStep != 4) || texture == null) return;
+        try {
+            overlay.calLineY = Integer.parseInt(a.substring(5)) / 10000f * texture.getHeight();
+            calNext();
+        } catch (NumberFormatException ignored) {
+        }
+    }
     // ---------------------------------------------------------------- placing guide (0.8.5)
 
     private TextView guideText;
@@ -3810,12 +3961,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             zoneHint.setVisibility(zv);
             zoomCol.setVisibility(zv);
             zoneDone.setVisibility(zv);
+            navCol.setVisibility(View.VISIBLE);
             updateGuideSensor();
             overlay.invalidate();
             return;
         }
         detector.paused = true;
         stopGuideSensor();
+        navCol.setVisibility(View.GONE);
         zoneHint.setVisibility(View.GONE);
         zoomCol.setVisibility(View.GONE);
         zoneDone.setVisibility(View.GONE);
@@ -4005,6 +4158,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public void onMapChanged() {
+        // which way the screen's down is in the camera picture (for the bounce check)
+        int r = camera == null ? 0 : camera.rot;
+        detector.downAxis = r == 90 ? 2 : r == 180 ? 1 : r == 270 ? 3 : 0;
         ensureZone();
         pushZoneToDetector();
         updateZoomText();
