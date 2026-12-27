@@ -4,6 +4,7 @@ import android.media.Image;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Finds a thrown ball near the strike zone with frame-to-frame motion.
@@ -142,6 +143,57 @@ final class BallDetector {
      */
     private volatile float gateDepth;
     private volatile int gateAxis = 1;
+    /** Option (0.8.3): watch the whole picture instead of the area around the zone. */
+    volatile boolean watchAll;
+
+    /** Trajectory check (0.8.3): fit x(t), y(t) with a parabola; returns the RMS miss in pixels, or -1 with under 4 points. */
+    static float trajMiss(List<float[]> p) {
+        int n = p.size();
+        if (n < 4) return -1;
+        double t0 = p.get(0)[3];
+        double[][] A = new double[3][3];
+        double[] bx = new double[3], by = new double[3];
+        for (float[] q : p) {
+            double t = (q[3] - t0) / 1e9;
+            double[] r = {1, t, t * t};
+            for (int i = 0; i < 3; i++) {
+                bx[i] += r[i] * q[0];
+                by[i] += r[i] * q[1];
+                for (int j = 0; j < 3; j++) A[i][j] += r[i] * r[j];
+            }
+        }
+        double[] cx = solve3(A, bx), cy = solve3(A, by);
+        if (cx == null || cy == null) return -1;
+        double e = 0;
+        for (float[] q : p) {
+            double t = (q[3] - t0) / 1e9;
+            double dx = q[0] - (cx[0] + cx[1] * t + cx[2] * t * t), dy = q[1] - (cy[0] + cy[1] * t + cy[2] * t * t);
+            e += dx * dx + dy * dy;
+        }
+        return (float) Math.sqrt(e / n);
+    }
+
+    private static double[] solve3(double[][] m, double[] b) {
+        double[][] a = new double[3][4];
+        for (int i = 0; i < 3; i++) {
+            System.arraycopy(m[i], 0, a[i], 0, 3);
+            a[i][3] = b[i];
+        }
+        for (int c = 0; c < 3; c++) {
+            int piv = c;
+            for (int r = c + 1; r < 3; r++) if (Math.abs(a[r][c]) > Math.abs(a[piv][c])) piv = r;
+            double[] tmp = a[c];
+            a[c] = a[piv];
+            a[piv] = tmp;
+            if (Math.abs(a[c][c]) < 1e-12) return null;
+            for (int r = 0; r < 3; r++) {
+                if (r == c) continue;
+                double f = a[r][c] / a[c][c];
+                for (int k = c; k < 4; k++) a[r][k] -= f * a[c][k];
+            }
+        }
+        return new double[]{a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]};
+    }
     private volatile boolean gateLow = true;
     /**
      * How much of the space between the band's edge and the zone the band may take (floor view 0.5).
@@ -778,6 +830,10 @@ final class BallDetector {
         rx1 = Math.min(w - 2, (int) (zx1 + right));
         ry0 = Math.max(1, (int) (zy0 - up));
         ry1 = Math.min(h - 2, (int) (zy1 + down));
+        if (watchAll) {
+            // option: look at the whole picture, so a ball far wide or high of the zone is still seen
+            rx0 = 1; rx1 = w - 2; ry0 = 1; ry1 = h - 2;
+        }
         if (rx1 <= rx0 || ry1 <= ry0) return false;
         // the zone and a little around it: where the catcher and glove are
         cx0 = (int) (zx0 - zw * 0.5f); cx1 = (int) (zx1 + zw * 0.5f);
@@ -805,6 +861,8 @@ final class BallDetector {
     private final float[] cX = new float[MAXC], cY = new float[MAXC];
     private final int[] cN = new int[MAXC], cD = new int[MAXC];
     private final boolean[] cBall = new boolean[MAXC];
+    /** the lump has the ball colour (only when 공 색 is set): supporting evidence, never needed */
+    private final boolean[] cCol = new boolean[MAXC];
     private int nc;
 
     private void detect(Image.Plane[] planes, long now) {
@@ -902,7 +960,6 @@ final class BallDetector {
                             && cnt >= 0.2f * bw * bh
                             // where the ball just was (background showing again) is not the ball
                             && fg * 2 >= Math.min(cnt, 400)
-                            && !(useColor && fg >= 3 && match < fg * 0.25f)
                             // glove / clothes colour (when the ball colour is set too, only if it fits better)
                             && !(fg >= 3 && ign >= fg * 0.4f && (!useColor || ign > match));
                     if (logOn && cnt >= Math.max(2, minA / 2) && nCand < 12) {
@@ -918,6 +975,9 @@ final class BallDetector {
                         cN[nc] = cnt;
                         cD[nc] = Math.max(bw, bh);
                         cBall[nc] = ballLike;
+                        // 0.8.3: the ball colour only helps. A match makes this lump the preferred one;
+                        // no match is not a reason to drop it (a fast ball blurs into the background)
+                        cCol[nc] = useColor && fg >= 3 && match >= fg * 0.25f;
                         nc++;
                     }
                 }
@@ -1028,10 +1088,10 @@ final class BallDetector {
                 float dx = cx - last[0], dy = cy - last[1];
                 float dist = (float) Math.sqrt(dx * dx + dy * dy);
                 if (dist > maxJump) continue;
-                score = dist;
+                score = dist * (cCol[k] ? 0.6f : 1f); // the ball colour wins a close choice
             } else {
                 float ideal = ballD * ballD * 0.8f;
-                score = 1e6f + Math.abs(cnt - ideal) / ideal; // nearest to a ball's size
+                score = 1e6f + Math.abs(cnt - ideal) / ideal - (cCol[k] ? 0.5f : 0f); // nearest to a ball's size
             }
             if (score < bestScore) {
                 bestScore = score;
@@ -1165,6 +1225,7 @@ final class BallDetector {
                 cN[nc] = (int) r[2];
                 cD[nc] = (int) Math.max(r[3], r[4]);
                 cBall[nc] = r[5] > 0.5f;
+                cCol[nc] = false;
                 nc++;
             }
             track(now, ow == 1);
@@ -1441,7 +1502,18 @@ final class BallDetector {
             return;
         }
         // a ball caught above (or beside) the zone is a ball; only one lost far from it is dropped
-        if (zAlong > halfAlong * (lv == LV_LENIENT ? 4f : 3f)) {
+        boolean far = zAlong > halfAlong * (lv == LV_LENIENT ? 4f : 3f);
+        if (far && !est) {
+            // 0.8.3: a flight from the pitcher's side that follows a smooth curve (4+ points) is a ball
+            // thrown far wide or high, not a hand or a glove: call it (a ball, marked as a guess)
+            float tm = trajMiss(pts);
+            if (tm >= 0 && tm <= ballD * 0.6f) {
+                est = true;
+                lastEstimated = true;
+                far = false;
+            }
+        }
+        if (far) {
             reject("존까지 오지 않아서 버림");
             pts.clear();
             return;

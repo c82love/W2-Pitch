@@ -157,6 +157,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         level = prefs.getInt("level", BallDetector.LV_NORMAL);
         judgeCross = prefs.getBoolean("judgeCross", false);
         gateOn = prefs.getBoolean("gateOn", true);
+        watchAll = prefs.getBoolean("watchAll", false);
         autoZone = prefs.getBoolean("autoZone", false);
         buttonMode = prefs.getBoolean("buttonMode", false);
         debugOn = prefs.getBoolean("debug", false);
@@ -1370,7 +1371,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- judging options (0.8.0)
 
     private int level;
-    private boolean judgeCross, gateOn;
+    private boolean judgeCross, gateOn, watchAll;
     private final ArrayList<Runnable> optRefresh = new ArrayList<Runnable>();
 
     private interface Opt {
@@ -1383,6 +1384,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         detector.level = level;
         detector.threshold = BallDetector.thresholdForLevel(level);
         detector.judgeCross = judgeCross;
+        detector.watchAll = watchAll;
         pushGate();
     }
 
@@ -1446,7 +1448,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private String optionsSummary() {
-        return (gateOn ? "입구 띠 켬" : "입구 띠 끔") + " · " + (judgeCross ? "네모 지날 때" : "잡은 자리")
+        return (gateOn ? "입구 띠 켬" : "입구 띠 끔") + " · " + (watchAll ? "화면 전체" : "존 주변") + " · " + (judgeCross ? "네모 지날 때" : "잡은 자리")
                 + " · " + LEVEL_NAMES[level] + " · " + (buttonMode ? "버튼 후 4초" : "자동");
     }
 
@@ -1456,6 +1458,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         gateOn = on;
         prefs.edit().putBoolean("gateOn", on).apply();
         pushGate();
+        if (overlay != null) overlay.invalidate();
+        refreshOptions();
+    }
+
+    private void setWatchAll(boolean on) {
+        watchAll = on;
+        prefs.edit().putBoolean("watchAll", on).apply();
+        detector.watchAll = on;
         if (overlay != null) overlay.invalidate();
         refreshOptions();
     }
@@ -1487,6 +1497,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         setGateOn(i == 0);
                     }
                 }, true);
+        addOptRow(p, "지켜보는 범위", hints ? "존 주변: 존 둘레만 봐요(기본). 화면 전체: 존에서 멀리 빠진 공도 봐요. 사람이 화면 가장자리에서 움직이면 헛판정이 늘 수 있어요." : null,
+                new String[]{"존 주변", "화면 전체"}, new Opt() {
+                    public int get() {
+                        return watchAll ? 1 : 0;
+                    }
+
+                    public void set(int i) {
+                        setWatchAll(i == 1);
+                    }
+                }, false);
         addOptRow(p, "판정 위치", hints ? "잡은 자리: 공을 잡은 곳으로 판정(바닥 구도에 맞아요). 네모 지날 때: 날아오다 네모를 지나면 스트라이크." : null,
                 new String[]{"잡은 자리", "네모 지날 때"}, new Opt() {
                     public int get() {
@@ -1722,7 +1742,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void showLiveMenu(View anchor) {
-        String[] items = {"기록 보기", "존·확대 다시 맞추기",
+        String[] items = {"놓친 공 볼로 넣기", "마지막 판정 지우기", "기록 보기", "존·확대 다시 맞추기",
                 "판정 옵션: " + optionsSummary(),
                 "다른 폰으로 보기·리모컨",
                 "TV로 보기",
@@ -1735,7 +1755,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        switch (which) {
+                        if (which == 0) {
+                            addPitch(false, Float.NaN, Float.NaN, false);
+                            return;
+                        }
+                        if (which == 1) {
+                            removeLastCall();
+                            return;
+                        }
+                        switch (which - 2) {
                             case 0: showStats(); break;
                             case 1: openCamScreen(SCR_ZONE); break;
                             case 2: showOptionsDialog(); break;
@@ -1766,11 +1794,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (detector.colorOn) {
             SpannableStringBuilder sb = new SpannableStringBuilder("● ");
             sb.setSpan(new ForegroundColorSpan(yuvToRgb(detector.ballY, detector.ballU, detector.ballV)), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.append("이 색 공만 봐요");
+            sb.append("이 색을 공 찾는 데 참고해요 (안 맞아도 버리지 않아요)");
             colorStatus.setText(sb);
             colorBtn.setText("공 색 끄기");
         } else {
-            colorStatus.setText("꺼짐 · 공이 옷이나 배경과 색이 비슷하면 꺼 두는 게 나아요.");
+            colorStatus.setText("꺼짐 · 공을 존 근처에 들고 버튼을 누른 뒤 화면에서 공을 누르면 그 색을 참고해요. 방 안에 없는 밝은 색 공일수록 도움이 돼요.");
             colorBtn.setText("공 색 알려 주기");
         }
         if (ignoreStatus != null) {
@@ -2462,6 +2490,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     switch (a.charAt(2)) {
                         case 'g': setGateOn(v == 1); break;
                         case 'j': setJudgeCross(v == 1); break;
+                        case 'w': setWatchAll(v == 1); break;
                         case 'l': setLevel(v); break;
                         case 'b': setButtonMode(v == 1); break;
                         default: break;
@@ -2477,6 +2506,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 } else if ("arm".equals(a)) armPitch();
                 else if ("flip".equals(a)) flipLastCall();
                 else if ("undo".equals(a)) removeLastCall();
+                else if ("ball".equals(a)) addPitch(false, Float.NaN, Float.NaN, false);
                 else if ("resume".equals(a) && detector.isMoved()) resumeAfterMove();
                 else if ("rec".equals(a)) toggleTestRec();
             }
@@ -2549,7 +2579,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"any\":").append(!cur.isEmpty());
         sb.append(",\"bm\":").append(buttonMode);
         sb.append(",\"pa\":").append(paused);
-        sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(']');
+        sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(',').append(watchAll ? 1 : 0).append(']');
         sb.append(",\"arm\":").append(String.format(Locale.US, "%.1f", detector.armLeft));
         sb.append(",\"rec\":").append(testLog != null);
         if (testLog != null) sb.append(",\"recs\":").append((System.currentTimeMillis() - testLog.startedAt) / 1000);

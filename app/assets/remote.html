@@ -84,13 +84,15 @@
       <button id="go">판정 시작</button>
       <button id="pause">판정 멈춤</button>
       <button id="arm">투구 시작</button>
+      <button id="ball">볼 넣기</button>
       <button id="flip">S↔B 바꾸기</button>
-      <button id="undo">오동작 지우기</button>
+      <button id="undo">마지막 공 지우기</button>
       <button id="rec" class="rec">시험 녹화 시작</button>
     </div>
     <details id="opts">
       <summary>판정 옵션<small id="osum"></small></summary>
       <div class="orow"><div class="ol">입구 띠 (공이 처음 나타나는 곳)</div><div class="oc"><button data-o="o_g1">켬</button><button data-o="o_g0">끔</button></div></div>
+      <div class="orow"><div class="ol">지켜보는 범위</div><div class="oc"><button data-o="o_w0">존 주변</button><button data-o="o_w1">화면 전체</button></div></div>
       <div class="orow"><div class="ol">판정 위치</div><div class="oc"><button data-o="o_j0">잡은 자리</button><button data-o="o_j1">네모 지날 때</button></div></div>
       <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
       <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
@@ -156,15 +158,16 @@
   }
   function renderOpts() {
     if (!S || !S.op) return;
-    var want = ['o_g' + S.op[0], 'o_j' + S.op[1], 'o_l' + S.op[2], 'o_b' + S.op[3]];
+    var want = ['o_g' + S.op[0], 'o_j' + S.op[1], 'o_l' + S.op[2], 'o_b' + S.op[3], 'o_w' + (S.op[4] || 0)];
     for (var i = 0; i < obtns.length; i++) {
       obtns[i].className = want.indexOf(obtns[i].getAttribute('data-o')) >= 0 ? 'sel' : '';
     }
-    $('osum').textContent = (S.op[0] ? '입구 띠 켬' : '입구 띠 끔') + ' · ' + (S.op[1] ? '네모 지날 때' : '잡은 자리') + ' · '
+    $('osum').textContent = (S.op[0] ? '입구 띠 켬' : '입구 띠 끔') + ' · ' + (S.op[4] ? '화면 전체' : '존 주변') + ' · ' + (S.op[1] ? '네모 지날 때' : '잡은 자리') + ' · '
       + ['엄격', '보통', '관대'][S.op[2]] + ' · ' + (S.op[3] ? '버튼 후 4초' : '자동');
   }
   $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요'); };
   $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
+  $('ball').onclick = function () { cmd('ball', '볼 하나를 넣었어요'); };
   $('vbtn').onclick = function () { setVideo(!video); };
   $('resume').onclick = function () { cmd('resume', '그대로 계속해요'); };
   $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요'); };
@@ -297,6 +300,7 @@
     $('go').textContent = S.ok && !S.pa ? '● 판정 중' : '판정 시작';
     $('pause').textContent = S.ok && S.pa ? '● 멈춤' : '판정 멈춤';
     $('flip').disabled = !S.any; $('undo').disabled = !S.any;
+    $('ball').disabled = !S.ok;
     var rec = $('rec');
     rec.disabled = !S.ok;
     if (S.rec) {
