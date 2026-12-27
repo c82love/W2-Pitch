@@ -10,10 +10,15 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.Image;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
@@ -236,11 +241,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         resumed = true;
         hideBars();
         if (needsCamera()) startCamera();
+        updateGuideSensor();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        stopGuideSensor();
         if (running && !paused) setPaused(true);
         stopCamera();
         if (player != null && player.isPlaying()) player.pause();
@@ -1122,7 +1129,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, "노란 선을 홈플레이트 앞쪽(공을 치는 자리)에 맞추고, 위아래 손잡이로 스트라이크 존 높이를 맞춰요. 배트 끝 테이프를 화면에서 한 번 누르면 색을 잡아요.",
+        TextView help = Ui.text(this, "노란 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자 위아래를 타자 무릎~가슴 높이에 맞춘 뒤 아래 안내를 따라 폰 자리를 맞춰요. 배트 끝 테이프를 화면에서 누르면 색을 잡아요.",
                 12, Ui.TEXT, false);
         help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
         help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
@@ -1136,6 +1143,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
         il.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
         f.addView(sideInfo, il);
+        addGuideText(f, land);
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -1210,6 +1218,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         });
         ui.removeCallbacks(sideTick);
         ui.post(sideTick);
+        updateGuideSensor();
     }
 
     private final Runnable sideTick = new Runnable() {
@@ -1292,6 +1301,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     tp.setTextAlign(Paint.Align.LEFT);
                 }
             }
+            if (!small) drawGuide(c);
             // the tape
             if (tracker.found) {
                 float[] pq = orient(tracker.u, tracker.v);
@@ -1380,6 +1390,198 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             case 270: return new float[]{v, 1 - u};
             default: return new float[]{u, v};
         }
+    }
+
+
+    // ---------------------------------------------------------------- placing guide (1.0.1)
+
+    private SensorManager sensors;
+    private boolean guideListening;
+    private float tiltDeg = Float.NaN, rollDeg = Float.NaN;
+    private TextView guideTv;
+
+    private final SensorEventListener tiltListener = new SensorEventListener() {
+        public void onSensorChanged(SensorEvent e) {
+            float gx = e.values[0], gy = e.values[1], gz = e.values[2];
+            float g = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+            if (g < 1f) return;
+            // the back camera looks along the phone's -z: gravity along +z means it looks down
+            float t = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, gz / g))));
+            // turn within the screen: 0 when the picture's bottom edge is level
+            int rot = 0;
+            try {
+                rot = getWindowManager().getDefaultDisplay().getRotation() * 90;
+            } catch (Exception ignored) {
+            }
+            float r = (float) Math.toDegrees(Math.atan2(gx, gy)) - rot;
+            if (screen == S_AUX ? prefs.getBoolean("bat_auxFlip", false) : flip) r += 180;
+            while (r > 180) r -= 360;
+            while (r < -180) r += 360;
+            if (Float.isNaN(tiltDeg)) {
+                tiltDeg = t;
+                rollDeg = r;
+            } else {
+                tiltDeg = tiltDeg * 0.7f + t * 0.3f;
+                float dr = r - rollDeg;
+                if (dr > 180) dr -= 360;
+                if (dr < -180) dr += 360;
+                rollDeg += dr * 0.3f;
+            }
+        }
+
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
+
+    private void updateGuideSensor() {
+        boolean want = resumed && (screen == S_SIDE || screen == S_AUX);
+        if (want) {
+            if (!guideListening) {
+                if (sensors == null) sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+                Sensor sg = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+                if (sg == null && sensors != null) sg = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                if (sg != null) guideListening = sensors.registerListener(tiltListener, sg, SensorManager.SENSOR_DELAY_UI);
+            }
+            ui.removeCallbacks(guideTick);
+            ui.post(guideTick);
+        } else {
+            stopGuideSensor();
+        }
+    }
+
+    private void stopGuideSensor() {
+        if (guideListening && sensors != null) sensors.unregisterListener(tiltListener);
+        guideListening = false;
+        tiltDeg = Float.NaN;
+        rollDeg = Float.NaN;
+        ui.removeCallbacks(guideTick);
+    }
+
+    private void addGuideText(FrameLayout f, boolean land) {
+        guideTv = Ui.text(this, "", 13, Ui.YELLOW, true);
+        guideTv.setMaxLines(2);
+        guideTv.setGravity(Gravity.CENTER);
+        guideTv.setBackground(Ui.round(0xD90E1116, 0, 10, 0));
+        guideTv.setPadding(Ui.dp(10), Ui.dp(5), Ui.dp(10), Ui.dp(5));
+        FrameLayout.LayoutParams gl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        gl.setMargins(Ui.dp(12), 0, Ui.dp(12), Ui.dp(land ? 70 : 118));
+        f.addView(guideTv, gl);
+    }
+
+    private final Runnable guideTick = new Runnable() {
+        public void run() {
+            if (screen != S_SIDE && screen != S_AUX) {
+                stopGuideSensor();
+                return;
+            }
+            if (guideTv != null) {
+                boolean[] ok = new boolean[1];
+                guideTv.setText(guideAdvice(ok));
+                guideTv.setTextColor(ok[0] ? Ui.GREEN : Ui.YELLOW);
+            }
+            overlay.invalidate();
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    /** One line of advice on where the phone stands, the most important first. ok[0] = all good. */
+    private String guideAdvice(boolean[] ok) {
+        ok[0] = false;
+        int t = Float.isNaN(tiltDeg) ? 0 : Math.round(tiltDeg);
+        int r = Float.isNaN(rollDeg) ? 0 : Math.round(rollDeg);
+        if (screen == S_AUX) {
+            boolean floor = auxKind == 2;
+            if (!floor && Math.abs(t) > 10)
+                return t > 0 ? "폰이 아래로 " + t + "° 숙여졌어요. 똑바로 세워 주세요" : "폰이 위로 " + (-t) + "° 젖혀졌어요. 똑바로 세워 주세요";
+            if (!floor && Math.abs(r) > 3) return "폰이 옆으로 " + Math.abs(r) + "° 기울었어요. 가운데 수평선이 초록이 되게 맞춰 주세요";
+            float span = Math.abs(auxOut - auxIn), mid = (auxIn + auxOut) / 2f;
+            if (span > 0.6f) return "폰이 너무 가까워요. 홈플레이트에서 1~1.5m 뒤로 떨어져 주세요";
+            if (span < 0.12f) return "폰이 너무 멀어요. 홈플레이트 몸쪽·바깥 선이 더 벌어지게 가까이 와 주세요";
+            if (mid < 0.3f || mid > 0.7f) return "홈플레이트가 화면 가운데 오게 폰 방향을 돌려 주세요";
+            if (!tracker.hasColor()) return "자리 좋아요. 이제 배트 끝 테이프 색을 잡아 주세요";
+            ok[0] = true;
+            return floor ? "보조 카메라(바닥) 자리 좋아요" : "보조 카메라(포수 자리) 자리 좋아요";
+        }
+        if (Math.abs(t) > 5)
+            return t > 0 ? "폰이 아래로 " + t + "° 숙여졌어요. 똑바로 세워 주세요" : "폰이 위로 " + (-t) + "° 젖혀졌어요. 똑바로 세워 주세요";
+        if (Math.abs(r) > 3) return "폰이 옆으로 " + Math.abs(r) + "° 기울었어요. 가운데 수평선이 초록이 되게 맞춰 주세요";
+        float zh = zBot - zTop;
+        float reach = swingReachW();
+        if (plateX - reach < -0.03f || plateX + reach > 1.03f || zh > 0.5f)
+            return "배트가 화면 밖으로 나갈 수 있어요. 타자에서 조금 더 멀리(2.5~3m) 놓아 주세요";
+        if (zh < 0.15f) return "타자가 너무 작게 보여요. 조금 더 가까이(2.5m 안쪽) 놓아 주세요";
+        if (plateX < 0.3f || plateX > 0.7f) return "노란 홈플레이트 선이 화면 가운데쯤 오게 폰 방향을 돌려 주세요";
+        float d = ((zTop + zBot) / 2f - 0.5f) / Math.max(0.05f, zh);
+        if (d < -0.5f) return "존 가운데가 파란 높이선보다 위예요. 폰을 조금 올려 주세요";
+        if (d > 0.5f) return "존 가운데가 파란 높이선보다 아래예요. 폰을 조금 내려 주세요";
+        if (!tracker.hasColor()) return "자리 좋아요. 이제 배트 끝 테이프 색을 잡아 주세요";
+        ok[0] = true;
+        return "폰 자리 좋아요. 타자는 노란 선 뒤(포수 쪽) 상자 안에 서요";
+    }
+
+    /** How far the bat tip can go either side of the plate line, as a share of the picture width (about 1.1 m; the zone is about 0.6 m). */
+    private float swingReachW() {
+        float zh = (zBot - zTop) * camera.dispH;
+        return camera.dispW > 0 ? zh * 1.8f / camera.dispW : 0.5f;
+    }
+
+    private final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint gt = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Height line, level line, the batter's box and where the swing goes. */
+    private void drawGuide(Canvas c) {
+        float x0 = camera.offX, y0 = camera.offY, w = camera.dispW, h = camera.dispH;
+        float cx = x0 + w / 2f, cy = y0 + h / 2f;
+        gt.setTextSize(Ui.dp(11));
+        gt.setFakeBoldText(true);
+        gt.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
+        gp.setStyle(Paint.Style.STROKE);
+        gp.setStrokeWidth(Ui.dp(1.5f));
+        gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
+        // the camera's height line
+        gp.setColor(0xCC4FD1E8);
+        c.drawLine(x0, cy, x0 + w, cy, gp);
+        gt.setColor(0xFF4FD1E8);
+        if (screen != S_AUX) c.drawText("폰 높이선: 존 가운데가 이 선 가까이", x0 + Ui.dp(8), cy - Ui.dp(6), gt);
+        // level: the true horizontal as it looks on the screen
+        if (!Float.isNaN(rollDeg)) {
+            boolean lvl = Math.abs(rollDeg) <= 3;
+            gp.setPathEffect(null);
+            gp.setStrokeWidth(Ui.dp(3));
+            gp.setColor(lvl ? 0xFF3DDC84 : 0xFFFFC93C);
+            double a = Math.toRadians(-rollDeg);
+            float L = Ui.dp(70);
+            float dx = (float) Math.cos(a) * L, dy = (float) Math.sin(a) * L;
+            c.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, gp);
+            c.drawCircle(cx, cy, Ui.dp(4), gp);
+            gt.setColor(lvl ? 0xFF3DDC84 : 0xFFFFC93C);
+            gt.setTextAlign(Paint.Align.CENTER);
+            c.drawText(lvl ? "수평 OK" : "수평 " + Math.round(Math.abs(rollDeg)) + "°", cx, cy + Ui.dp(22), gt);
+            gt.setTextAlign(Paint.Align.LEFT);
+        }
+        if (screen == S_AUX) return;
+        float zh = (zBot - zTop) * h;
+        float px = x0 + plateX * w;
+        // where the batter stands: behind the plate line (catcher side)
+        float boxW = zh * 1.3f;
+        float bl = pitcherLeft ? px : px - boxW, br = pitcherLeft ? px + boxW : px;
+        float bt = y0 + zTop * h - zh * 1.2f, bb = y0 + zBot * h + zh * 0.9f;
+        gp.setStrokeWidth(Ui.dp(1.5f));
+        gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
+        gp.setColor(0x99FFFFFF);
+        c.drawRect(bl, bt, br, bb, gp);
+        gt.setColor(0xDDFFFFFF);
+        gt.setTextAlign(Paint.Align.CENTER);
+        c.drawText("타자 자리", (bl + br) / 2f, Math.max(y0 + Ui.dp(14), bt - Ui.dp(4)), gt);
+        // where the bat tip goes during the swing
+        float rx = swingReachW() * w, ry = zh * 1.0f;
+        float my = y0 + (zTop + zBot) / 2f * h;
+        gp.setColor(0x99FF7A00);
+        c.drawOval(px - rx, my - ry, px + rx, my + ry, gp);
+        gt.setColor(0xFFFFA040);
+        c.drawText("배트가 지나가는 곳: 화면 안에 들어오게", px, Math.min(y0 + h - Ui.dp(6), my + ry + Ui.dp(14)), gt);
+        gt.setTextAlign(Paint.Align.LEFT);
+        gp.setPathEffect(null);
     }
 
     // ---------------------------------------------------------------- camera frames (camera thread)
@@ -2611,6 +2813,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
         sl.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
         f.addView(auxStatus, sl);
+        addGuideText(f, land);
         LinearLayout bar = new LinearLayout(this);
         bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
         bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
@@ -2643,7 +2846,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 showSetup();
             }
         }));
-        Button[] bs = {colorB, swapB, flipB, endB};
+        Button placeB = Ui.secondary(this, auxKind == 2 ? "자리: 바닥" : "자리: 포수 자리", click(new Runnable() {
+            public void run() {
+                auxKind = auxKind == 2 ? 1 : 2;
+                save();
+                showAux();
+            }
+        }));
+        Button[] bs = {colorB, placeB, swapB, flipB, endB};
         for (int i = 0; i < bs.length; i++) {
             bs[i].setTextSize(12);
             bar.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 4));
@@ -2657,6 +2867,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         });
         setPage(f, false);
+        updateGuideSensor();
         ui.removeCallbacks(auxHello);
         ui.post(auxHello);
         refreshAux();
