@@ -44,9 +44,9 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity implements BallDetector.Callback, CameraController.Listener,
-        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener {
+        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener, RemoteServer.Host {
 
-    private static final int SCR_START = 0, SCR_ZONE = 1, SCR_LIVE = 2, SCR_STATS = 3;
+    private static final int SCR_START = 0, SCR_ZONE = 1, SCR_LIVE = 2, SCR_STATS = 3, SCR_VIEW = 4;
     private static final int REQ_CAMERA = 7;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -92,6 +92,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private TextView colorStatus;
     private Button colorBtn;
 
+    // camera moved notice
+    private LinearLayout movedPanel;
+    private TextView movedSub;
+    // second phone
+    private RemoteServer remote;
+    private Game.Call lastCall;
+    private int callId;
+    private String chipWhat = "";
+    private int chipColor = Ui.TEXT;
+    private android.webkit.WebView viewer;
+
     private TextToSpeech tts;
     private boolean ttsReady;
     private ToneGenerator tone;
@@ -128,6 +139,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
         setContentView(root);
+
+        String rc = prefs.getString("remoteCode", null);
+        if (rc == null) {
+            rc = String.valueOf(1000 + new java.security.SecureRandom().nextInt(9000));
+            prefs.edit().putString("remoteCode", rc).apply();
+        }
+        remote = new RemoteServer(this, this, rc);
 
         tts = new TextToSpeech(this, this);
         updater = new Updater(this, this);
@@ -172,6 +190,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     protected void onDestroy() {
         super.onDestroy();
         ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
+        if (remote != null) remote.stop();
+        ui.removeCallbacks(publish);
+        if (viewer != null) viewer.destroy();
         if (tts != null) tts.shutdown();
         if (tone != null) tone.release();
     }
@@ -195,6 +216,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         switch (screen) {
             case SCR_START: showStart(); break;
             case SCR_STATS: showStats(); break;
+            case SCR_VIEW: break;
             default:
                 layoutCamScreen();
                 break;
@@ -205,6 +227,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     public void onBackPressed() {
         if (overlay != null && overlay.sampling) {
             setSampling(false);
+            return;
+        }
+        if (screen == SCR_VIEW && viewer != null && viewer.canGoBack()) {
+            viewer.goBack();
             return;
         }
         if (screen == SCR_START) {
@@ -226,6 +252,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void showStart() {
         stopCamera();
+        closeViewer();
         screen = SCR_START;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean land = landscape();
@@ -250,6 +277,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout cards = Ui.row(this, 10,
                 camCard("pitcher", "투수 뒤 (삼각대)", "투수 머리 위 뒤에서 포수와 홈플레이트를 내려다봐요"),
                 camCard("floor", "바닥 (포수 앞)", "폰을 바닥에 두고 포수와 홈플레이트를 크게 찍어요"));
+        // both cards as tall as the taller one
+        for (int i = 0; i < cards.getChildCount(); i++) {
+            ViewGroup.LayoutParams lp = cards.getChildAt(i).getLayoutParams();
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            cards.getChildAt(i).setLayoutParams(lp);
+        }
+        cards.setBaselineAligned(false);
         right.addView(cards, Ui.lpTop(-1, -2, 10));
         Button go = Ui.primary(this, "새 경기 시작", new View.OnClickListener() {
             @Override
@@ -267,12 +301,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 showStats();
             }
         }), Ui.lpTop(-1, Ui.dp(48), 10));
-        right.addView(Ui.secondary(this, "TV로 보기 (화면 전송)", new View.OnClickListener() {
+        Button tvBtn = Ui.secondary(this, "TV로 보기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openCast();
             }
-        }), Ui.lpTop(-1, Ui.dp(48), 10));
+        });
+        Button viewBtn = Ui.secondary(this, "다른 폰 화면 보기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                askViewerAddress();
+            }
+        });
+        viewBtn.setContentDescription("다른 폰 화면 보기, 이 폰을 리모컨으로 쓰기");
+        right.addView(Ui.row(this, 10, tvBtn, viewBtn), Ui.lpTop(-1, Ui.dp(48), 10));
         versionView = Ui.text(this, versionLine(), 12, Ui.SUB, false);
         versionView.setGravity(Gravity.CENTER);
         right.addView(versionView, Ui.lpTop(-1, -2, 10));
@@ -523,7 +565,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         if (camScreen == null) buildCamScreen();
         boolean wasCam = isCamScreen();
+        closeViewer();
         screen = mode;
+        movedPanel.setVisibility(View.GONE);
+        detector.guardOn = mode == SCR_LIVE;
+        if (mode == SCR_LIVE) detector.restartGuard();
         if (!wasCam || camScreen.getParent() == null) {
             root.removeAllViews();
             root.addView(camScreen, new FrameLayout.LayoutParams(-1, -1));
@@ -622,6 +668,31 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         clp.topMargin = Ui.dp(64);
         camFrame.addView(callView, clp);
 
+        movedPanel = Ui.vbox(this);
+        movedPanel.setBackground(Ui.round(0xF21E1414, Ui.RED, 16, 2));
+        movedPanel.setPadding(Ui.dp(20), Ui.dp(16), Ui.dp(20), Ui.dp(16));
+        movedPanel.setClickable(true);
+        movedPanel.addView(Ui.text(this, "카메라가 움직였어요", 22, Ui.RED, true));
+        movedSub = Ui.text(this, "", 14, Ui.SUB2, false);
+        movedPanel.addView(movedSub, Ui.lpTop(-1, -2, 6));
+        Button again = Ui.primary(this, "존 다시 맞추기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCamScreen(SCR_ZONE);
+            }
+        });
+        Button keep = Ui.secondary(this, "그대로 계속", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                resumeAfterMove();
+            }
+        });
+        keep.setContentDescription("폰이 제자리에 있으면 그대로 계속하기");
+        movedPanel.addView(Ui.row(this, 8, again, keep), Ui.lpTop(-1, Ui.dp(48), 14));
+        movedPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(Ui.dp(340), -2, Gravity.CENTER);
+        camFrame.addView(movedPanel, mlp);
+
         board = Ui.vbox(this);
         board.setBackground(Ui.round(0xE6151A22, Ui.LINE, 16, 1));
         board.setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(16), Ui.dp(14));
@@ -641,6 +712,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         board.addOnLayoutChangeListener(refit);
         topBar.addOnLayoutChangeListener(refit);
         camFrame.addView(board);
+        movedPanel.bringToFront();
 
         panelScroll = new ScrollView(this);
         panelScroll.setBackgroundColor(Ui.PANEL);
@@ -1029,7 +1101,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void showLiveMenu(View anchor) {
         String[] items = {"기록 보기", "존·확대 다시 맞추기",
-                buttonMode ? "투구 시작: 자동으로 바꾸기" : "투구 시작: 리모컨 버튼으로 바꾸기", "처음 화면"};
+                buttonMode ? "투구 시작: 자동으로 바꾸기" : "투구 시작: 리모컨 버튼으로 바꾸기",
+                "다른 폰으로 보기·리모컨", "처음 화면"};
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
@@ -1038,6 +1111,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                             case 0: showStats(); break;
                             case 1: openCamScreen(SCR_ZONE); break;
                             case 2: setButtonMode(!buttonMode); break;
+                            case 3: showRemoteDialog(); break;
                             default: showStart(); break;
                         }
                     }
@@ -1137,21 +1211,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         fixBtn = Ui.secondary(this, "판정 바꾸기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Game.Call c = game.flipLast();
-                if (c == null) return;
-                game.save(prefs);
-                announce(c);
-                refreshLive();
+                flipLastCall();
             }
         });
         fixBtn.setContentDescription("마지막 공 판정 바꾸기");
         delBtn = Ui.secondary(this, "마지막 공 지우기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (!game.removeLast()) return;
-                game.save(prefs);
-                announce(new Game.Call("지웠어요", "마지막 공을 뺐어요", Ui.SUB2, null));
-                refreshLive();
+                removeLastCall();
             }
         });
         Button[] all = {s, b, fixBtn, delBtn};
@@ -1208,10 +1275,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     color = Ui.GREEN;
                     break;
                 case BallDetector.ST_SHAKY: what = "폰이 흔들려요"; color = Ui.RED; break;
+                case BallDetector.ST_MOVED: what = "카메라가 움직였어요 · 판정 멈춤"; color = Ui.RED; break;
                 default: what = "카메라 준비 중"; break;
             }
         }
+        chipWhat = what;
+        chipColor = color;
         String f = fps > 0 ? "   " + Math.round(fps) + "fps" : "";
+        if (remote != null && remote.viewerConnected()) f += "   다른 폰 연결됨";
         chip.setText(what + f);
         chip.setTextColor(color);
     }
@@ -1230,6 +1301,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void announce(Game.Call c) {
+        lastCall = c;
+        callId++;
         SpannableStringBuilder sb = new SpannableStringBuilder(c.text);
         sb.setSpan(new android.text.style.AbsoluteSizeSpan(Ui.dp(40)), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1270,6 +1343,238 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         int r = tts.setLanguage(Locale.KOREAN);
         ttsReady = r >= TextToSpeech.LANG_AVAILABLE;
         if (ttsReady) tts.setSpeechRate(1.1f);
+    }
+
+    // ---------------------------------------------------------------- corrections (board, second phone)
+
+    /** 직전 판정 취소: the last call the other way round (strike <-> ball), count worked out again. */
+    private void flipLastCall() {
+        Game.Call c = game.flipLast();
+        if (c == null) return;
+        game.save(prefs);
+        announce(c);
+        refreshLive();
+    }
+
+    /** 오동작 취소: the last pitch was not a real pitch, so it leaves the count and the record. */
+    private void removeLastCall() {
+        if (!game.removeLast()) return;
+        game.save(prefs);
+        announce(new Game.Call("지웠어요", "마지막 공을 뺐어요", Ui.SUB2, null));
+        refreshLive();
+    }
+
+    // ---------------------------------------------------------------- camera moved
+
+    @Override
+    public void onCameraMoved(final int reason) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (screen != SCR_LIVE) return;
+                movedSub.setText(reason == BallDetector.MOVED_SHAKE
+                        ? "폰이 계속 흔들려서 판정을 멈췄어요. 삼각대와 폰을 확인한 뒤 존을 다시 맞춰 주세요."
+                        : "처음 맞춘 화면과 많이 달라져서 판정을 멈췄어요. 삼각대가 넘어졌거나 폰이 공에 맞았는지 확인해 주세요.");
+                movedPanel.setVisibility(View.VISIBLE);
+                movedPanel.bringToFront();
+                beep(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400);
+                if (voiceOn && ttsReady) {
+                    tts.speak("카메라가 움직였어요. 존을 다시 맞춰 주세요", TextToSpeech.QUEUE_FLUSH, null, "moved");
+                }
+                updateChip();
+            }
+        });
+    }
+
+    /** The user says the phone is fine where it is: take a new reference picture and go on. */
+    private void resumeAfterMove() {
+        movedPanel.setVisibility(View.GONE);
+        detector.restartGuard();
+        updateChip();
+    }
+
+    // ---------------------------------------------------------------- second phone (viewer + remote)
+
+    @Override
+    public void onRemoteCommand(final String a) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (screen != SCR_LIVE) return;
+                if ("arm".equals(a)) armPitch();
+                else if ("flip".equals(a)) flipLastCall();
+                else if ("undo".equals(a)) removeLastCall();
+                else if ("resume".equals(a) && detector.isMoved()) resumeAfterMove();
+            }
+        });
+    }
+
+    private final Runnable publish = new Runnable() {
+        @Override
+        public void run() {
+            if (remote == null || !remote.running()) return;
+            remote.state = buildState();
+            ui.postDelayed(this, 300);
+        }
+    };
+
+    private String buildState() {
+        StringBuilder sb = new StringBuilder("{");
+        boolean live = screen == SCR_LIVE;
+        sb.append("\"ok\":").append(live);
+        if (live) updateChip();
+        sb.append(",\"st\":").append(RemoteServer.q(live ? (paused ? "멈춤" : chipWhat) : ""));
+        sb.append(",\"sc\":").append(RemoteServer.color(paused ? Ui.YELLOW : chipColor));
+        sb.append(",\"mv\":").append(live && detector.isMoved());
+        List<Game.Pitch> cur = game.current();
+        Game.Tally t = Game.tally(cur);
+        sb.append(",\"b\":").append(t.b).append(",\"s\":").append(t.s).append(",\"o\":").append(t.o);
+        sb.append(",\"inn\":").append(RemoteServer.q(game.gameNo + "경기 · " + t.inning + "회 · " + (t.events.size() + 1) + "번째 타석"));
+        String ratio = t.total > 0 ? Math.round(t.strikes * 100f / t.total) + "%" : "-";
+        sb.append(",\"tot\":").append(RemoteServer.q("투구 " + t.total + " · 스트라이크 " + ratio + " · 삼진 " + t.k + " · 볼넷 " + t.bb));
+        sb.append(",\"any\":").append(!cur.isEmpty());
+        sb.append(",\"bm\":").append(buttonMode);
+        sb.append(",\"arm\":").append(String.format(Locale.US, "%.1f", detector.armLeft));
+        sb.append(",\"pts\":[");
+        List<Game.Pitch> ab = cur.subList(Math.min(t.curStart, cur.size()), cur.size());
+        boolean first = true;
+        for (Game.Pitch p : ab) {
+            if (!p.hasPos()) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(String.format(Locale.US, "[%.3f,%.3f,%d]", p.nx, p.ny, p.strike ? 1 : 0));
+        }
+        sb.append("]");
+        if (lastCall != null) {
+            sb.append(",\"call\":{\"id\":").append(callId)
+                    .append(",\"t\":").append(RemoteServer.q(lastCall.text))
+                    .append(",\"sub\":").append(RemoteServer.q(lastCall.sub))
+                    .append(",\"c\":").append(RemoteServer.color(lastCall.color)).append('}');
+        }
+        return sb.append('}').toString();
+    }
+
+    /** Camera phone: start the little server and show the QR code for the second phone. */
+    private void showRemoteDialog() {
+        remote.start();
+        if (!remote.running()) {
+            Toast.makeText(this, "연결을 열지 못했어요. 앱을 다시 켜 주세요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        ui.removeCallbacks(publish);
+        ui.post(publish);
+        String addr = remote.address();
+
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(22), Ui.dp(16), Ui.dp(22), Ui.dp(8));
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (addr == null) {
+            box.addView(Ui.text(this, "이 폰이 와이파이에 연결돼 있지 않아요. 와이파이에 연결하거나 이 폰의 핫스팟을 켠 뒤 다시 열어 주세요.", 14, Ui.SUB2, false));
+        } else {
+            QrCode qr = QrCode.encode(addr);
+            if (qr != null) {
+                android.widget.ImageView iv = new android.widget.ImageView(this);
+                iv.setImageBitmap(qrBitmap(qr));
+                iv.setContentDescription("다른 폰으로 찍을 QR 코드");
+                int sz = Math.min(Ui.dp(240), (int) (Math.min(getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels) * 0.55f));
+                box.addView(iv, new LinearLayout.LayoutParams(sz, sz));
+            }
+            TextView a = Ui.text(this, addr.replace("http://", ""), 18, Ui.YELLOW, true);
+            a.setGravity(Gravity.CENTER);
+            a.setTextIsSelectable(true);
+            box.addView(a, Ui.lpTop(-2, -2, 10));
+            TextView how = Ui.text(this, "같은 와이파이(또는 이 폰의 핫스팟)에 연결된 다른 폰의 카메라로 QR을 찍으면 인터넷 창에서 바로 열려요. "
+                    + "W2-Pitch 앱의 '다른 폰 화면 보기'에 위 주소를 넣어도 돼요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
+            box.addView(how, Ui.lpTop(-1, -2, 10));
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("다른 폰으로 보기·리모컨")
+                .setView(scroll(box, false))
+                .setPositiveButton("닫기", null)
+                .setNegativeButton("연결 끊기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        remote.stop();
+                        ui.removeCallbacks(publish);
+                        updateChip();
+                    }
+                })
+                .show();
+    }
+
+    private static android.graphics.Bitmap qrBitmap(QrCode qr) {
+        int quiet = 3, scale = 8;
+        int n = (qr.size + quiet * 2) * scale;
+        android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
+        int[] px = new int[n * n];
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                boolean dark = qr.get(x / scale - quiet, y / scale - quiet);
+                px[y * n + x] = dark ? 0xFF000000 : 0xFFFFFFFF;
+            }
+        }
+        bm.setPixels(px, 0, n, 0, 0, n, n);
+        return bm;
+    }
+
+    /** Second phone: ask for the address the camera phone shows, then open it. */
+    private void askViewerAddress() {
+        final android.widget.EditText in = new android.widget.EditText(this);
+        in.setSingleLine(true);
+        in.setTextColor(Ui.TEXT);
+        in.setHint("예: 192.168.0.12:8765/1234");
+        in.setHintTextColor(Ui.SUB);
+        in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        in.setText(prefs.getString("viewerAddr", ""));
+        in.setSelection(in.getText().length());
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
+        box.addView(Ui.text(this, "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열면 나오는 주소를 넣어 주세요. "
+                + "QR은 이 폰의 카메라 앱으로 찍어도 돼요. 두 폰이 같은 와이파이에 있어야 해요.", 13, Ui.SUB2, false));
+        box.addView(in, Ui.lpTop(-1, -2, 10));
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("다른 폰 화면 보기")
+                .setView(box)
+                .setPositiveButton("연결", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        String a = in.getText().toString().trim();
+                        if (a.isEmpty()) return;
+                        prefs.edit().putString("viewerAddr", a).apply();
+                        if (!a.startsWith("http://") && !a.startsWith("https://")) a = "http://" + a;
+                        openViewer(a);
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private void openViewer(String url) {
+        stopCamera();
+        closeViewer();
+        screen = SCR_VIEW;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        viewer = new android.webkit.WebView(this);
+        viewer.setBackgroundColor(Ui.BG);
+        viewer.getSettings().setJavaScriptEnabled(true);
+        viewer.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public void onReceivedError(android.webkit.WebView v, int code, String desc, String failing) {
+                Toast.makeText(MainActivity.this, "카메라 폰에 연결하지 못했어요. 주소와 와이파이를 확인해 주세요", Toast.LENGTH_LONG).show();
+            }
+        });
+        viewer.loadUrl(url);
+        setScreen(viewer);
+    }
+
+    private void closeViewer() {
+        if (viewer != null) {
+            viewer.stopLoading();
+            viewer.destroy();
+            viewer = null;
+        }
     }
 
     // ---------------------------------------------------------------- detector + camera callbacks

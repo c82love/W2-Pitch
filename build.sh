@@ -30,7 +30,7 @@ echo "[2/5] DEX 변환"
 "$BT/dx" --dex --min-sdk-version=26 --output="$OUT/dex/classes.dex" "$OUT/classes"
 
 echo "[3/5] 리소스 묶기"
-"$BT/aapt" package -f -M app/AndroidManifest.xml -S app/res -I "$PLATFORM" \
+"$BT/aapt" package -f -M app/AndroidManifest.xml -S app/res -A app/assets -I "$PLATFORM" \
   --min-sdk-version 26 --target-sdk-version 33 \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   -F "$OUT/unsigned.apk"

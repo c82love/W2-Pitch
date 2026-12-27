@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0E1116">
+<title>W2-Pitch 리모컨</title>
+<style>
+  :root { --bg:#0E1116; --panel:#151A22; --line:#232B37; --border:#2F3A48; --y:#FFC93C; --g:#3DDC84; --r:#FF6B5E; --t:#E8EDF3; --sub:#9AA6B5; --sub2:#C3CCD7; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--t); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  body { display:flex; flex-direction:column; padding:10px 12px 14px; gap:10px; }
+  .top { display:flex; align-items:center; gap:8px; font-size:14px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--sub); flex:none; }
+  .dot.on { background:var(--g); }
+  #st { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .main { flex:1; display:flex; flex-direction:column; gap:10px; min-height:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px 14px; }
+  .zonecard { flex:1; min-height:200px; position:relative; padding:0; overflow:hidden; }
+  canvas { width:100%; height:100%; display:block; }
+  #call { position:absolute; left:50%; top:14px; transform:translateX(-50%); padding:8px 22px 10px; border-radius:16px; border:2px solid; background:rgba(14,17,22,.88); font-weight:800; font-size:34px; text-align:center; display:none; white-space:nowrap; }
+  #call small { display:block; font-size:13px; font-weight:400; color:var(--t); margin-top:2px; }
+  .board { display:flex; flex-direction:column; gap:8px; }
+  #inn { font-size:14px; color:var(--sub2); font-weight:700; }
+  .bso { display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; align-items:center; gap:8px; font-size:15px; }
+  .row b { width:22px; font-size:20px; }
+  .row span.w { width:56px; color:var(--sub2); font-size:13px; }
+  .pip { width:22px; height:22px; border-radius:50%; border:2px solid var(--border); }
+  #tot { font-size:13px; color:var(--sub2); }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:12px 8px; font-size:16px; font-weight:700; min-height:62px; }
+  button small { display:block; font-size:12px; font-weight:400; color:var(--sub); margin-top:3px; }
+  button:active { filter:brightness(1.25); }
+  button:disabled { opacity:.45; }
+  #arm { grid-column:1 / span 2; background:var(--y); color:#14110A; border:none; font-size:19px; }
+  #arm small { color:#3D3315; }
+  #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:14px; }
+  #moved h2 { margin:0 0 4px; font-size:19px; color:var(--r); }
+  #moved p { margin:0 0 10px; font-size:14px; color:var(--sub2); }
+  #moved button { width:100%; min-height:48px; }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
+  @media (orientation:landscape) {
+    .main { flex-direction:row; }
+    .zonecard { flex:1; }
+    .side { width:46%; max-width:420px; display:flex; flex-direction:column; gap:10px; overflow:auto; }
+  }
+  @media (orientation:portrait) { .side { display:flex; flex-direction:column; gap:10px; } }
+</style>
+</head>
+<body>
+<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div></div>
+<div class="main">
+  <div class="card zonecard"><canvas id="cv"></canvas><div id="call"></div></div>
+  <div class="side">
+    <div id="moved">
+      <h2>카메라가 움직였어요</h2>
+      <p>판정을 멈췄어요. 카메라 폰에서 존을 다시 맞춰 주세요. 폰이 제자리에 있으면 그대로 계속할 수 있어요.</p>
+      <button id="resume">그대로 계속</button>
+    </div>
+    <div class="card board">
+      <div id="inn">-</div>
+      <div class="bso" id="bso"></div>
+      <div id="tot"></div>
+    </div>
+    <div class="btns">
+      <button id="arm">투구 시작<small>누르고 4초 안에 던지기</small></button>
+      <button id="flip">직전 판정 취소<small>스트라이크 ↔ 볼 바꾸기</small></button>
+      <button id="undo">오동작 취소<small>잘못 잡힌 공 지우기</small></button>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<script>
+(function () {
+  var code = location.pathname.split('/')[1] || '';
+  var $ = function (id) { return document.getElementById(id); };
+  var cv = $('cv'), ctx = cv.getContext('2d');
+  var S = null, lastCall = -1, fails = 0, busy = false;
+
+  function toast(t) {
+    var e = $('toast'); e.textContent = t; e.style.display = 'block';
+    clearTimeout(toast.h); toast.h = setTimeout(function () { e.style.display = 'none'; }, 1600);
+  }
+
+  function cmd(a, msg) {
+    fetch('/c/' + code + '/' + a, { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw 0; if (msg) toast(msg); poll(); })
+      .catch(function () { toast('보내지 못했어요. 연결을 확인해 주세요'); });
+  }
+  $('arm').onclick = function () { cmd('arm'); };
+  $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요'); };
+  $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
+  $('resume').onclick = function () { cmd('resume', '그대로 계속해요'); };
+
+  function rowHtml(letter, word, color, n, max) {
+    var h = '<div class="row"><b style="color:' + color + '">' + letter + '</b><span class="w">' + word + '</span>';
+    for (var i = 0; i < max; i++) {
+      h += '<div class="pip" style="' + (i < n ? 'background:' + color + ';border-color:' + color : '') + '"></div>';
+    }
+    return h + '</div>';
+  }
+
+  function draw() {
+    var dpr = window.devicePixelRatio || 1;
+    var w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var zh = Math.min(h * 0.62, w * 0.55 * 1.15), zw = zh / 1.15;
+    var left = (w - zw) / 2, top = (h - zh) / 2 + 16;
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    for (var i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(left + zw * i / 3, top); ctx.lineTo(left + zw * i / 3, top + zh); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(left, top + zh * i / 3); ctx.lineTo(left + zw, top + zh * i / 3); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2.5;
+    ctx.strokeRect(left, top, zw, zh);
+    // home plate under the zone
+    var pw = zw * 0.9, py = top + zh + 18;
+    ctx.fillStyle = 'rgba(255,255,255,.16)';
+    ctx.beginPath(); ctx.moveTo(w / 2 - pw / 2, py); ctx.lineTo(w / 2 + pw / 2, py); ctx.lineTo(w / 2 + pw / 2, py + 8);
+    ctx.lineTo(w / 2, py + 18); ctx.lineTo(w / 2 - pw / 2, py + 8); ctx.closePath(); ctx.fill();
+    if (!S || !S.pts) return;
+    var r = Math.max(7, zw * 0.06);
+    for (var k = 0; k < S.pts.length; k++) {
+      var p = S.pts[k];
+      var nx = Math.max(-0.3, Math.min(1.3, p[0])), ny = Math.max(-0.3, Math.min(1.3, p[1]));
+      var x = left + nx * zw, y = top + ny * zh;
+      var last = k === S.pts.length - 1;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      if (p[2]) { ctx.fillStyle = '#FFC93C'; ctx.fill(); }
+      else { ctx.fillStyle = '#151A22'; ctx.fill(); ctx.strokeStyle = '#3DDC84'; ctx.lineWidth = 2.5; ctx.stroke(); }
+      if (last) { ctx.beginPath(); ctx.arc(x, y, r + 5, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.stroke(); }
+      ctx.fillStyle = p[2] ? '#14110A' : '#E8EDF3';
+      ctx.font = 'bold ' + Math.round(r * 1.1) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(k + 1), x, y + 1);
+    }
+  }
+
+  function render() {
+    $('dot').className = 'dot on';
+    if (!S.ok) {
+      $('st').textContent = '카메라 폰이 판정 화면이 아니에요';
+      $('st').style.color = '#9AA6B5';
+    } else {
+      $('st').textContent = S.st; $('st').style.color = S.sc;
+    }
+    $('moved').style.display = S.mv ? 'block' : 'none';
+    $('inn').textContent = S.inn || '-';
+    $('bso').innerHTML = rowHtml('B', '볼', '#3DDC84', S.b, 3) + rowHtml('S', '스트라이크', '#FFC93C', S.s, 2) + rowHtml('O', '아웃', '#FF6B5E', S.o, 2);
+    $('tot').textContent = S.tot || '';
+    var arm = $('arm');
+    arm.disabled = !S.ok || !S.bm || S.mv;
+    arm.innerHTML = S.bm ? (S.arm > 0 ? '공 기다리는 중 ' + Math.ceil(S.arm) + '초<small>지금 던지세요</small>' : '투구 시작<small>누르고 4초 안에 던지기</small>')
+      : '투구 시작<small>지금은 자동 판정이라 안 눌러도 돼요</small>';
+    $('flip').disabled = !S.any; $('undo').disabled = !S.any;
+    if (S.call && S.call.id !== lastCall) {
+      var first = lastCall === -1;
+      lastCall = S.call.id;
+      if (!first) {
+        var c = $('call');
+        c.innerHTML = '';
+        c.appendChild(document.createTextNode(S.call.t));
+        if (S.call.sub) { var sm = document.createElement('small'); sm.textContent = S.call.sub; c.appendChild(sm); }
+        c.style.color = S.call.c; c.style.borderColor = S.call.c; c.style.display = 'block';
+        clearTimeout(render.h); render.h = setTimeout(function () { c.style.display = 'none'; }, 1800);
+        if (navigator.vibrate) navigator.vibrate(60);
+      }
+    }
+    draw();
+  }
+
+  function poll() {
+    if (busy) return;
+    busy = true;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2500);
+    fetch('/s/' + code, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
+      .then(function (j) { S = j; fails = 0; render(); })
+      .catch(function (e) {
+        fails++;
+        if (fails >= 3) {
+          $('dot').className = 'dot';
+          $('st').textContent = e === 403 ? '숫자 4자리가 맞지 않아요' : '카메라 폰에 연결이 안 돼요. 같은 와이파이인지 확인해 주세요';
+          $('st').style.color = '#FF6B5E';
+        }
+      })
+      .then(function () { clearTimeout(t); busy = false; });
+  }
+  window.addEventListener('resize', draw);
+  setInterval(poll, 400);
+  poll();
+  draw();
+})();
+</script>
+</body>
+</html>

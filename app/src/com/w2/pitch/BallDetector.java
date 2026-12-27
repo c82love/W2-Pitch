@@ -30,7 +30,13 @@ final class BallDetector {
 
         /** Camera thread. */
         void onColorSampled(int y, int u, int v);
+
+        /** Camera thread. The camera moved away from where the zone was set (reason MOVED_*). */
+        void onCameraMoved(int reason);
     }
+
+    static final int MOVED_PLACE = 1;
+    static final int MOVED_SHAKE = 2;
 
     static final int ST_WARMUP = 0;
     static final int ST_READY = 1;
@@ -44,6 +50,8 @@ final class BallDetector {
     static final int ST_ARMED = 7;
     /** The phone moved too much to look for the ball. */
     static final int ST_SHAKY = 8;
+    /** The camera moved from where the zone was set: stopped until the user decides. */
+    static final int ST_MOVED = 9;
 
     /** How long one press of the start button watches for the ball. */
     static final long ARM_NS = 4_000_000_000L;
@@ -84,6 +92,14 @@ final class BallDetector {
     private int shiftX, shiftY, lumaOffset;
     private int shakyFrames;
 
+    // guard: compare with a small picture taken when play started
+    volatile boolean guardOn;
+    private volatile boolean refRequested;
+    private volatile boolean moved;
+    private byte[] ref, tiny;
+    private int tw, th;
+    private long badSince, shakySince, lastCheck;
+
     BallDetector(Callback cb) {
         this.cb = cb;
     }
@@ -109,6 +125,16 @@ final class BallDetector {
 
     /** Seconds left of the current watch after the start button, 0 when not watching. Camera thread value, read anywhere. */
     volatile float armLeft;
+
+    /** Take a new "how it should look" picture and start watching again. */
+    void restartGuard() {
+        moved = false;
+        refRequested = true;
+    }
+
+    boolean isMoved() {
+        return moved;
+    }
 
     /** Forget the previous frame and any half-made track (after the camera restarts). */
     void reset() {
@@ -144,6 +170,10 @@ final class BallDetector {
             h = fh;
             cur = new byte[w * h];
             prev = new byte[w * h];
+            tw = w / 4;
+            th = h / 4;
+            tiny = new byte[tw * th];
+            ref = null;
             labels = new int[w * h];
             queue = new int[w * h];
             frames = 0;
@@ -172,6 +202,13 @@ final class BallDetector {
             swap();
             return;
         }
+        if (guardOn && guard(now)) {
+            tracking = false;
+            pts.clear();
+            setState(ST_MOVED);
+            swap();
+            return;
+        }
         if (paused) {
             tracking = false;
             pts.clear();
@@ -197,10 +234,17 @@ final class BallDetector {
             tracking = false;
             pts.clear();
             shakyFrames = 6;
+            if (shakySince == 0) shakySince = now;
+            if (guardOn && now - shakySince > 2_000_000_000L) {
+                moved = true;
+                shakySince = 0;
+                cb.onCameraMoved(MOVED_SHAKE);
+            }
             setState(ST_SHAKY);
             swap();
             return;
         }
+        shakySince = 0;
         if (shakyFrames > 0) {
             // let the picture settle for a few frames after a shake
             shakyFrames--;
@@ -279,6 +323,90 @@ final class BallDetector {
         // white / grey ball: similar brightness and little colour
         int chroma = Math.abs(u - 128) + Math.abs(v - 128);
         return chroma < 40 && Math.abs(lum - ballY) < 50;
+    }
+
+    /**
+     * Returns true while the camera is known to have moved. Every quarter second
+     * the picture is shrunk and compared with the one taken when play started;
+     * if it stays slid over or very different for 1.5 seconds (tripod knocked
+     * over, phone hit by the ball), judging stops and the user is told.
+     */
+    private boolean guard(long now) {
+        if (moved) return true;
+        shrink();
+        if (refRequested || ref == null) {
+            refRequested = false;
+            ref = tiny.clone();
+            badSince = 0;
+            return false;
+        }
+        if (now - lastCheck < 250_000_000L) return false;
+        lastCheck = now;
+        final int S = Math.max(3, tw / 10);
+        long best = Long.MAX_VALUE;
+        int bx = 0, by = 0;
+        for (int sy = -S; sy <= S; sy++) {
+            for (int sx = -S; sx <= S; sx++) {
+                long sad = 0;
+                for (int y = S; y < th - S; y++) {
+                    int o = y * tw, po = (y - sy) * tw - sx;
+                    for (int x = S; x < tw - S; x++) {
+                        int d = (tiny[o + x] & 0xff) - (ref[po + x] & 0xff);
+                        sad += d < 0 ? -d : d;
+                    }
+                    if (sad >= best) break;
+                }
+                if (sad < best) {
+                    best = sad;
+                    bx = sx;
+                    by = sy;
+                }
+            }
+        }
+        // how much of the picture is very different even after lining up
+        long sum = 0;
+        int n = 0;
+        for (int y = S; y < th - S; y++) {
+            for (int x = S; x < tw - S; x++) {
+                sum += (tiny[y * tw + x] & 0xff) - (ref[(y - by) * tw + (x - bx)] & 0xff);
+                n++;
+            }
+        }
+        int off = n > 0 ? (int) (sum / n) : 0;
+        int big = 0;
+        for (int y = S; y < th - S; y++) {
+            for (int x = S; x < tw - S; x++) {
+                int d = (tiny[y * tw + x] & 0xff) - (ref[(y - by) * tw + (x - bx)] & 0xff) - off;
+                if (d > 35 || d < -35) big++;
+            }
+        }
+        int limit = Math.max(2, Math.round(tw * 0.035f));
+        boolean bad = Math.abs(bx) >= limit || Math.abs(by) >= limit || (n > 0 && big > n * 0.75f);
+        if (!bad) {
+            badSince = 0;
+            return false;
+        }
+        if (badSince == 0) badSince = now;
+        if (now - badSince >= 1_500_000_000L) {
+            moved = true;
+            badSince = 0;
+            cb.onCameraMoved(MOVED_PLACE);
+            return true;
+        }
+        return false;
+    }
+
+    private void shrink() {
+        for (int ty = 0; ty < th; ty++) {
+            for (int tx = 0; tx < tw; tx++) {
+                int s = 0;
+                for (int dy = 0; dy < 4; dy++) {
+                    int o = (ty * 4 + dy) * w + tx * 4;
+                    s += (cur[o] & 0xff) + (cur[o + 1] & 0xff) + (cur[o + 2] & 0xff) + (cur[o + 3] & 0xff);
+                }
+                tiny[ty * tw + tx] = (byte) (s >> 4);
+            }
+        }
     }
 
     /**
