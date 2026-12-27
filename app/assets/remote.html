@@ -39,6 +39,9 @@
   #moved h2 { margin:0 0 4px; font-size:19px; color:var(--r); }
   #moved p { margin:0 0 10px; font-size:14px; color:var(--sub2); }
   #moved button { width:100%; min-height:48px; }
+  #vbtn { min-height:34px; padding:4px 12px; font-size:13px; border-radius:999px; flex:none; }
+  #vbtn.on { background:var(--y); color:#14110A; border-color:var(--y); }
+  #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
   @media (orientation:landscape) {
     .main { flex-direction:row; }
@@ -49,9 +52,9 @@
 </style>
 </head>
 <body>
-<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div></div>
+<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div><button id="vbtn">카메라 화면 켜기</button></div>
 <div class="main">
-  <div class="card zonecard"><canvas id="cv"></canvas><div id="call"></div></div>
+  <div class="card zonecard"><img id="pic" alt=""><canvas id="cv" style="position:relative"></canvas><div id="call"></div></div>
   <div class="side">
     <div id="moved">
       <h2>카메라가 움직였어요</h2>
@@ -77,6 +80,30 @@
   var $ = function (id) { return document.getElementById(id); };
   var cv = $('cv'), ctx = cv.getContext('2d');
   var S = null, lastCall = -1, fails = 0, busy = false;
+  var video = false, vbusy = false, picUrl = null;
+  try { video = localStorage.getItem('w2video') === '1'; } catch (e) {}
+  function setVideo(on) {
+    video = on;
+    try { localStorage.setItem('w2video', on ? '1' : '0'); } catch (e) {}
+    $('vbtn').textContent = on ? '카메라 화면 끄기' : '카메라 화면 켜기';
+    $('vbtn').className = on ? 'on' : '';
+    $('pic').style.display = on ? 'block' : 'none';
+    draw();
+  }
+  function grab() {
+    if (!video || vbusy || document.hidden) return;
+    vbusy = true;
+    fetch('/v/' + code + '?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw r.status; return r.blob(); })
+      .then(function (b) {
+        var u = URL.createObjectURL(b);
+        var img = $('pic');
+        img.onload = function () { if (picUrl) URL.revokeObjectURL(picUrl); picUrl = u; draw(); };
+        img.src = u;
+      })
+      .catch(function () {})
+      .then(function () { vbusy = false; });
+  }
 
   function toast(t) {
     var e = $('toast'); e.textContent = t; e.style.display = 'block';
@@ -91,6 +118,7 @@
   $('arm').onclick = function () { cmd('arm'); };
   $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요'); };
   $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
+  $('vbtn').onclick = function () { setVideo(!video); };
   $('resume').onclick = function () { cmd('resume', '그대로 계속해요'); };
 
   function rowHtml(letter, word, color, n, max) {
@@ -109,6 +137,7 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    if (video) { drawOnPicture(w, h); return; }
     var zh = Math.min(h * 0.62, w * 0.55 * 1.15), zw = zh / 1.15;
     var left = (w - zw) / 2, top = (h - zh) / 2 + 16;
     ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
@@ -138,6 +167,36 @@
       ctx.fillStyle = p[2] ? '#14110A' : '#E8EDF3';
       ctx.font = 'bold ' + Math.round(r * 1.1) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(String(k + 1), x, y + 1);
+    }
+  }
+
+  // zone (and the at-bat's pitches) drawn over the camera picture, where the camera phone has them
+  function drawOnPicture(w, h) {
+    if (!S || !S.zr || !S.va) {
+      ctx.fillStyle = 'rgba(14,17,22,.7)'; ctx.fillRect(0, h - 30, w, 30);
+      ctx.fillStyle = '#C3CCD7'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(S && S.ok === false ? '카메라 폰이 존 맞추기나 판정 화면일 때 보여요' : '카메라 화면을 받는 중…', w / 2, h - 15);
+      return;
+    }
+    // the picture is shown whole ("contain") inside the card
+    var pw = w, ph = w / S.va;
+    if (ph > h) { ph = h; pw = h * S.va; }
+    var ox = (w - pw) / 2, oy = (h - ph) / 2;
+    var l = ox + S.zr[0] * pw, t = oy + S.zr[1] * ph, zw = (S.zr[2] - S.zr[0]) * pw, zh = (S.zr[3] - S.zr[1]) * ph;
+    ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    for (var i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(l + zw * i / 3, t); ctx.lineTo(l + zw * i / 3, t + zh); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(l, t + zh * i / 3); ctx.lineTo(l + zw, t + zh * i / 3); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2.5; ctx.strokeRect(l, t, zw, zh);
+    if (!S.pts) return;
+    var r = Math.max(5, Math.min(zw, zh) * 0.07);
+    for (var k = 0; k < S.pts.length; k++) {
+      var p = S.pts[k], x = l + p[0] * zw, y = t + p[1] * zh;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      if (p[2]) { ctx.fillStyle = '#FFC93C'; ctx.fill(); }
+      else { ctx.strokeStyle = '#3DDC84'; ctx.lineWidth = 2.5; ctx.stroke(); }
     }
   }
 
@@ -194,8 +253,9 @@
   }
   window.addEventListener('resize', draw);
   setInterval(poll, 400);
+  setInterval(grab, 350);
+  setVideo(video);
   poll();
-  draw();
 })();
 </script>
 </body>

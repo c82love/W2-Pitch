@@ -35,6 +35,9 @@ final class RemoteServer {
     final String code;
     volatile String state = "{\"ok\":false}";
     volatile long lastPoll;
+    /** Small JPEG of the camera picture, for the other phone (only made while it asks). */
+    volatile byte[] frame;
+    volatile long lastFrameAsk;
     private volatile ServerSocket server;
     private volatile int port;
     private byte[] page;
@@ -56,6 +59,11 @@ final class RemoteServer {
     /** True when a second phone asked for the score in the last few seconds. */
     boolean viewerConnected() {
         return System.currentTimeMillis() - lastPoll < 3000;
+    }
+
+    /** True while the other phone shows the camera picture. */
+    boolean wantsVideo() {
+        return System.currentTimeMillis() - lastFrameAsk < 2000;
     }
 
     synchronized void start() {
@@ -160,6 +168,11 @@ final class RemoteServer {
             } else if (seg.length >= 3 && seg[1].equals("s") && seg[2].equals(code)) {
                 lastPoll = System.currentTimeMillis();
                 send(out, 200, "application/json; charset=utf-8", state.getBytes(UTF8));
+            } else if (seg.length >= 3 && seg[1].equals("v") && seg[2].equals(code)) {
+                lastFrameAsk = System.currentTimeMillis();
+                byte[] f = frame;
+                if (f == null) send(out, 404, "text/plain; charset=utf-8", "아직 없어요".getBytes(UTF8));
+                else send(out, 200, "image/jpeg", f);
             } else if (seg.length >= 4 && seg[1].equals("c") && seg[2].equals(code)) {
                 String a = seg[3];
                 if (a.equals("arm") || a.equals("flip") || a.equals("undo") || a.equals("resume")) {
