@@ -8,6 +8,9 @@ import android.content.Intent;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
+import android.util.Size;
+import java.io.File;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -48,7 +51,7 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity implements BallDetector.Callback, CameraController.Listener,
-        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener, RemoteServer.Host {
+        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener, RemoteServer.Host, TestLog.Host {
 
     private static final int SCR_START = 0, SCR_ZONE = 1, SCR_LIVE = 2, SCR_STATS = 3, SCR_VIEW = 4;
     private static final int REQ_CAMERA = 7;
@@ -75,6 +78,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private OverlayView overlay;
     private ScrollView panelScroll;
     private TextView chip;
+    /** Test recording in progress (null when off). */
+    private TestLog testLog;
+    private String lastReject;
+    private long rejectUntil;
     private TextView callView;
     private Button voiceBtn, pauseBtn, startBtn, castBtn, menuBtn, qrPill;
     private LinearLayout topBar, board;
@@ -377,6 +384,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 openCast();
             }
         }), Ui.lpTop(-1, Ui.dp(48), 10));
+        if (!TestLog.recordings(this).isEmpty()) {
+            right.addView(Ui.secondary(this, "시험 녹화 보내기 (zip)", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showRecordings();
+                }
+            }), Ui.lpTop(-1, Ui.dp(44), 10));
+        }
         right.addView(Ui.text(this, "두 폰으로 하기 (같은 와이파이)", 13, Ui.SUB, true), Ui.lpTop(-1, -2, 16));
         Button qrBtn = Ui.outline(this, "QR 보여주기\n카메라 폰에서", Ui.YELLOW, new View.OnClickListener() {
             @Override
@@ -1361,6 +1376,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "다른 폰으로 보기·리모컨",
                 "감지 확인 모드: " + (debugOn ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
                 "판정 외치기: " + (callVoice ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
+                testLog != null ? "시험 녹화 끝내기" : "시험 녹화 시작 (영상+판정 기록)",
+                "시험 녹화 보내기 (zip)",
                 "처음 화면"};
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setItems(items, new DialogInterface.OnClickListener() {
@@ -1382,6 +1399,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                                 callVoice = !callVoice;
                                 prefs.edit().putBoolean("callVoice", callVoice).apply();
                                 break;
+                            case 6: toggleTestRec(); break;
+                            case 7: showRecordings(); break;
                             default: showStart(); break;
                         }
                     }
@@ -1609,7 +1628,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             switch (detState) {
                 case BallDetector.ST_TRACKING: what = "공 보는 중"; color = Ui.YELLOW; break;
                 case BallDetector.ST_REST: what = "다음 공 준비 중"; break;
-                case BallDetector.ST_READY: what = "자동 판정 대기"; color = Ui.GREEN; break;
+                case BallDetector.ST_READY: what = "투구 기다리는 중"; color = Ui.GREEN; break;
                 case BallDetector.ST_WAIT_BUTTON: what = "투구 시작 버튼을 눌러 주세요"; break;
                 case BallDetector.ST_ARMED:
                     what = String.format(Locale.KOREA, "공 기다리는 중 %.0f초", Math.ceil(detector.armLeft));
@@ -1619,6 +1638,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 case BallDetector.ST_MOVED: what = "카메라가 움직였어요 · 판정 멈춤"; color = Ui.RED; break;
                 default: what = "카메라 준비 중"; break;
             }
+        }
+        if (screen == SCR_LIVE && !paused && lastReject != null && SystemClock.uptimeMillis() < rejectUntil
+                && detState != BallDetector.ST_TRACKING && detState != BallDetector.ST_SHAKY && detState != BallDetector.ST_MOVED) {
+            what = "버림: " + lastReject;
+            color = Ui.SUB2;
+        }
+        if (testLog != null) {
+            long sec = (System.currentTimeMillis() - testLog.startedAt) / 1000;
+            what = String.format(Locale.KOREA, "● 녹화 %d:%02d · ", sec / 60, sec % 60) + what;
         }
         chipWhat = what;
         chipColor = color;
@@ -1714,6 +1742,251 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
 
     @Override
+    public void onLog(String line) {
+        TestLog l = testLog;
+        if (l != null) l.line(line);
+    }
+
+    @Override
+    public void onRejected(final String why) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                lastReject = why;
+                rejectUntil = SystemClock.uptimeMillis() + 2500;
+                updateChip();
+                ui.removeCallbacks(chipRefresh);
+                ui.postDelayed(chipRefresh, 2600);
+            }
+        });
+    }
+
+    private final Runnable chipRefresh = new Runnable() {
+        @Override
+        public void run() {
+            updateChip();
+        }
+    };
+
+    // ---------------------------------------------------------------- test recording
+
+    /** Start or stop the test recording: camera clips plus a log of what the detector saw. */
+    private void toggleTestRec() {
+        if (testLog != null) {
+            if (camera != null && camera.isRecording()) {
+                camera.stopRecording();
+            } else {
+                onTestRecStopped(null);
+            }
+            return;
+        }
+        if (screen != SCR_LIVE || camera == null || !camera.mapReady()) {
+            toast("판정 화면에서 켤 수 있어요");
+            return;
+        }
+        try {
+            testLog = new TestLog(this, this, recHeader());
+        } catch (Exception e) {
+            testLog = null;
+            toast("녹화 폴더를 만들지 못했어요");
+            return;
+        }
+        detector.logOn = true;
+        camera.startRecording(testLog);
+        ui.removeCallbacks(recTick);
+        ui.post(recTick);
+        speak("시험 녹화를 시작해요");
+        updateChip();
+    }
+
+    private final Runnable recTick = new Runnable() {
+        @Override
+        public void run() {
+            if (testLog == null) return;
+            updateChip();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    private String recHeader() {
+        StringBuilder sb = new StringBuilder("{\"ev\":\"start\"");
+        sb.append(",\"app\":").append(RemoteServer.q(updater.currentVersion()));
+        sb.append(",\"phone\":").append(RemoteServer.q(Build.MANUFACTURER + " " + Build.MODEL + " Android " + Build.VERSION.RELEASE));
+        sb.append(",\"cam\":").append(RemoteServer.q(cam));
+        sb.append(",\"wall\":").append(System.currentTimeMillis());
+        sb.append(",\"boot\":").append(SystemClock.elapsedRealtimeNanos());
+        sb.append(",\"lastFrame\":").append(camera.lastFrameTs());
+        Size a = camera.analysisSize();
+        if (a != null) sb.append(",\"analysis\":[").append(a.getWidth()).append(',').append(a.getHeight()).append(']');
+        sb.append(",\"sensorDeg\":").append(camera.sensorOrientation());
+        sb.append(",\"rot\":").append(camera.rot);
+        sb.append(",\"display\":").append(getWindowManager().getDefaultDisplay().getRotation() * 90);
+        sb.append(",\"land\":").append(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        sb.append(",\"fpsTarget\":").append(camera.targetFps());
+        sb.append(",\"fpsNow\":").append(Math.round(fps));
+        float[] c = camera.crop();
+        sb.append(String.format(Locale.US, ",\"crop\":[%.4f,%.4f,%.4f,%.4f]", c[0], c[1], c[2], c[3]));
+        if (zone != null) sb.append(String.format(Locale.US, ",\"zoneField\":[%.4f,%.4f,%.4f,%.4f]", zone[0], zone[1], zone[2], zone[3]));
+        sb.append(",\"sens\":").append(sensitivity);
+        sb.append(",\"entrySide\":").append(prefs.getInt("entry_" + cam, "pitcher".equals(cam) ? 0 : 1));
+        sb.append(',').append(detector.settingsJson());
+        sb.append(",\"units\":\"zone, c[x,y], at, u,v: 0..1 of the analysed picture (same as the video); t: camera timestamp ns\"");
+        sb.append(",\"c\":\"x,y,pixels,boxW,boxH,fgPixels,ballColour,ignoreColour,ballLike\"");
+        return sb.append('}').toString();
+    }
+
+    @Override
+    public void onTestRecClip(int index) {
+        if (index > 1) toast("녹화 " + index + "번째 조각 시작");
+    }
+
+    @Override
+    public void onTestRecStopped(String error) {
+        TestLog l = testLog;
+        testLog = null;
+        detector.logOn = false;
+        if (l != null) l.close();
+        ui.removeCallbacks(recTick);
+        updateChip();
+        if (error != null) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("시험 녹화")
+                    .setMessage(error + "\n판정 기록은 남아 있어서 보내기는 할 수 있어요.")
+                    .setPositiveButton("확인", null)
+                    .show();
+        } else if (l != null) {
+            speak("시험 녹화를 끝냈어요");
+            toast("시험 녹화 저장됨 · 메뉴의 '시험 녹화 보내기'로 보낼 수 있어요");
+        }
+    }
+
+    private void speak(String text) {
+        if (voiceOn && ttsReady) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "rec");
+    }
+
+    private void toast(String text) {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /** List the recordings on the phone: tap one to send it, or delete them. */
+    private void showRecordings() {
+        final List<File> recs = TestLog.recordings(this);
+        if (recs.isEmpty()) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("시험 녹화 보내기")
+                    .setMessage("아직 시험 녹화가 없어요. 판정 화면 메뉴나 리모컨의 '시험 녹화'로 먼저 찍어 주세요.")
+                    .setPositiveButton("확인", null)
+                    .show();
+            return;
+        }
+        String[] items = new String[recs.size()];
+        for (int i = 0; i < recs.size(); i++) {
+            File r = recs.get(i);
+            boolean now = testLog != null && testLog.dir.equals(r);
+            items[i] = TestLog.label(r) + " · 영상 " + TestLog.clipCount(r) + "개 · "
+                    + String.format(Locale.KOREA, "%.1fMB", TestLog.size(r) / 1048576f) + (now ? " (녹화 중)" : "");
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("보낼 시험 녹화 고르기")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        File r = recs.get(which);
+                        if (testLog != null && testLog.dir.equals(r)) {
+                            toast("녹화를 먼저 끝내 주세요");
+                            return;
+                        }
+                        exportRecording(r);
+                    }
+                })
+                .setNeutralButton("모두 지우기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        confirmDeleteRecordings(recs);
+                    }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    private void confirmDeleteRecordings(final List<File> recs) {
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("시험 녹화 모두 지우기")
+                .setMessage("폰에 있는 시험 녹화 " + recs.size() + "개를 지워요. 되돌릴 수 없어요.")
+                .setPositiveButton("지우기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        for (File r : recs) {
+                            if (testLog != null && testLog.dir.equals(r)) continue;
+                            TestLog.delete(r);
+                        }
+                        if (screen == SCR_START) showStart();
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    /** Pack the recording into zip(s) under 28 MB each, then open the share sheet. */
+    private void exportRecording(final File rec) {
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        pd.setMessage("묶는 중…");
+        pd.setCancelable(false);
+        pd.show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<File> zips = null;
+                try {
+                    zips = TestLog.makeZips(MainActivity.this, rec);
+                } catch (Exception ignored) {
+                }
+                final List<File> done = zips;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            pd.dismiss();
+                        } catch (Exception ignored) {
+                        }
+                        if (done == null || done.isEmpty()) {
+                            toast("묶지 못했어요");
+                            return;
+                        }
+                        share(done);
+                    }
+                });
+            }
+        }, "w2-zip").start();
+    }
+
+    private void share(List<File> zips) {
+        ArrayList<Uri> uris = new ArrayList<Uri>();
+        for (File z : zips) uris.add(ApkProvider.exportUri(z));
+        Intent i;
+        if (uris.size() == 1) {
+            i = new Intent(Intent.ACTION_SEND);
+            i.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+        } else {
+            i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+            i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        }
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Pitch 시험 녹화");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // the share sheet passes the read permission on to the app the user picks
+        android.content.ClipData cd = android.content.ClipData.newRawUri("zip", uris.get(0));
+        for (int k = 1; k < uris.size(); k++) cd.addItem(new android.content.ClipData.Item(uris.get(k)));
+        i.setClipData(cd);
+        String title = zips.size() == 1 ? "시험 녹화 보내기" : "시험 녹화 보내기 (" + zips.size() + "개로 나눴어요)";
+        try {
+            startActivity(Intent.createChooser(i, title));
+        } catch (RuntimeException e) {
+            toast("보낼 앱을 찾지 못했어요");
+        }
+    }
+
+    @Override
     public void onDebug(final float[] d, final int n, final String why) {
         if (!dbgPosted.compareAndSet(false, true)) return;
         ui.post(new Runnable() {
@@ -1766,6 +2039,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 else if ("flip".equals(a)) flipLastCall();
                 else if ("undo".equals(a)) removeLastCall();
                 else if ("resume".equals(a) && detector.isMoved()) resumeAfterMove();
+                else if ("rec".equals(a)) toggleTestRec();
             }
         });
     }
@@ -1836,6 +2110,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"any\":").append(!cur.isEmpty());
         sb.append(",\"bm\":").append(buttonMode);
         sb.append(",\"arm\":").append(String.format(Locale.US, "%.1f", detector.armLeft));
+        sb.append(",\"rec\":").append(testLog != null);
+        if (testLog != null) sb.append(",\"recs\":").append((System.currentTimeMillis() - testLog.startedAt) / 1000);
         // zone and last pitch on the camera picture (0..1 of the picture), for the picture view
         RectF zr = isCamScreen() && texture != null && texture.getWidth() > 0 ? zoneOnView() : null;
         if (zr != null) {

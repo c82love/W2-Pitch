@@ -35,6 +35,8 @@
   button:disabled { opacity:.45; }
   #arm { grid-column:1 / span 2; background:var(--y); color:#14110A; border:none; font-size:19px; }
   #arm small { color:#3D3315; }
+  #rec { grid-column:1 / span 2; min-height:46px; padding:8px; }
+  #rec small { display:inline; margin-left:6px; }
   #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:14px; }
   #moved h2 { margin:0 0 4px; font-size:19px; color:var(--r); }
   #moved p { margin:0 0 10px; font-size:14px; color:var(--sub2); }
@@ -73,6 +75,7 @@
       <button id="arm">투구 시작<small>누르고 4초 안에 던지기</small></button>
       <button id="flip">직전 판정 취소<small>스트라이크 ↔ 볼 바꾸기</small></button>
       <button id="undo">오동작 취소<small>잘못 잡힌 공 지우기</small></button>
+      <button id="rec" class="rec">시험 녹화 시작<small>영상+판정 기록 저장</small></button>
     </div>
   </div>
 </div>
@@ -130,6 +133,7 @@
   $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요'); };
   $('vbtn').onclick = function () { setVideo(!video); };
   $('resume').onclick = function () { cmd('resume', '그대로 계속해요'); };
+  $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요'); };
 
   function rowHtml(letter, word, color, n, max) {
     var h = '<div class="row"><b style="color:' + color + '">' + letter + '</b><span class="w">' + word + '</span>';
@@ -227,6 +231,16 @@
     arm.innerHTML = S.bm ? (S.arm > 0 ? '공 기다리는 중 ' + Math.ceil(S.arm) + '초<small>지금 던지세요</small>' : '투구 시작<small>누르고 4초 안에 던지기</small>')
       : '투구 시작<small>지금은 자동 판정이라 안 눌러도 돼요</small>';
     $('flip').disabled = !S.any; $('undo').disabled = !S.any;
+    var rec = $('rec');
+    rec.disabled = !S.ok;
+    if (S.rec) {
+      var rs = S.recs || 0;
+      rec.innerHTML = '● 녹화 중 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + '<small>누르면 끝내기</small>';
+      rec.style.borderColor = '#FF6B5E'; rec.style.color = '#FF6B5E';
+    } else {
+      rec.innerHTML = '시험 녹화 시작<small>영상+판정 기록 저장</small>';
+      rec.style.borderColor = ''; rec.style.color = '';
+    }
     if (S.call && S.call.id !== lastCall) {
       var first = lastCall === -1;
       lastCall = S.call.id;

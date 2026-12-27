@@ -17,6 +17,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -25,7 +26,10 @@ import android.util.Size;
 import android.view.Surface;
 import android.view.TextureView;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Back camera: shows the preview on a TextureView and hands small YUV frames
@@ -48,6 +52,31 @@ final class CameraController {
         /** Called on the main thread whenever the picture's place on screen changes. */
         void onMapChanged();
     }
+
+    /** Test recording events, on the camera thread. */
+    interface RecListener {
+        /** Recording runs; file is the clip being written now (a new one each time the last got full). */
+        void onRecClip(File file, int index, long sensorTs);
+
+        /** Recording ended (stopped, or failed with a message). */
+        void onRecStopped(String error);
+
+        /** Next clip file to write when the current one is full. */
+        File nextRecFile(int index);
+    }
+
+    /** Clips stay small enough to send in a chat (under 30 MB with the log). */
+    static final long REC_MAX_BYTES = 24L * 1024 * 1024;
+    static final int REC_BITRATE = 8_000_000;
+
+    private MediaRecorder recorder;
+    private Surface recSurface;
+    private RecListener recListener;
+    private Size recSize;
+    private int recIndex;
+    private boolean recPendingStart;
+    private volatile boolean recording;
+    private volatile long lastFrameTs;
 
     private final Activity act;
     private final TextureView tv;
@@ -234,6 +263,7 @@ final class CameraController {
         h.post(new Runnable() {
             @Override
             public void run() {
+                if (recorder != null) endRecording(null);
                 try {
                     if (s != null) s.close();
                 } catch (Exception ignored) {
@@ -269,6 +299,7 @@ final class CameraController {
                 fail("카메라를 찾지 못했어요");
                 return;
             }
+            cameraId = id;
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
             activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             Float mz = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
@@ -288,7 +319,8 @@ final class CameraController {
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             analysisSize = pickAnalysis(map.getOutputSizes(ImageFormat.YUV_420_888));
             previewSize = pickPreview(map.getOutputSizes(SurfaceTexture.class), analysisSize);
-            fpsRange = pickFps(ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
+            allFps = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            fpsRange = pickFps(allFps, FPS_MAX);
             main.post(new Runnable() {
                 @Override
                 public void run() {
@@ -347,6 +379,12 @@ final class CameraController {
             if (st == null || device == null) return;
             st.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
             final Surface previewSurface = new Surface(st);
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Exception ignored) {
+                }
+            }
             reader = ImageReader.newInstance(analysisSize.getWidth(), analysisSize.getHeight(), ImageFormat.YUV_420_888, 3);
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
@@ -355,7 +393,8 @@ final class CameraController {
                     try {
                         img = r.acquireLatestImage();
                         if (img == null) return;
-                        countFps(img.getTimestamp());
+                        lastFrameTs = img.getTimestamp();
+                        countFps(lastFrameTs);
                         listener.onFrame(img);
                     } catch (IllegalStateException ignored) {
                     } finally {
@@ -364,7 +403,9 @@ final class CameraController {
                 }
             }, bg);
             final Surface readerSurface = reader.getSurface();
-            device.createCaptureSession(Arrays.asList(previewSurface, readerSurface), new CameraCaptureSession.StateCallback() {
+            List<Surface> outs = new ArrayList<Surface>(Arrays.asList(previewSurface, readerSurface));
+            if (recSurface != null) outs.add(recSurface);
+            device.createCaptureSession(outs, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
                     if (!running || device == null) {
@@ -373,10 +414,26 @@ final class CameraController {
                     }
                     session = s;
                     startRepeating(previewSurface, readerSurface);
+                    if (recPendingStart && recorder != null) {
+                        recPendingStart = false;
+                        try {
+                            recorder.start();
+                            recording = true;
+                            if (recListener != null) recListener.onRecClip(currentRecFile, recIndex, lastFrameTs);
+                        } catch (RuntimeException e) {
+                            endRecording("녹화를 시작하지 못했어요");
+                        }
+                    }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
+                    if (recSurface != null) {
+                        // this phone can't record and analyse at the same time at this size: go on without recording
+                        endRecording("이 폰에서는 판정하면서 녹화할 수 없어요");
+                        createSession();
+                        return;
+                    }
                     fail("카메라 화면을 준비하지 못했어요");
                 }
             }, bg);
@@ -394,6 +451,7 @@ final class CameraController {
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             b.addTarget(previewSurface);
             b.addTarget(readerSurface);
+            if (recSurface != null) b.addTarget(recSurface);
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
             if (fpsRange != null && !triedFallback) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
@@ -411,6 +469,227 @@ final class CameraController {
             }
         }
     }
+
+    boolean isRecording() {
+        return recording || recPendingStart;
+    }
+
+    private File currentRecFile;
+
+    /** Start the test recording: the camera picture as it is analysed, into short MP4 clips. Main thread. */
+    void startRecording(final RecListener l) {
+        final Handler h = bg;
+        if (h == null) return;
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                if (recorder != null || device == null) {
+                    if (device == null) l.onRecStopped("카메라가 아직 준비되지 않았어요");
+                    return;
+                }
+                recListener = l;
+                recIndex = 1;
+                fpsRange = pickFps(allFps, FPS_REC);
+                triedFallback = false;
+                if (!prepareRecorder(l.nextRecFile(recIndex))) {
+                    fpsRange = pickFps(allFps, FPS_MAX);
+                    return;
+                }
+                recPendingStart = true;
+                reconfigure();
+            }
+        });
+    }
+
+    void stopRecording() {
+        final Handler h = bg;
+        if (h == null) return;
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                if (recorder == null) return;
+                endRecording(null);
+                reconfigure();
+            }
+        });
+    }
+
+    private void reconfigure() {
+        CameraCaptureSession s = session;
+        session = null;
+        curPreview = null;
+        if (s != null) {
+            try {
+                s.close();
+            } catch (Exception ignored) {
+            }
+        }
+        createSession();
+    }
+
+    private boolean prepareRecorder(File f) {
+        try {
+            MediaRecorder r = new MediaRecorder();
+            r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setOutputFile(f.getAbsolutePath());
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            recSize = pickRecord();
+            r.setVideoSize(recSize.getWidth(), recSize.getHeight());
+            int fr = fpsRange == null ? 30 : fpsRange.getUpper();
+            r.setVideoFrameRate(fr);
+            r.setVideoEncodingBitRate(REC_BITRATE);
+            r.setOrientationHint(rot);
+            r.setMaxFileSize(REC_MAX_BYTES);
+            r.setOnInfoListener(new MediaRecorder.OnInfoListener() {
+                @Override
+                public void onInfo(MediaRecorder mr, int what, int extra) {
+                    onRecInfo(what);
+                }
+            });
+            r.setOnErrorListener(new MediaRecorder.OnErrorListener() {
+                @Override
+                public void onError(MediaRecorder mr, int what, int extra) {
+                    final Handler h = bg;
+                    if (h != null) h.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (recorder == null) return;
+                            endRecording("녹화 중에 문제가 생겼어요");
+                            reconfigure();
+                        }
+                    });
+                }
+            });
+            r.prepare();
+            recorder = r;
+            recSurface = r.getSurface();
+            currentRecFile = f;
+            return true;
+        } catch (Exception e) {
+            recorder = null;
+            recSurface = null;
+            if (recListener != null) recListener.onRecStopped("녹화를 준비하지 못했어요");
+            recListener = null;
+            return false;
+        }
+    }
+
+    // MediaRecorder info codes (API 26): the file is nearly full / the next file started
+    private static final int INFO_APPROACHING = 802;
+    private static final int INFO_NEXT_STARTED = 803;
+
+    private void onRecInfo(final int what) {
+        final Handler h = bg;
+        if (h == null) return;
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                MediaRecorder r = recorder;
+                if (r == null || recListener == null) return;
+                if (what == INFO_APPROACHING) {
+                    // hand over the next file so recording goes on without a gap (Android 8+)
+                    try {
+                        File next = recListener.nextRecFile(recIndex + 1);
+                        java.lang.reflect.Method m = MediaRecorder.class.getMethod("setNextOutputFile", File.class);
+                        m.invoke(r, next);
+                        currentRecFile = next;
+                    } catch (Exception ignored) {
+                    }
+                } else if (what == INFO_NEXT_STARTED) {
+                    recIndex++;
+                    recListener.onRecClip(currentRecFile, recIndex, lastFrameTs);
+                } else if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+                        || what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                    // the phone stopped this clip itself: start a new one
+                    RecListener l = recListener;
+                    int idx = recIndex + 1;
+                    releaseRecorder();
+                    if (prepareRecorder(l.nextRecFile(idx))) {
+                        recListener = l;
+                        recIndex = idx;
+                        recPendingStart = true;
+                    } else {
+                        recording = false;
+                    }
+                    reconfigure();
+                }
+            }
+        });
+    }
+
+    private void endRecording(String error) {
+        RecListener l = recListener;
+        fpsRange = pickFps(allFps, FPS_MAX);
+        triedFallback = false;
+        if (recorder != null && recording) {
+            try {
+                recorder.stop();
+            } catch (RuntimeException ignored) {
+                // nothing was written
+            }
+        }
+        releaseRecorder();
+        recListener = null;
+        recPendingStart = false;
+        recording = false;
+        if (l != null) l.onRecStopped(error);
+    }
+
+    private void releaseRecorder() {
+        MediaRecorder r = recorder;
+        recorder = null;
+        recSurface = null;
+        recording = false;
+        if (r != null) {
+            try {
+                r.reset();
+            } catch (Exception ignored) {
+            }
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Same shape as the analysed picture, so the zone in the log fits the video exactly. */
+    private Size pickRecord() {
+        Size best = null;
+        try {
+            CameraManager cm = (CameraManager) act.getSystemService(Context.CAMERA_SERVICE);
+            StreamConfigurationMap map = cm.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            for (Size sz : map.getOutputSizes(MediaRecorder.class)) {
+                boolean same = (long) sz.getWidth() * analysisSize.getHeight() == (long) sz.getHeight() * analysisSize.getWidth();
+                if (!same || sz.getWidth() > 1440) continue;
+                if (best == null || (long) sz.getWidth() * sz.getHeight() > (long) best.getWidth() * best.getHeight()) best = sz;
+            }
+        } catch (Exception ignored) {
+        }
+        return best == null ? analysisSize : best;
+    }
+
+    Size recordSize() {
+        return recSize;
+    }
+
+    Size analysisSize() {
+        return analysisSize;
+    }
+
+    int sensorOrientation() {
+        return sensorOrientation;
+    }
+
+    int targetFps() {
+        return fpsRange == null ? 30 : fpsRange.getUpper();
+    }
+
+    long lastFrameTs() {
+        return lastFrameTs;
+    }
+
+    private String cameraId;
 
     private void countFps(long ts) {
         if (fpsWindowStart == 0) {
@@ -457,12 +736,16 @@ final class CameraController {
         return best == null ? analysis : best;
     }
 
-    private static Range<Integer> pickFps(Range<Integer>[] ranges) {
+    /** Analyse as fast as the phone allows; while recording, at most 60 so the clips stay normal. */
+    private static final int FPS_MAX = 120, FPS_REC = 60;
+    private Range<Integer>[] allFps;
+
+    private static Range<Integer> pickFps(Range<Integer>[] ranges, int max) {
         if (ranges == null || ranges.length == 0) return null;
         Range<Integer> best = null;
         for (Range<Integer> r : ranges) {
             int up = r.getUpper();
-            if (up > 60) continue;
+            if (up > max) continue;
             if (best == null || up > best.getUpper() || (up == best.getUpper() && r.getLower() > best.getLower())) best = r;
         }
         return best;
