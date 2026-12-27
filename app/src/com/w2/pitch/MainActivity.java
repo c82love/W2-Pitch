@@ -277,6 +277,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         if (game.rollDay()) game.save(prefs);
         hideSystemBars();
         keepAwake();
@@ -289,6 +290,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         if (calStep > 0) calCancel();
         stopGuideSensor();
         stopCamera();
@@ -321,6 +323,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        if (calStep > 0) {
+            // the still pictures and lines were for the old screen shape
+            calCancel();
+            Toast.makeText(this, "화면이 돌아가서 미트 높이 맞추기를 멈췄어요. 다시 시작해 주세요", Toast.LENGTH_LONG).show();
+        }
         switch (screen) {
             case SCR_START: showStart(); break;
             case SCR_STATS: showStats(); break;
@@ -333,6 +340,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public void onBackPressed() {
+        if (calStep > 0) {
+            calCancel();
+            return;
+        }
         if (overlay != null && overlay.sampling) {
             setSampling(false);
             return;
@@ -359,6 +370,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- start screen
 
     private void showStart() {
+        if (calStep > 0) calCancel();
         stopAux();
         stopCamera();
         closeViewer();
@@ -917,6 +929,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             });
             navBtns[i].setTextSize(13);
+            navBtns[i].setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
+            navBtns[i].setSingleLine(true);
+            Ui.fitLine(navBtns[i]);
             LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(Ui.dp(84), Ui.dp(44));
             if (i > 0) nl.topMargin = Ui.dp(6);
             navCol.addView(navBtns[i], nl);
@@ -2590,6 +2605,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else py1 = Math.min(py1, board.getTop());
         }
         int gap = Ui.dp(12), edge = Ui.dp(8);
+        // 0.8.5: the screen buttons sit at the top left; the card stays to their right
+        int lb = px0;
+        if (navCol != null && navCol.getVisibility() == View.VISIBLE && navCol.getRight() > 0) lb = Math.max(px0, navCol.getRight());
         if (z0 == null || fw <= 0 || fh <= 0 || px1 - px0 < Ui.dp(80)) {
             lp.gravity = Gravity.TOP | Gravity.START;
             callView.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1, px1 - px0), View.MeasureSpec.AT_MOST),
@@ -2603,7 +2621,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         callView.measure(View.MeasureSpec.makeMeasureSpec(px1 - px0, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(Math.max(1, py1 - top), View.MeasureSpec.AT_MOST));
         int cw = callView.getMeasuredWidth(), ch = callView.getMeasuredHeight();
-        float left = z.left - px0, right = px1 - z.right, above = z.top - top, below = py1 - z.bottom;
+        float left = z.left - lb, right = px1 - z.right, above = z.top - top, below = py1 - z.bottom;
         int x, y;
         if (Math.max(left, right) >= cw + gap + edge) {
             // beside the zone, on the roomier side, level with it
@@ -2614,10 +2632,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             y = below >= above ? Math.round(z.bottom + gap) : Math.round(z.top - gap - ch);
         } else {
             // no free side: the corner of the picture farthest from the zone
-            x = z.centerX() > (px0 + px1) / 2f ? px0 + edge : px1 - cw - edge;
+            x = z.centerX() > (px0 + px1) / 2f ? lb + edge : px1 - cw - edge;
             y = z.centerY() > (top + py1) / 2f ? top + edge : py1 - ch - edge;
         }
-        x = Math.max(px0 + edge, Math.min(px1 - cw - edge, x));
+        x = Math.max(lb + edge, Math.min(px1 - cw - edge, x));
         y = Math.max(top + edge, Math.min(py1 - ch - edge, y));
         lp.gravity = Gravity.TOP | Gravity.START;
         lp.leftMargin = x;
@@ -3582,6 +3600,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private LinearLayout navCol;
     private Button[] navBtns;
     private boolean flip180;
+    /** Between onResume and onPause: the camera and sensors run only then. */
+    private boolean resumed;
     private Button flipBtn;
 
     private String flipText() {
@@ -3638,8 +3658,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void setFlip(boolean on) {
+        if (flip180 == on) return;
         flip180 = on;
-        prefs.edit().putBoolean("flip180", on).apply();
+        SharedPreferences.Editor e = prefs.edit().putBoolean("flip180", on);
+        // saved glove lines are measured down the screen inside the zone: a half turn swaps top and bottom
+        for (java.util.Map.Entry<String, ?> en : prefs.getAll().entrySet()) {
+            if (!en.getKey().startsWith("cal_") || !(en.getValue() instanceof String)) continue;
+            String[] f = ((String) en.getValue()).split(",");
+            if (f.length != 6) continue;
+            try {
+                float t = Float.parseFloat(f[0]), b = Float.parseFloat(f[1]);
+                e.putString(en.getKey(), String.format(Locale.US, "%.4f,%.4f", 1f - b, 1f - t) + "," + f[2] + "," + f[3] + "," + f[4] + "," + f[5]);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        e.apply();
         if (camera != null) {
             camera.flip180 = on;
             camera.updateTransform();
@@ -3657,6 +3690,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             float tw = texture.getWidth(), th = texture.getHeight();
             float l = Integer.parseInt(f[1]) / 10000f * tw, t = Integer.parseInt(f[2]) / 10000f * th;
             float r = Integer.parseInt(f[3]) / 10000f * tw, b = Integer.parseInt(f[4]) / 10000f * th;
+            if (camera == null || !camera.mapReady()) return;
+            // keep it on the picture (the other phone's picture can include the dark edges)
+            PointF p0 = camera.toView(0, 0), p1 = camera.toView(1, 1);
+            float x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x), y0 = Math.min(p0.y, p1.y), y1 = Math.max(p0.y, p1.y);
+            l = Math.max(l, x0);
+            r = Math.min(r, x1);
+            t = Math.max(t, y0);
+            b = Math.min(b, y1);
             if (r - l < Ui.dp(16) || b - t < Ui.dp(16)) return;
             setZoneFromView(new RectF(l, t, r, b), true);
             overlay.invalidate();
@@ -3711,7 +3752,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void updateGuideSensor() {
-        if (guideWanted()) {
+        if (guideWanted() && resumed) {
             if (!guideListening) {
                 if (sensors == null) sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
                 Sensor sg = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
@@ -4173,7 +4214,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void startCamera() {
-        if (camera == null || !isCamScreen()) return;
+        // not while the app is in the background (a press on the other phone can change the screen then)
+        if (camera == null || !isCamScreen() || !resumed) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         detector.reset();
         loadZoom();

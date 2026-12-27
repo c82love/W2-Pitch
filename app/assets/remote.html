@@ -442,7 +442,9 @@
   $('edok').onclick = function () {
     if (!ed.got) { toast('사진을 받은 뒤에 정할 수 있어요'); return; }
     if (ed.mode === 'line') {
+      if (ed.sent) { toast('카메라 폰이 받는 중이에요'); return; }
       ed.sent = true;
+      setTimeout(function () { ed.sent = false; }, 11000);
       cmd('caly_' + n4(ed.ly), S && S.cal === 4 ? '미트 아래 선을 정했어요. 저장됐어요' : '미트 위 선을 정했어요', this);
       return;
     }
@@ -458,7 +460,7 @@
     if (!S) return;
     if (ed.open && ed.mode === 'line') {
       if (S.cal !== 3 && S.cal !== 4) { edClose(); }
-      else if (S.cal !== edLastCal) { ed.ly = S.cly != null ? S.cly : 0.5; ed.got = false; ed.tries = 0; edHelp(); edGrab(); }
+      else if (S.cal !== edLastCal) { ed.ly = S.cly != null ? S.cly : 0.5; ed.got = false; ed.tries = 0; ed.sent = false; edHelp(); edGrab(); }
     } else if (!ed.open && (S.cal === 3 || S.cal === 4) && edLastCal !== S.cal && edLastCal >= 1 && edLastCal <= 2) {
       edOpen();
     }
