@@ -72,7 +72,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private ScrollView panelScroll;
     private TextView chip;
     private TextView callView;
-    private Button voiceBtn, pauseBtn, startBtn, castBtn, menuBtn;
+    private Button voiceBtn, pauseBtn, startBtn, castBtn, menuBtn, qrPill;
     private LinearLayout topBar, board;
     private TextView zoomText, modeText;
     private Button modeBtn;
@@ -301,20 +301,40 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 showStats();
             }
         }), Ui.lpTop(-1, Ui.dp(48), 10));
-        Button tvBtn = Ui.secondary(this, "TV로 보기", new View.OnClickListener() {
+        right.addView(Ui.secondary(this, "TV로 보기 (화면 전송)", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openCast();
             }
+        }), Ui.lpTop(-1, Ui.dp(48), 10));
+        right.addView(Ui.text(this, "두 폰으로 하기 (같은 와이파이)", 13, Ui.SUB, true), Ui.lpTop(-1, -2, 16));
+        Button qrBtn = Ui.outline(this, "QR 보여주기\n카메라 폰에서", Ui.YELLOW, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showRemoteDialog();
+            }
         });
-        Button viewBtn = Ui.secondary(this, "다른 폰 화면 보기", new View.OnClickListener() {
+        qrBtn.setContentDescription("QR 보여주기, 카메라로 쓰는 폰에서 누르기");
+        Button viewBtn = Ui.outline(this, "화면 보기·리모컨\n다른 폰에서", Ui.YELLOW, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 askViewerAddress();
             }
         });
-        viewBtn.setContentDescription("다른 폰 화면 보기, 이 폰을 리모컨으로 쓰기");
-        right.addView(Ui.row(this, 10, tvBtn, viewBtn), Ui.lpTop(-1, Ui.dp(48), 10));
+        viewBtn.setContentDescription("화면 보기와 리모컨, 다른 폰에서 누르기");
+        Button[] two = {qrBtn, viewBtn};
+        for (Button b2 : two) {
+            b2.setTextSize(14);
+            b2.setAllCaps(false);
+            b2.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(4));
+        }
+        LinearLayout twoRow = Ui.row(this, 10, qrBtn, viewBtn);
+        for (Button b2 : two) {
+            ViewGroup.LayoutParams lp2 = b2.getLayoutParams();
+            lp2.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            b2.setLayoutParams(lp2);
+        }
+        right.addView(twoRow, Ui.lpTop(-1, Ui.dp(64), 8));
         versionView = Ui.text(this, versionLine(), 12, Ui.SUB, false);
         versionView.setGravity(Gravity.CENTER);
         right.addView(versionView, Ui.lpTop(-1, -2, 10));
@@ -646,13 +666,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 openCast();
             }
         });
+        qrPill = pill("QR", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showRemoteDialog();
+            }
+        });
+        qrPill.setContentDescription("다른 폰 연결 QR 보여주기");
         menuBtn = pill("메뉴", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showLiveMenu(v);
             }
         });
-        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, menuBtn};
+        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, menuBtn};
         for (Button b : bs) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(38));
             lp.leftMargin = Ui.dp(6);
@@ -750,6 +777,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         voiceBtn.setVisibility(live ? View.VISIBLE : View.GONE);
         menuBtn.setVisibility(live ? View.VISIBLE : View.GONE);
         castBtn.setVisibility(View.VISIBLE);
+        qrPill.setVisibility(View.VISIBLE);
     }
 
     private void layoutCamScreen() {
@@ -1484,8 +1512,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             a.setGravity(Gravity.CENTER);
             a.setTextIsSelectable(true);
             box.addView(a, Ui.lpTop(-2, -2, 10));
-            TextView how = Ui.text(this, "같은 와이파이(또는 이 폰의 핫스팟)에 연결된 다른 폰의 카메라로 QR을 찍으면 인터넷 창에서 바로 열려요. "
-                    + "W2-Pitch 앱의 '다른 폰 화면 보기'에 위 주소를 넣어도 돼요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
+            TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요.\n"
+                    + "· 다른 폰의 카메라로 이 QR을 찍으면 인터넷 창에서 바로 열려요.\n"
+                    + "· 또는 다른 폰의 W2-Pitch 시작 화면에서 '화면 보기·리모컨'을 누르고 위 주소를 넣어도 돼요.\n"
+                    + "이 폰은 새 경기 시작 > 존 맞추기 > 완료로 판정 화면까지 가 주세요. 그래야 다른 폰에 판정이 나와요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
             box.addView(how, Ui.lpTop(-1, -2, 10));
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
