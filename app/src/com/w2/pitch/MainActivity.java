@@ -324,34 +324,32 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         screen = SCR_START;
         boolean land = landscape();
 
+        // left: logo and one line on what it is
         LinearLayout left = Ui.vbox(this);
         left.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = Ui.text(this, "W2-Pitch", 46, Ui.YELLOW, true);
+        TextView title = Ui.text(this, "W2-Pitch", land ? 40 : 44, Ui.YELLOW, true);
         title.setTypeface(Ui.heavy());
         title.setIncludeFontPadding(false);
-        titleRow.addView(title);
-        left.addView(titleRow);
-        TextView tag = Ui.text(this, "아이와 하는 투구 놀이,\n스트라이크·볼을 폰이 불러 줘요", 20, Ui.TEXT, true);
-        left.addView(tag, Ui.lpTop(-2, -2, 14));
-        TextView desc = Ui.text(this, "폰을 투수 뒤 삼각대에 세우거나 포수 앞 바닥에 두고, 포수와 홈플레이트가 화면에 다 보이게 놓아 주세요.", 13, Ui.SUB, false);
-        left.addView(desc, Ui.lpTop(-1, -2, 12));
+        left.addView(title);
+        TextView tag = Ui.text(this, "아이와 하는 투구 놀이,\n스트라이크·볼을 폰이 불러 줘요", land ? 17 : 19, Ui.TEXT, true);
+        left.addView(tag, Ui.lpTop(-2, -2, 10));
+        TextView desc = Ui.text(this, "폰을 투수 뒤 삼각대에 세우거나 포수 앞 바닥에 두고, 포수와 홈플레이트가 화면에 다 보이게 놓아 주세요.", 12, Ui.SUB, false);
+        left.addView(desc, Ui.lpTop(-1, -2, 8));
 
+        // right: camera position, one big start button, the rest small in rows
         LinearLayout right = Ui.vbox(this);
         right.setGravity(Gravity.CENTER_VERTICAL);
-        right.addView(Ui.text(this, "카메라 위치", 13, Ui.SUB, true));
-        LinearLayout cards = Ui.row(this, 10,
-                camCard("pitcher", "투수 뒤 (삼각대)", "투수 머리 위 뒤에서 포수와 홈플레이트를 내려다봐요"),
-                camCard("floor", "바닥 (포수 앞)", "폰을 바닥에 두고 포수와 홈플레이트를 크게 찍어요"));
-        // both cards as tall as the taller one
+        right.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true));
+        LinearLayout cards = Ui.row(this, 8,
+                camCard("pitcher", "투수 뒤 (삼각대)", "투수 머리 위 뒤에서 내려다봐요"),
+                camCard("floor", "바닥 (포수 앞)", "바닥에서 포수를 크게 찍어요"));
         for (int i = 0; i < cards.getChildCount(); i++) {
             ViewGroup.LayoutParams lp = cards.getChildAt(i).getLayoutParams();
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             cards.getChildAt(i).setLayoutParams(lp);
         }
         cards.setBaselineAligned(false);
-        right.addView(cards, Ui.lpTop(-1, -2, 10));
+        right.addView(cards, Ui.lpTop(-1, -2, 6));
         final boolean haveZone = zone != null;
         Button go = Ui.primary(this, haveZone ? "지난번 존으로 바로 시작" : "새 경기 시작", new View.OnClickListener() {
             @Override
@@ -362,84 +360,111 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         go.setTextSize(16);
-        right.addView(go, Ui.lpTop(-1, Ui.dp(50), 12));
+        right.addView(go, Ui.lpTop(-1, Ui.dp(50), 10));
+
+        List<Button> small = new ArrayList<Button>();
         if (haveZone) {
-            right.addView(Ui.secondary(this, "존 다시 맞추고 시작", new View.OnClickListener() {
+            small.add(Ui.secondary(this, "존 다시 맞추기", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     game.newGame();
                     game.save(prefs);
                     openCamScreen(SCR_ZONE);
                 }
-            }), Ui.lpTop(-1, Ui.dp(46), 8));
+            }));
         }
-        right.addView(Ui.secondary(this, "오늘 기록 보기", new View.OnClickListener() {
+        small.add(Ui.secondary(this, "오늘 기록", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showStats();
             }
-        }), Ui.lpTop(-1, Ui.dp(48), 10));
-        right.addView(Ui.secondary(this, "TV로 보기 (화면 전송)", new View.OnClickListener() {
+        }));
+        small.add(Ui.secondary(this, "TV로 보기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 openCast();
             }
-        }), Ui.lpTop(-1, Ui.dp(48), 10));
+        }));
         if (!TestLog.recordings(this).isEmpty()) {
-            right.addView(Ui.secondary(this, "시험 녹화 보내기 (zip)", new View.OnClickListener() {
+            Button send = Ui.secondary(this, "녹화 보내기", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     showRecordings();
                 }
-            }), Ui.lpTop(-1, Ui.dp(44), 10));
+            });
+            send.setContentDescription("시험 녹화 보내기 (zip)");
+            small.add(send);
         }
-        right.addView(Ui.text(this, "두 폰으로 하기 (같은 와이파이)", 13, Ui.SUB, true), Ui.lpTop(-1, -2, 16));
-        Button qrBtn = Ui.outline(this, "QR 보여주기\n카메라 폰에서", Ui.YELLOW, new View.OnClickListener() {
+        // two phones: shown small, on the same rows
+        Button qrBtn = Ui.outline(this, "QR 보여주기", Ui.YELLOW, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showRemoteDialog();
             }
         });
         qrBtn.setContentDescription("QR 보여주기, 카메라로 쓰는 폰에서 누르기");
-        Button viewBtn = Ui.outline(this, "화면 보기·리모컨\n다른 폰에서", Ui.YELLOW, new View.OnClickListener() {
+        Button viewBtn = Ui.outline(this, "리모컨으로 쓰기", Ui.YELLOW, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 askViewerAddress();
             }
         });
         viewBtn.setContentDescription("화면 보기와 리모컨, 다른 폰에서 누르기");
-        Button[] two = {qrBtn, viewBtn};
-        for (Button b2 : two) {
-            b2.setTextSize(14);
-            b2.setAllCaps(false);
-            b2.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(4));
+        qrBtn.setTextColor(Ui.YELLOW);
+        small.add(qrBtn);
+        small.add(viewBtn);
+        int perRow = 3;
+        for (int i = 0; i < small.size(); i += perRow) {
+            int n = Math.min(perRow, small.size() - i);
+            View[] rowViews = new View[perRow];
+            for (int k = 0; k < perRow; k++) {
+                if (k < n) {
+                    Button sb = small.get(i + k);
+                    compact(sb);
+                    rowViews[k] = sb;
+                } else {
+                    rowViews[k] = new View(this);
+                }
+            }
+            right.addView(Ui.row(this, 8, rowViews), Ui.lpTop(-1, Ui.dp(40), 8));
         }
-        LinearLayout twoRow = Ui.row(this, 10, qrBtn, viewBtn);
-        for (Button b2 : two) {
-            ViewGroup.LayoutParams lp2 = b2.getLayoutParams();
-            lp2.height = ViewGroup.LayoutParams.MATCH_PARENT;
-            b2.setLayoutParams(lp2);
+        right.addView(Ui.text(this, "두 폰(같은 와이파이): 카메라 폰에서 QR, 다른 폰에서 리모컨", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        versionView = Ui.text(this, versionLine(), 11, Ui.SUB, false);
+        if (land) {
+            left.addView(versionView, Ui.lpTop(-1, -2, 14));
+        } else {
+            versionView.setGravity(Gravity.CENTER);
+            right.addView(versionView, Ui.lpTop(-1, -2, 10));
         }
-        right.addView(twoRow, Ui.lpTop(-1, Ui.dp(64), 8));
-        versionView = Ui.text(this, versionLine(), 12, Ui.SUB, false);
-        versionView.setGravity(Gravity.CENTER);
-        right.addView(versionView, Ui.lpTop(-1, -2, 10));
 
         LinearLayout body = new LinearLayout(this);
         if (land) {
             body.setOrientation(LinearLayout.HORIZONTAL);
-            body.setPadding(Ui.dp(36), Ui.dp(24), Ui.dp(36), Ui.dp(24));
-            body.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Ui.dp(360), -1);
-            rp.leftMargin = Ui.dp(32);
+            body.setPadding(Ui.dp(32), Ui.dp(12), Ui.dp(32), Ui.dp(12));
+            body.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Ui.dp(400), -2);
+            rp.leftMargin = Ui.dp(28);
+            rp.gravity = Gravity.CENTER_VERTICAL;
             body.addView(right, rp);
+            body.setGravity(Gravity.CENTER_VERTICAL);
         } else {
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setPadding(Ui.dp(24), Ui.dp(48), Ui.dp(24), Ui.dp(32));
+            body.setPadding(Ui.dp(22), Ui.dp(36), Ui.dp(22), Ui.dp(24));
             body.addView(left, Ui.lp(-1, -2));
-            body.addView(right, Ui.lpTop(-1, -2, 32));
+            body.addView(right, Ui.lpTop(-1, -2, 24));
         }
-        setScreen(scroll(body, land));
+        setScreen(scroll(body, true));
+    }
+
+    /** a small one-line button for the start screen's rows */
+    private void compact(Button b) {
+        b.setTextSize(13);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
     }
 
     private String versionLine() {
@@ -456,7 +481,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private View camCard(final String id, String label, String desc) {
         boolean on = id.equals(cam);
         LinearLayout c = Ui.vbox(this);
-        c.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
+        c.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
         c.setBackground(Ui.ripple(Ui.round(on ? Ui.CARD_ON : Ui.PANEL, on ? Ui.YELLOW : Ui.BORDER, 14, 2)));
         c.addView(Ui.text(this, label, 15, Ui.TEXT, true));
         c.addView(Ui.text(this, desc, 12, Ui.SUB, false), Ui.lpTop(-1, -2, 4));

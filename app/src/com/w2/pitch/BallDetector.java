@@ -114,6 +114,9 @@ final class BallDetector {
     private int[] labels, queue;
     private int frames;
     private long restUntil;
+    // test recording: keep writing what is seen after a call too (rest), without tracking anything,
+    // so where the ball really ended up can be checked against the call afterwards
+    private boolean watchOnly, restLog;
     private boolean tracking;
     private long trackStart;
     private int miss;
@@ -325,6 +328,13 @@ final class BallDetector {
             return;
         }
         if (now < restUntil) {
+            if (logOn && estimateShift()) {
+                watchOnly = true;
+                detect(planes, now);
+                watchOnly = false;
+                tracking = false;
+                pts.clear();
+            }
             setState(ST_REST);
             swap();
             return;
@@ -706,7 +716,9 @@ final class BallDetector {
         }
         int area = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
         int coreArea = Math.max(1, (Math.min(cx1, rx1) - Math.max(cx0, rx0) + 1) * (Math.min(cy1, ry1) - Math.max(cy0, ry0) + 1));
-        if (holdQuiet) {
+        boolean onlyWatch = watchOnly;
+        watchOnly = false;
+        if (holdQuiet && !onlyWatch) {
             // a call was just made: the catcher is still moving or throwing the ball back.
             // Look again only once the area has been still for a moment.
             if (coreMotion <= Math.max(minA * 2, coreArea / 300)) {
@@ -719,10 +731,11 @@ final class BallDetector {
             } else {
                 tracking = false;
                 pts.clear();
-                return;
+                if (!logOn) return;
+                onlyWatch = true;
             }
         }
-        if (coreMotion > coreArea / 4 || motion > area / 3) {
+        if (!onlyWatch && (coreMotion > coreArea / 4 || motion > area / 3)) {
             // a person or the whole picture moved: not a ball
             if (tracking) reject("큰 움직임(사람)이라 버림");
             tracking = false;
@@ -855,6 +868,14 @@ final class BallDetector {
             }
         }
 
+        if (onlyWatch) {
+            // resting after a call: only recorded, never judged
+            tracking = false;
+            pts.clear();
+            restLog = true;
+            endLog();
+            return;
+        }
         boolean nearZone = found && bestX >= cx0 && bestX <= cx1 && bestY >= cy0 && bestY <= cy1;
         if (found && tracking && pts.size() >= 2 && nearZone && breaksFlight(bestX, bestY)) {
             // finish() checks that the flight reached the zone
@@ -906,6 +927,8 @@ final class BallDetector {
     private void endLog() {
         if (!logOn || lb.length() == 0) return;
         lb.append("],\"tk\":").append(tracking ? pts.size() : 0);
+        if (restLog) lb.append(",\"rest\":1");
+        restLog = false;
         if (tracking && !pts.isEmpty()) {
             float[] q = pts.get(pts.size() - 1);
             lb.append(",\"at\":[").append(r3(q[0] / w)).append(',').append(r3(q[1] / h)).append(']');
