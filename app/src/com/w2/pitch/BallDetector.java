@@ -750,8 +750,12 @@ final class BallDetector {
         ey /= el;
         // the watch area: around the zone, and stretched far toward the pitcher so the ball is seen coming
         float ext = 3.0f;
-        float left = zw * 0.5f + (ex < -0.3f ? zw * ext : 0), right = zw * 0.5f + (ex > 0.3f ? zw * ext : 0);
-        float up = zh * 0.4f + (ey < -0.3f ? zh * ext : 0), down = zh * 0.4f + (ey > 0.3f ? zh * ext : 0);
+        // across the flight line look one zone size each way (high / wide balls are caught there),
+        // behind the zone a little, toward the pitcher far
+        boolean horiz = Math.abs(ex) > Math.abs(ey);
+        float sideW = horiz ? zw * 0.5f : zw * 1.0f, sideH = horiz ? zh * 1.0f : zh * 0.4f;
+        float left = sideW + (ex < -0.3f ? zw * ext : 0), right = sideW + (ex > 0.3f ? zw * ext : 0);
+        float up = sideH + (ey < -0.3f ? zh * ext : 0), down = sideH + (ey > 0.3f ? zh * ext : 0);
         float gd = gateDepth;
         if (gd > 0) {
             // the band never reaches the zone: it keeps to the edge's share of the way to the zone
@@ -950,7 +954,13 @@ final class BallDetector {
                 onlyWatch = true;
             }
         }
-        lastBusyFrac = motion / (float) area;
+        { // share of the picture moving, measured against the narrower 0.8.1 watch area, so widening
+          // the watch area for high / wide balls does not water down the 'person passing' check
+          float l0 = zw * 0.5f + (ex < -0.3f ? zw * 3f : 0), r0 = zw * 0.5f + (ex > 0.3f ? zw * 3f : 0);
+          float u0 = zh * 0.4f + (ey < -0.3f ? zh * 3f : 0), d0 = zh * 0.4f + (ey > 0.3f ? zh * 3f : 0);
+          int ax0 = Math.max(1, (int) (zx0 - l0)), ax1 = Math.min(w - 2, (int) (zx1 + r0)), ay0 = Math.max(1, (int) (zy0 - u0)), ay1 = Math.min(h - 2, (int) (zy1 + d0));
+          if (gEff > 0) { float into = 0.5f * gEff; if (gateAxis == 1 && gateLow) ay0 = Math.min(ay0, Math.max(1, (int) (into * h))); else if (gateAxis == 1) ay1 = Math.max(ay1, Math.min(h - 2, (int) (h - into * h))); else if (gateLow) ax0 = Math.min(ax0, Math.max(1, (int) (into * w))); else ax1 = Math.max(ax1, Math.min(w - 2, (int) (w - into * w))); }
+          lastBusyFrac = motion / (float) Math.max(1, (ax1 - ax0 + 1) * (ay1 - ay0 + 1)); }
         if (!onlyWatch && (coreMotion > coreArea / 4 || motion > area / 3)) {
             // a person or the whole picture moved: not a ball
             if (tracking) reject("큰 움직임(사람)이라 버림");
@@ -1006,8 +1016,9 @@ final class BallDetector {
                     float along = (cx - zcx) * ex + (cy - zcy) * ey;
                     if (along < gStartMin) continue;
                 }
-                // and with something ball-sized, not an arm
-                if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
+                // and with something ball-sized, not an arm. The ball looks bigger when it is
+                // nearer the camera than the zone (behind-pitcher view): allow up to 2.5 ball sizes
+                if (cnt > ballD * ballD * 4f || dim > ballD * 2.5f) continue;
             } else if (pts.size() >= 2) {
                 // the ball keeps its size: a much bigger lump is the glove or a hand taking over
                 if (cnt > trackSize * 2.2f + 6 || dim > trackDim * 1.9f + 2) continue;
@@ -1322,8 +1333,10 @@ final class BallDetector {
             return;
         }
         long since = now - BUSY_NS;
-        if (countSince(busyN, since) >= BUSY_LUMPS || countSince(busyA, since) >= BUSY_AREA) {
-            reject("사람이 지나가서 버림");
+        // a person passing = much of the picture moving (a share, so it fits any zone size / view);
+        // many small lumps alone is often just the catcher reaching for the ball
+        if (countSince(busyA, since) >= BUSY_AREA) {
+            reject("화면 앞이 가려져서 버림");
             pts.clear();
             return;
         }
@@ -1353,7 +1366,8 @@ final class BallDetector {
             float a0 = (p0[0] - zcx) * ex + (p0[1] - zcy) * ey, a1 = (p1[0] - zcx) * ex + (p1[1] - zcy) * ey;
             // not right after the catcher threw the ball back (its flight up toward the edge)
             est = inGate(p0[0], p0[1]) && a0 - a1 >= halfAlong * 1.5f && a1 <= halfAlong * 3f
-                    && now - lastOutward > EST_QUIET_NS && !startOutward;
+                    && now - lastOutward > EST_QUIET_NS && !startOutward
+                    && (a0 - a1) >= 0.7f * (float) Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
         }
         lastEstimated = est;
         if (startOutward && pts.size() <= 2) {

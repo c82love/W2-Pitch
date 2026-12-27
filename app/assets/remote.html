@@ -29,30 +29,31 @@
   .pip { width:22px; height:22px; border-radius:50%; border:2px solid var(--border); }
   #tot { font-size:13px; color:var(--sub2); }
   .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:12px 8px; font-size:16px; font-weight:700; min-height:62px; }
-  button small { display:block; font-size:12px; font-weight:400; color:var(--sub); margin-top:3px; }
+  /* every button: one height, one line, never wraps */
+  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:0 10px; font-size:16px; font-weight:700; height:56px; min-height:56px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button.sel { background:var(--y); color:#14110A; border-color:var(--y); }
+  #go.sel { background:var(--g); border-color:var(--g); color:#0B1A10; }
+  #pause.sel { background:var(--r); border-color:var(--r); color:#1A0B0A; }
   button:active { filter:brightness(1.25); }
   button:disabled { opacity:.45; }
-  #arm { grid-column:1 / span 2; background:var(--y); color:#14110A; border:none; font-size:19px; }
-  #arm small { color:#3D3315; }
-  #rec { grid-column:1 / span 2; min-height:46px; padding:8px; }
-  #rec small { display:inline; margin-left:6px; }
+  #arm { grid-column:1 / span 2; background:var(--y); color:#14110A; border:none; font-size:18px; }
+  #rec { grid-column:1 / span 2; }
   #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:14px; }
   #moved h2 { margin:0 0 4px; font-size:19px; color:var(--r); }
   #moved p { margin:0 0 10px; font-size:14px; color:var(--sub2); }
-  #moved button { width:100%; min-height:48px; }
-  #vbtn { min-height:34px; padding:4px 12px; font-size:13px; border-radius:999px; flex:none; }
+  #moved button { width:100%; }
+  #vbtn { height:44px; min-height:44px; padding:0 14px; font-size:14px; border-radius:999px; flex:none; }
   #vbtn.on { background:var(--y); color:#14110A; border-color:var(--y); }
   #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
   #appbar { display:none; margin:0 0 8px; padding:10px 14px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:15px; }
   #appbar b { color:var(--y); }
   #opts { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 12px; }
-  #opts summary { font-size:15px; font-weight:700; padding:6px 0; cursor:pointer; }
+  #opts summary { font-size:15px; font-weight:700; padding:12px 0; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #opts summary small { font-weight:400; color:var(--sub); margin-left:6px; font-size:12px; }
   .orow { margin:6px 0 8px; }
   .orow .ol { font-size:12px; color:var(--sub); margin-bottom:4px; }
   .orow .oc { display:flex; gap:6px; }
-  .orow button { flex:1; min-height:40px; padding:6px 4px; font-size:14px; font-weight:600; }
+  .orow button { flex:1; height:48px; min-height:48px; padding:0 4px; font-size:14px; font-weight:600; }
   .orow button.sel { background:var(--y); color:#14110A; border-color:var(--y); font-weight:800; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
   @media (orientation:landscape) {
@@ -80,10 +81,12 @@
       <div id="tot"></div>
     </div>
     <div class="btns">
-      <button id="arm">투구 시작<small>누르고 4초 안에 던지기</small></button>
-      <button id="flip">직전 판정 취소<small>스트라이크 ↔ 볼 바꾸기</small></button>
-      <button id="undo">오동작 취소<small>잘못 잡힌 공 지우기</small></button>
-      <button id="rec" class="rec">시험 녹화 시작<small>영상+판정 기록 저장</small></button>
+      <button id="go">판정 시작</button>
+      <button id="pause">판정 멈춤</button>
+      <button id="arm">투구 시작</button>
+      <button id="flip">S↔B 바꾸기</button>
+      <button id="undo">오동작 지우기</button>
+      <button id="rec" class="rec">시험 녹화 시작</button>
     </div>
     <details id="opts">
       <summary>판정 옵션<small id="osum"></small></summary>
@@ -144,6 +147,8 @@
       .catch(function () { toast('보내지 못했어요. 연결을 확인해 주세요'); });
   }
   $('arm').onclick = function () { cmd('arm'); };
+  $('go').onclick = function () { cmd('go', '판정을 시작해요'); };
+  $('pause').onclick = function () { cmd('pause', '판정을 멈춰요'); };
   // judging options: each button sends its own setting; the camera phone's answer redraws them
   var obtns = document.querySelectorAll('#opts button[data-o]');
   for (var oi = 0; oi < obtns.length; oi++) {
@@ -284,17 +289,22 @@
     $('tot').textContent = S.tot || '';
     var arm = $('arm');
     arm.disabled = !S.ok || !S.bm || S.mv;
-    arm.innerHTML = S.bm ? (S.arm > 0 ? '공 기다리는 중 ' + Math.ceil(S.arm) + '초<small>지금 던지세요</small>' : '투구 시작<small>누르고 4초 안에 던지기</small>')
-      : '투구 시작<small>지금은 자동 판정이라 안 눌러도 돼요</small>';
+    arm.textContent = S.bm ? (S.arm > 0 ? '지금 던지세요 ' + Math.ceil(S.arm) + '초' : '투구 시작 (4초)') : '자동 판정 중';
+    arm.disabled = arm.disabled || !!S.pa;
+    $('go').disabled = !S.ok; $('pause').disabled = !S.ok;
+    $('go').className = S.ok && !S.pa ? 'sel' : '';
+    $('pause').className = S.ok && S.pa ? 'sel' : '';
+    $('go').textContent = S.ok && !S.pa ? '● 판정 중' : '판정 시작';
+    $('pause').textContent = S.ok && S.pa ? '● 멈춤' : '판정 멈춤';
     $('flip').disabled = !S.any; $('undo').disabled = !S.any;
     var rec = $('rec');
     rec.disabled = !S.ok;
     if (S.rec) {
       var rs = S.recs || 0;
-      rec.innerHTML = '● 녹화 중 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + '<small>누르면 끝내기</small>';
+      rec.textContent = '● 녹화 중 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + ' (끝내기)';
       rec.style.borderColor = '#FF6B5E'; rec.style.color = '#FF6B5E';
     } else {
-      rec.innerHTML = '시험 녹화 시작<small>영상+판정 기록 저장</small>';
+      rec.textContent = '시험 녹화 시작';
       rec.style.borderColor = ''; rec.style.color = '';
     }
     if (S.call && S.call.id !== lastCall) {

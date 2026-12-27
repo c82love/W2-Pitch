@@ -364,7 +364,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         go.setTextSize(16);
-        right.addView(go, Ui.lpTop(-1, Ui.dp(50), 10));
+        right.addView(go, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 10));
 
         List<Button> small = new ArrayList<Button>();
         if (haveZone) {
@@ -430,7 +430,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     rowViews[k] = new View(this);
                 }
             }
-            right.addView(Ui.row(this, 8, rowViews), Ui.lpTop(-1, Ui.dp(40), 8));
+            right.addView(Ui.row(this, 8, rowViews), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         }
         right.addView(Ui.text(this, "두 폰(같은 와이파이): 카메라 폰에서 QR, 다른 폰에서 리모컨", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         versionView = Ui.text(this, versionLine(), 11, Ui.SUB, false);
@@ -460,14 +460,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         setScreen(scroll(body, true));
     }
 
+    private View tidied(View v) {
+        Ui.tidy(v);
+        return v;
+    }
+
     /** a small one-line button for the start screen's rows */
     private void compact(Button b) {
         b.setTextSize(13);
         b.setAllCaps(false);
         b.setSingleLine(true);
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
         b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
     }
 
@@ -517,6 +520,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void setScreen(View v) {
         root.removeAllViews();
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        Ui.tidy(v);
         keepAwake();
     }
 
@@ -624,11 +628,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         LinearLayout buttons = new LinearLayout(this);
-        buttons.addView(cont, new LinearLayout.LayoutParams(0, Ui.dp(46), 2));
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, Ui.dp(46), 1);
+        buttons.addView(cont, new LinearLayout.LayoutParams(0, Ui.dp(Ui.H), 2));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, Ui.dp(Ui.H), 1);
         bp.leftMargin = Ui.dp(10);
         buttons.addView(newG, bp);
-        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, Ui.dp(46), 1);
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, Ui.dp(Ui.H), 1);
         bp2.leftMargin = Ui.dp(10);
         buttons.addView(home, bp2);
 
@@ -770,8 +774,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         startBtn.setTextSize(13);
-        startBtn.setMinHeight(Ui.dp(38));
-        startBtn.setMinimumHeight(Ui.dp(38));
         startBtn.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
         pauseBtn = pill("", new View.OnClickListener() {
             @Override
@@ -819,7 +821,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         setPill.setContentDescription("존 세부 설정 열기·닫기");
         Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, setPill, menuBtn};
         for (Button b : bs) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(38));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H));
             lp.leftMargin = Ui.dp(6);
             topBar.addView(b, lp);
         }
@@ -831,7 +833,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
         zoneHint.setMaxLines(2);
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        hlp.topMargin = Ui.dp(54);
+        hlp.topMargin = Ui.dp(64);
         hlp.leftMargin = hlp.rightMargin = Ui.dp(8);
         camFrame.addView(zoneHint, hlp);
 
@@ -893,7 +895,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         callView.setPadding(Ui.dp(26), Ui.dp(10), Ui.dp(26), Ui.dp(12));
         callView.setVisibility(View.GONE);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        clp.topMargin = Ui.dp(64);
+        clp.topMargin = Ui.dp(72);
         camFrame.addView(callView, clp);
 
         movedPanel = Ui.vbox(this);
@@ -954,10 +956,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private Button pill(String s, View.OnClickListener l) {
         Button b = Ui.secondary(this, s, l);
         b.setBackground(Ui.ripple(Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
-        b.setMinHeight(Ui.dp(38));
-        b.setMinimumHeight(Ui.dp(38));
-        b.setMinWidth(Ui.dp(44));
-        b.setMinimumWidth(Ui.dp(44));
+        b.setMinWidth(Ui.dp(48));
+        b.setMinimumWidth(Ui.dp(48));
         b.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
         b.setTextSize(13);
         return b;
@@ -980,8 +980,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         setPill.setVisibility(live ? View.GONE : View.VISIBLE);
         setPill.setText(zonePanelOpen ? "설정 닫기" : "존 설정");
         setPill.setTextColor(zonePanelOpen ? Ui.YELLOW : Ui.TEXT);
-        castBtn.setVisibility(View.VISIBLE);
-        qrPill.setVisibility(View.VISIBLE);
+        castBtn.setVisibility(live ? View.GONE : View.VISIBLE);
+        qrPill.setVisibility(live ? View.GONE : View.VISIBLE);
     }
 
     private void layoutCamScreen() {
@@ -1055,12 +1055,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.text(this, "팁: 확대는 2배쯤이 좋아요. 존 위로 화면의 절반쯤 여유를 두면 머리 위로 오는 높은 공도 찍혀요.", 11, Ui.SUB2, false));
         autoZoneBox = Ui.vbox(this);
         autoZoneStatus = Ui.text(this, "", 11, Ui.SUB, false);
-        autoZoneBox.addView(Ui.secondary(this, "포수 보고 존 다시 그리기", new View.OnClickListener() {
+        autoZoneBox.addView(Ui.secondary(this, "포수 보고 존 자동", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 runAutoZone();
             }
-        }), Ui.lpTop(-1, Ui.dp(44), 0));
+        }), Ui.lpTop(-1, Ui.dp(Ui.H), 0));
         autoZoneBox.addView(autoZoneStatus, Ui.lpTop(-1, -2, 4));
         p.addView(autoZoneBox, Ui.lpTop(-1, -2, 10));
         updateAutoZoneUi();
@@ -1092,7 +1092,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         .show();
             }
         });
-        p.addView(entryBtn, Ui.lpTop(-1, Ui.dp(44), 6));
+        p.addView(entryBtn, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         updateEntryUi();
 
         p.addView(Ui.text(this, "공 색 (선택)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
@@ -1110,19 +1110,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }
         });
-        p.addView(colorBtn, Ui.lpTop(-1, Ui.dp(44), 6));
+        p.addView(colorBtn, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
 
         p.addView(Ui.text(this, "무시할 색 (글러브·옷)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
         ignoreStatus = Ui.text(this, "", 12, Ui.SUB2, false);
         p.addView(ignoreStatus, Ui.lpTop(-1, -2, 4));
         LinearLayout ir = new LinearLayout(this);
         ir.setOrientation(LinearLayout.HORIZONTAL);
-        ir.addView(Ui.secondary(this, "색 추가 (화면에서 누르기)", new View.OnClickListener() {
+        ir.addView(Ui.secondary(this, "색 추가", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 setSampling(true, true);
             }
-        }), new LinearLayout.LayoutParams(0, Ui.dp(44), 2));
+        }), new LinearLayout.LayoutParams(0, Ui.dp(Ui.H), 2));
         ignoreClearBtn = Ui.secondary(this, "지우기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1131,7 +1131,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 updateColorUi();
             }
         });
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, Ui.dp(44), 1);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, Ui.dp(Ui.H), 1);
         clp.leftMargin = Ui.dp(6);
         ir.addView(ignoreClearBtn, clp);
         p.addView(ir, Ui.lpTop(-1, -2, 6));
@@ -1147,7 +1147,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 ensureZone();
                 overlay.invalidate();
             }
-        }), Ui.lpTop(-1, Ui.dp(44), 16));
+        }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
         return p;
     }
 
@@ -1542,10 +1542,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             });
             bs[i].setTextSize(13);
-            bs[i].setMinHeight(Ui.dp(38));
-            bs[i].setMinimumHeight(Ui.dp(38));
         }
-        p.addView(Ui.row(this, 6, bs), Ui.lpTop(-1, Ui.dp(38), 4));
+        p.addView(Ui.row(this, 6, bs), Ui.lpTop(-1, Ui.dp(Ui.H), 4));
         if (hint != null) p.addView(Ui.text(this, hint, 11, Ui.SUB, false), Ui.lpTop(-1, -2, 3));
         Runnable r = new Runnable() {
             @Override
@@ -1572,7 +1570,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         v.setPadding(Ui.dp(20), Ui.dp(12), Ui.dp(20), Ui.dp(4));
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("판정 옵션")
-                .setView(scroll(v, false))
+                .setView(tidied(scroll(v, false)))
                 .setPositiveButton("닫기", null)
                 .show();
     }
@@ -1581,10 +1579,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (modeText == null) return;
         if (buttonMode) {
             modeText.setText("버튼 모드 · 블루투스 리모컨이나 볼륨 버튼, 화면의 투구 시작 버튼을 누른 뒤 4초 동안만 공을 봐요");
-            modeBtn.setText("자동으로 바꾸기");
+            modeBtn.setText("자동 모드로");
         } else {
             modeText.setText("자동 · 공이 오면 알아서 판정해요");
-            modeBtn.setText("리모컨 버튼으로 시작하기");
+            modeBtn.setText("버튼 모드로");
         }
     }
 
@@ -1727,10 +1725,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         String[] items = {"기록 보기", "존·확대 다시 맞추기",
                 "판정 옵션: " + optionsSummary(),
                 "다른 폰으로 보기·리모컨",
-                "감지 확인 모드: " + (debugOn ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
-                "판정 외치기: " + (callVoice ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
-                testLog != null ? "시험 녹화 끝내기" : "시험 녹화 시작 (영상+판정 기록)",
-                "시험 녹화 보내기 (zip)",
+                "TV로 보기",
+                "감지 확인 모드: " + (debugOn ? "켜짐" : "꺼짐"),
+                "판정 외치기: " + (callVoice ? "켜짐" : "꺼짐"),
+                testLog != null ? "시험 녹화 끝내기" : "시험 녹화 시작",
+                "시험 녹화 보내기",
                 "처음 화면"};
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setItems(items, new DialogInterface.OnClickListener() {
@@ -1741,19 +1740,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                             case 1: openCamScreen(SCR_ZONE); break;
                             case 2: showOptionsDialog(); break;
                             case 3: showRemoteDialog(); break;
-                            case 4:
+                            case 4: openCast(); break;
+                            case 5:
                                 debugOn = !debugOn;
                                 prefs.edit().putBoolean("debug", debugOn).apply();
                                 detector.debugOn = debugOn;
                                 overlay.debugOn = debugOn;
                                 overlay.invalidate();
                                 break;
-                            case 5:
+                            case 6:
                                 callVoice = !callVoice;
                                 prefs.edit().putBoolean("callVoice", callVoice).apply();
                                 break;
-                            case 6: toggleTestRec(); break;
-                            case 7: showRecordings(); break;
+                            case 7: toggleTestRec(); break;
+                            case 8: showRecordings(); break;
                             default: showStart(); break;
                         }
                     }
@@ -1794,7 +1794,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void updateEntryUi() {
-        if (entryBtn != null) entryBtn.setText("공이 화면 " + ENTRY_NAMES[entrySide()] + "에서 들어와요 (바꾸기)");
+        if (entryBtn != null) entryBtn.setText("공 들어오는 쪽: " + ENTRY_NAMES[entrySide()] + " (바꾸기)");
     }
 
     @Override
@@ -1941,8 +1941,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         s.setContentDescription("스트라이크 직접 넣기");
         b.setContentDescription("볼 직접 넣기");
-        board.addView(Ui.row(this, 6, s, b), Ui.lpTop(-1, Ui.dp(44), 8));
-        board.addView(Ui.row(this, 6, fixBtn, delBtn), Ui.lpTop(-1, Ui.dp(42), 6));
+        board.addView(Ui.row(this, 6, s, b), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        board.addView(Ui.row(this, 6, fixBtn, delBtn), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
     }
 
     private void refreshLive() {
@@ -2469,7 +2469,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     return;
                 }
                 if (screen != SCR_LIVE) return;
-                if ("arm".equals(a)) armPitch();
+                if ("go".equals(a) || "pause".equals(a)) {
+                    paused = "pause".equals(a);
+                    detector.paused = paused;
+                    updateTopButtons();
+                    updateChip();
+                } else if ("arm".equals(a)) armPitch();
                 else if ("flip".equals(a)) flipLastCall();
                 else if ("undo".equals(a)) removeLastCall();
                 else if ("resume".equals(a) && detector.isMoved()) resumeAfterMove();
@@ -2543,6 +2548,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         sb.append(",\"tot\":").append(RemoteServer.q("투구 " + t.total + " · 스트라이크 " + ratio + " · 삼진 " + t.k + " · 볼넷 " + t.bb));
         sb.append(",\"any\":").append(!cur.isEmpty());
         sb.append(",\"bm\":").append(buttonMode);
+        sb.append(",\"pa\":").append(paused);
         sb.append(",\"op\":[").append(gateOn ? 1 : 0).append(',').append(judgeCross ? 1 : 0).append(',').append(level).append(',').append(buttonMode ? 1 : 0).append(']');
         sb.append(",\"arm\":").append(String.format(Locale.US, "%.1f", detector.armLeft));
         sb.append(",\"rec\":").append(testLog != null);
@@ -2611,7 +2617,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("다른 폰으로 보기·리모컨")
-                .setView(scroll(box, false))
+                .setView(tidied(scroll(box, false)))
                 .setPositiveButton("닫기", null)
                 .setNegativeButton("연결 끊기", new DialogInterface.OnClickListener() {
                     @Override
@@ -2675,7 +2681,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         box.addView(hostIn, Ui.lpTop(-1, -2, 2));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("다른 폰 화면 보기·리모컨")
-                .setView(box)
+                .setView(tidied(box))
                 .setPositiveButton("연결", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {

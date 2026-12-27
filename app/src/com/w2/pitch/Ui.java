@@ -32,6 +32,10 @@ final class Ui {
 
     static float density = 1f;
 
+    /** One button height on every screen (finger-friendly). The big start button is the only taller one. */
+    static final float H = 48f;
+    static final float H_MAIN = 56f;
+
     private Ui() {}
 
     static int dp(float v) {
@@ -69,8 +73,10 @@ final class Ui {
         b.setText(s);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
-        b.setMinHeight(dp(44));
-        b.setMinimumHeight(dp(44));
+        b.setMinHeight(dp(H));
+        b.setMinimumHeight(dp(H));
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setPadding(dp(10), 0, dp(10), 0);
@@ -129,6 +135,49 @@ final class Ui {
             r.addView(views[i], weight(1, i == 0 ? 0 : gapDp));
         }
         return r;
+    }
+
+    /**
+     * Run over a screen once it is built: every button gets the same height, keeps its label on one
+     * line, and (where its width is set by the layout) shrinks the letters to fit instead of wrapping.
+     */
+    static void tidy(View v) {
+        if (v instanceof Button) {
+            Button b = (Button) v;
+            b.setSingleLine(true);
+            b.setMaxLines(1);
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (b.getMinHeight() < dp(H)) {
+                b.setMinHeight(dp(H));
+                b.setMinimumHeight(dp(H));
+            }
+            android.view.ViewGroup.LayoutParams lp = b.getLayoutParams();
+            if (lp != null && lp.height > 0 && lp.height < dp(H)) {
+                lp.height = dp(H);
+                b.setLayoutParams(lp);
+            }
+            if (lp != null && lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT && android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    int max = Math.max(dp(10), Math.round(b.getTextSize()));
+                    TextView.class.getMethod("setAutoSizeTextTypeUniformWithConfiguration", int.class, int.class, int.class, int.class)
+                            .invoke(b, Math.min(max, Math.round(10 * density * 1.0f)), max, 1, android.util.TypedValue.COMPLEX_UNIT_PX);
+                } catch (Throwable ignored) {
+                }
+            }
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            // a row of buttons is never lower than a button
+            android.view.ViewGroup.LayoutParams glp = g.getLayoutParams();
+            boolean hasButton = false;
+            for (int i = 0; i < g.getChildCount(); i++) if (g.getChildAt(i) instanceof Button) hasButton = true;
+            if (hasButton && glp != null && glp.height > 0 && glp.height < dp(H)) {
+                glp.height = dp(H);
+                g.setLayoutParams(glp);
+            }
+            for (int i = 0; i < g.getChildCount(); i++) tidy(g.getChildAt(i));
+        }
     }
 
     static LinearLayout vbox(Context c) {
