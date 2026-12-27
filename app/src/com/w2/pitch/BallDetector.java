@@ -666,6 +666,7 @@ final class BallDetector {
         // how far the zone reaches toward the pitcher, and the size of the zone along that line
         float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
         float sizeAlong = halfAlong * 2f;
+        float startMin = startMin(zcx, zcy, ex, ey, halfAlong);
 
         // test recordings (0.7.0): the ball is about a seventh of the zone across
         float ballD = Math.max(2f, Math.min(zw, zh) / 7f);
@@ -839,7 +840,7 @@ final class BallDetector {
                         // a new flight may only start on the pitcher's side, away from the zone:
                         // movement that first shows up at the zone (glove, hands) is never a pitch
                         float along = (cx - zcx) * ex + (cy - zcy) * ey;
-                        if (along < halfAlong * 0.8f) continue;
+                        if (along < startMin) continue;
                         // and with something ball-sized, not an arm
                         if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
                     } else if (pts.size() >= 2) {
@@ -890,7 +891,7 @@ final class BallDetector {
             pts.clear();
             tracking = false;
             float along = (bestX - zcx) * ex + (bestY - zcy) * ey;
-            if (along < halfAlong * 0.8f) found = false;
+            if (along < startMin) found = false;
         }
         if (found) {
             if (!tracking) {
@@ -973,6 +974,44 @@ final class BallDetector {
         dbgN++;
     }
 
+    /**
+     * How far from the zone a flight must first be seen. A pitch comes in from the edge of the
+     * picture; the catcher's glove and hands move near the zone, even well above it (0.7.2 test).
+     */
+    private float startMin(float zcx, float zcy, float ex, float ey, float halfAlong) {
+        float edge = Float.MAX_VALUE;
+        if (ex > 1e-4f) edge = Math.min(edge, (w - 1 - zcx) / ex);
+        if (ex < -1e-4f) edge = Math.min(edge, zcx / -ex);
+        if (ey > 1e-4f) edge = Math.min(edge, (h - 1 - zcy) / ey);
+        if (ey < -1e-4f) edge = Math.min(edge, zcy / -ey);
+        return Math.max(halfAlong * 0.8f, Math.min(halfAlong * 3f, edge * 0.7f));
+    }
+
+    /** Drop the end of the track from where it stopped moving on (ball in the glove, glove moving). */
+    private void cutAtStall() {
+        int n = pts.size();
+        int k = Math.min(3, n - 1);
+        float[] p0 = pts.get(0);
+        float dx = pts.get(k)[0] - p0[0], dy = pts.get(k)[1] - p0[1];
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 1e-3f) return;
+        dx /= len;
+        dy /= len;
+        float avg = len / k;
+        float[] prog = new float[n];
+        for (int i = 0; i < n; i++) prog[i] = (pts.get(i)[0] - p0[0]) * dx + (pts.get(i)[1] - p0[1]) * dy;
+        int cut = n;
+        for (int i = k; i < n - 3; i++) {
+            if (prog[i + 3] - prog[i] < avg * 1.5f) {
+                cut = i + 1;
+                break;
+            }
+        }
+        int best = 0;
+        for (int j = 1; j < cut; j++) if (prog[j] > prog[best]) best = j;
+        while (pts.size() > best + 1) pts.remove(pts.size() - 1);
+    }
+
     private void finish(long now, float ballD) {
         tracking = false;
         if (pts.size() < 2) {
@@ -980,6 +1019,8 @@ final class BallDetector {
             pts.clear();
             return;
         }
+        // after the catch the glove often carries on (framing): keep the flight only up to where it stopped
+        if (pts.size() >= 5) cutAtStall();
         float path = 0;
         for (int i = 1; i < pts.size(); i++) {
             float dx = pts.get(i)[0] - pts.get(i - 1)[0];
@@ -1007,9 +1048,30 @@ final class BallDetector {
             if (ux * vx + uy * vy < 0) back++;
         }
         if (back > 2) {
-            reject("방향이 바뀌어서 버림");
-            pts.clear();
-            return;
+            // a clean flight that ends in glove jitter: keep it up to the first turn
+            int fb = pts.size();
+            for (int i = 2; i < pts.size(); i++) {
+                float ux = pts.get(i - 1)[0] - pts.get(i - 2)[0], uy = pts.get(i - 1)[1] - pts.get(i - 2)[1];
+                float vx = pts.get(i)[0] - pts.get(i - 1)[0], vy = pts.get(i)[1] - pts.get(i - 1)[1];
+                if (ux * vx + uy * vy < 0) {
+                    fb = i;
+                    break;
+                }
+            }
+            while (pts.size() > fb) pts.remove(pts.size() - 1);
+            if (pts.size() < 4) {
+                reject("방향이 바뀌어서 버림");
+                pts.clear();
+                return;
+            }
+            path = 0;
+            for (int i = 1; i < pts.size(); i++) {
+                float dx = pts.get(i)[0] - pts.get(i - 1)[0];
+                float dy = pts.get(i)[1] - pts.get(i - 1)[1];
+                path += (float) Math.sqrt(dx * dx + dy * dy);
+            }
+            a = pts.get(0);
+            z = pts.get(pts.size() - 1);
         }
         // a pitch comes from the pitcher's side all the way to the zone, and fast
         float zcx = (zu0 + zu1) * 0.5f * w, zcy = (zv0 + zv1) * 0.5f * h;
@@ -1021,7 +1083,7 @@ final class BallDetector {
         float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
         float aAlong = (a[0] - zcx) * ex + (a[1] - zcy) * ey;
         float zAlong = (z[0] - zcx) * ex + (z[1] - zcy) * ey;
-        if (aAlong < halfAlong * 0.8f) {
+        if (aAlong < startMin(zcx, zcy, ex, ey, halfAlong)) {
             reject("존 근처에서 시작한 움직임(글러브·손)이라 버림");
             pts.clear();
             return;
@@ -1031,7 +1093,8 @@ final class BallDetector {
             pts.clear();
             return;
         }
-        if (zAlong > halfAlong * 1.5f) {
+        // a ball caught above (or beside) the zone is a ball; only one lost far from it is dropped
+        if (zAlong > halfAlong * 3f) {
             reject("존까지 오지 않아서 버림");
             pts.clear();
             return;

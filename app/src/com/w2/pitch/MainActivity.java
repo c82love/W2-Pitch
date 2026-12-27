@@ -170,6 +170,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
         setContentView(root);
+        keepAwake();
 
         String rc = prefs.getString("remoteCode", null);
         if (rc == null) {
@@ -243,6 +244,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         super.onResume();
         if (game.rollDay()) game.save(prefs);
         hideSystemBars();
+        keepAwake();
         if (isCamScreen()) startCamera();
         if (screen == SCR_START) showStart();
         updater.onResume();
@@ -513,6 +515,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void setScreen(View v) {
         root.removeAllViews();
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        keepAwake();
+    }
+
+    // the screen must never go dark while the app is open (0.7.2 test: it did). Set it three ways,
+    // every time a screen changes or the app comes back: the window flag, and keep-screen-on on the
+    // root view and on the screen shown in it.
+    private void keepAwake() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (root != null) {
+            root.setKeepScreenOn(true);
+            for (int i = 0; i < root.getChildCount(); i++) root.getChildAt(i).setKeepScreenOn(true);
+        }
     }
 
     // ---------------------------------------------------------------- stats screen
@@ -1716,23 +1730,42 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (voiceOn && c.say != null) speak(c);
     }
 
-    // put the call card next to the strike zone, never over it, so the pitch dots stay visible
+    // put the call card next to the strike zone, never over it, so the pitch dots stay visible.
+    // Only the camera picture counts as free room: the count board (right in landscape, bottom in
+    // portrait) and the top bar are not (0.7.2 test: the card sat half over the count).
     private void placeCall() {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) callView.getLayoutParams();
-        RectF z = zoneOnView();
+        RectF z0 = zoneOnView();
         int fw = camFrame.getWidth(), fh = camFrame.getHeight();
-        if (z == null || fw <= 0 || fh <= 0) {
-            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.leftMargin = 0;
-            lp.topMargin = Ui.dp(64);
+        // the picture's area inside camFrame (zone coordinates are relative to the picture view)
+        int px0 = texture.getLeft(), py0 = texture.getTop(), px1 = texture.getRight(), py1 = texture.getBottom();
+        if (px1 <= px0 || py1 <= py0) {
+            px0 = 0;
+            py0 = 0;
+            px1 = fw;
+            py1 = fh;
+        }
+        int top = py0;
+        if (topBar != null && topBar.getVisibility() == View.VISIBLE) top = Math.max(top, topBar.getBottom());
+        if (board != null && board.getVisibility() == View.VISIBLE && screen == SCR_LIVE) {
+            if (landscape()) px1 = Math.min(px1, board.getLeft());
+            else py1 = Math.min(py1, board.getTop());
+        }
+        int gap = Ui.dp(12), edge = Ui.dp(8);
+        if (z0 == null || fw <= 0 || fh <= 0 || px1 - px0 < Ui.dp(80)) {
+            lp.gravity = Gravity.TOP | Gravity.START;
+            callView.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1, px1 - px0), View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(Math.max(1, fh), View.MeasureSpec.AT_MOST));
+            lp.leftMargin = Math.max(0, px0 + (px1 - px0 - callView.getMeasuredWidth()) / 2);
+            lp.topMargin = top + edge;
             callView.setLayoutParams(lp);
             return;
         }
-        callView.measure(View.MeasureSpec.makeMeasureSpec(fw, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(fh, View.MeasureSpec.AT_MOST));
+        RectF z = new RectF(z0.left + px0, z0.top + py0, z0.right + px0, z0.bottom + py0);
+        callView.measure(View.MeasureSpec.makeMeasureSpec(px1 - px0, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(Math.max(1, py1 - top), View.MeasureSpec.AT_MOST));
         int cw = callView.getMeasuredWidth(), ch = callView.getMeasuredHeight();
-        int gap = Ui.dp(12), edge = Ui.dp(8);
-        float left = z.left, right = fw - z.right, above = z.top, below = fh - z.bottom;
+        float left = z.left - px0, right = px1 - z.right, above = z.top - top, below = py1 - z.bottom;
         int x, y;
         if (Math.max(left, right) >= cw + gap + edge) {
             // beside the zone, on the roomier side, level with it
@@ -1742,12 +1775,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             x = Math.round(z.centerX() - cw / 2f);
             y = below >= above ? Math.round(z.bottom + gap) : Math.round(z.top - gap - ch);
         } else {
-            // no free side: the corner farthest from the zone
-            x = z.centerX() > fw / 2f ? edge : fw - cw - edge;
-            y = z.centerY() > fh / 2f ? edge : fh - ch - edge;
+            // no free side: the corner of the picture farthest from the zone
+            x = z.centerX() > (px0 + px1) / 2f ? px0 + edge : px1 - cw - edge;
+            y = z.centerY() > (top + py1) / 2f ? top + edge : py1 - ch - edge;
         }
-        x = Math.max(edge, Math.min(fw - cw - edge, x));
-        y = Math.max(edge, Math.min(fh - ch - edge, y));
+        x = Math.max(px0 + edge, Math.min(px1 - cw - edge, x));
+        y = Math.max(top + edge, Math.min(py1 - ch - edge, y));
         lp.gravity = Gravity.TOP | Gravity.START;
         lp.leftMargin = x;
         lp.topMargin = y;
