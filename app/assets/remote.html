@@ -223,11 +223,8 @@
       var nx = Math.max(-0.3, Math.min(1.3, p[0])), ny = Math.max(-0.3, Math.min(1.3, p[1]));
       var x = left + nx * zw, y = top + ny * zh;
       var last = k === S.pts.length - 1;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-      if (p[2]) { ctx.fillStyle = '#FFC93C'; ctx.fill(); }
-      else { ctx.fillStyle = '#151A22'; ctx.fill(); ctx.strokeStyle = '#3DDC84'; ctx.lineWidth = 2.5; ctx.stroke(); }
-      if (last) { ctx.beginPath(); ctx.arc(x, y, r + 5, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.stroke(); }
-      ctx.fillStyle = p[2] ? '#14110A' : '#E8EDF3';
+      dot(x, y, r, p, last);
+      ctx.fillStyle = '#14110A';
       ctx.font = 'bold ' + Math.round(r * 1.1) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(String(k + 1), x, y + 1);
     }
@@ -256,13 +253,20 @@
     ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2.5; ctx.strokeRect(l, t, zw, zh);
     zoneBox = { l: l, t: t, w: zw, h: zh, cw: w, ch: h };
     if (!S.pts) return;
-    var r = Math.max(5, Math.min(zw, zh) * 0.07);
+    var r = Math.max(6, Math.min(zw, zh) * 0.08);
     for (var k = 0; k < S.pts.length; k++) {
-      var p = S.pts[k], x = l + p[0] * zw, y = t + p[1] * zh;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-      if (p[2]) { ctx.fillStyle = '#FFC93C'; ctx.fill(); }
-      else { ctx.strokeStyle = '#3DDC84'; ctx.lineWidth = 2.5; ctx.stroke(); }
+      var p = S.pts[k];
+      var x = Math.max(ox + r, Math.min(ox + pw - r, l + p[0] * zw)), y = Math.max(oy + r, Math.min(oy + ph - r, t + p[1] * zh));
+      dot(x, y, r, p, k === S.pts.length - 1);
     }
+  }
+
+  // strike yellow, ball green, both filled with a dark outline; a guess ('추정') has a dashed white ring
+  function dot(x, y, r, p, last) {
+    ctx.beginPath(); ctx.arc(x, y, r + (last ? 5 : 2), 0, Math.PI * 2); ctx.fillStyle = 'rgba(0,0,0,.9)'; ctx.fill();
+    if (last) { ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = p[2] ? '#FFC93C' : '#3DDC84'; ctx.fill();
+    if (p[3]) { ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(x, y, r - 2, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]); }
   }
 
   function render() {

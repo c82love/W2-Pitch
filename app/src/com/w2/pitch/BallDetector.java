@@ -53,6 +53,15 @@ final class BallDetector {
         void onRejected(String why);
     }
 
+    /** One full-size grey picture, for finding the catcher (auto zone). */
+    interface Snap {
+        /** Camera thread. y: w*h brightness values of the camera picture. */
+        void onSnap(byte[] y, int w, int h);
+    }
+
+    /** Set to get the next camera picture once. */
+    volatile Snap snap;
+
     static final int MOVED_PLACE = 1;
     static final int MOVED_SHAKE = 2;
 
@@ -78,6 +87,17 @@ final class BallDetector {
     private static final long REST_NS = 1_500_000_000L;
     /** Then: wait for this much stillness around the zone (at most HOLD_MAX_NS more). */
     private static final long QUIET_NS = 400_000_000L;
+    /**
+     * A person walking past (0.8.0 test): many moving lumps (10+) or much of the watched area moving.
+     * Pitches had at most 2 such frames in the second before the call, a person passing 4 to 30.
+     */
+    static float BUSY_FRAC = 0.03f;
+    static long BUSY_NS = 1_000_000_000L;
+    static int BUSY_LUMPS = 4, BUSY_AREA = 3;
+    /** Slowest pitch, in zone sizes per second, for strict / normal / lenient (0.8.0 test: arm 2~4, ball 9+). */
+    static float[] MIN_SPEED = {4.5f, 3.5f, 2.5f};
+    /** How much bigger the ball may grow before it counts as one coming back (strict / normal / lenient). */
+    static float[] MAX_GROW = {2.5f, 3.5f, 5f};
     private static final long HOLD_MAX_NS = 4_000_000_000L;
     private static final long MAX_TRACK_NS = 2_200_000_000L;
     /** How long the ball may be lost (blurred, behind something) before the flight ends. */
@@ -123,6 +143,19 @@ final class BallDetector {
     private volatile float gateDepth;
     private volatile int gateAxis = 1;
     private volatile boolean gateLow = true;
+    /**
+     * How much of the space between the band's edge and the zone the band may take (floor view 0.5).
+     * 0.8.0 test: a band reaching the zone let the catcher's arm, starting at shoulder height
+     * just above the zone, count as coming from the pitcher.
+     */
+    volatile float gateShare = 0.9f;
+    /** The band depth used this frame, after the limit above (0..1 of the picture). */
+    private float gEff;
+    /** When the last busy frames were (many lumps / much area moving), newest last. */
+    private final long[] busyN = new long[16], busyA = new long[16];
+    private int busyNi, busyAi;
+    /** Share of the watched area that moved this frame (test-log replay). */
+    float lastBusyFrac;
 
     void setGate(float depth, int axis, boolean low) {
         gateAxis = axis;
@@ -201,6 +234,7 @@ final class BallDetector {
         sb.append("],\"btn\":").append(buttonMode);
         sb.append(",\"level\":").append(level).append(",\"judge\":\"").append(judgeCross ? "cross" : "catch").append('"');
         sb.append(",\"gate\":[").append(r3(gateDepth)).append(',').append(gateAxis).append(',').append(gateLow ? 1 : 0).append(']');
+        sb.append(",\"gs\":").append(r3(gateShare));
         sb.append(",\"half\":[").append(w).append(',').append(h).append(']');
         return sb.toString();
     }
@@ -301,6 +335,7 @@ final class BallDetector {
             restUntil = 0;
             armUntil = 0;
             holdQuiet = false;
+            clearBusy();
         }
         Image.Plane[] planes = img.getPlanes();
         int fw = img.getWidth() / 2;
@@ -320,6 +355,11 @@ final class BallDetector {
         }
         readLuma(planes[0]);
         dbgN = 0;
+        Snap sn = snap;
+        if (sn != null) {
+            snap = null;
+            sn.onSnap(fullLuma(planes[0], img.getWidth(), img.getHeight()), img.getWidth(), img.getHeight());
+        }
 
         if (sampleU >= 0) sampleColor(planes);
 
@@ -446,6 +486,26 @@ final class BallDetector {
                 cur[o + x] = i < len ? rowBuf[i] : 0;
             }
         }
+    }
+
+    private static byte[] fullLuma(Image.Plane p, int fw, int fh) {
+        ByteBuffer buf = p.getBuffer();
+        int rs = p.getRowStride(), ps = p.getPixelStride(), cap = buf.capacity();
+        byte[] out = new byte[fw * fh];
+        byte[] row = new byte[rs];
+        for (int y = 0; y < fh; y++) {
+            int start = y * rs;
+            if (start >= cap) break;
+            int len = Math.min(rs, cap - start);
+            buf.position(start);
+            buf.get(row, 0, len);
+            for (int x = 0; x < fw; x++) {
+                int i = x * ps;
+                out[y * fw + x] = i < len ? row[i] : 0;
+            }
+        }
+        buf.rewind();
+        return out;
     }
 
     private static int at(Image.Plane p, int x, int y) {
@@ -675,11 +735,16 @@ final class BallDetector {
         return s;
     }
 
-    private void detect(Image.Plane[] planes, long now) {
-        float zx0 = zu0 * w, zy0 = zv0 * h, zx1 = zu1 * w, zy1 = zv1 * h;
-        float zw = Math.max(2, zx1 - zx0), zh = Math.max(2, zy1 - zy0);
+    // geometry for one frame (camera thread), shared by detect() and the test-log replay
+    private float zx0, zy0, zx1, zy1, zw, zh, ex, ey, zcx, zcy, halfAlong, gStartMin, ballD, maxSpan;
+    private int rx0, rx1, ry0, ry1, cx0, cx1, cy0, cy1, minA, maxA;
+
+    /** Works out where to look this frame. False when there is nothing to look at. */
+    private boolean geometry() {
+        zx0 = zu0 * w; zy0 = zv0 * h; zx1 = zu1 * w; zy1 = zv1 * h;
+        zw = Math.max(2, zx1 - zx0); zh = Math.max(2, zy1 - zy0);
         // pitcher side in pixels
-        float ex = entryU * w, ey = entryV * h;
+        ex = entryU * w; ey = entryV * h;
         float el = (float) Math.hypot(ex, ey);
         ex /= el;
         ey /= el;
@@ -689,6 +754,14 @@ final class BallDetector {
         float up = zh * 0.4f + (ey < -0.3f ? zh * ext : 0), down = zh * 0.4f + (ey > 0.3f ? zh * ext : 0);
         float gd = gateDepth;
         if (gd > 0) {
+            // the band never reaches the zone: it keeps to the edge's share of the way to the zone
+            float toZone;
+            if (gateAxis == 1) toZone = gateLow ? zy0 / h : (h - zy1) / h;
+            else toZone = gateLow ? zx0 / w : (w - zx1) / w;
+            gd = Math.min(gd * (level == LV_LENIENT ? 1.3f : 1f), Math.max(0.03f, toZone * gateShare));
+        }
+        gEff = gd;
+        if (gd > 0) {
             // reach at least halfway into the entry band, so a ball is seen while it is still in it
             // (not further: in the pitcher view the pitcher's own body is near that edge)
             float into = 0.5f * gd;
@@ -697,34 +770,42 @@ final class BallDetector {
             else if (gateLow) left = Math.max(left, zx0 - into * w);
             else right = Math.max(right, w - into * w - zx1);
         }
-        int rx0 = Math.max(1, (int) (zx0 - left));
-        int rx1 = Math.min(w - 2, (int) (zx1 + right));
-        int ry0 = Math.max(1, (int) (zy0 - up));
-        int ry1 = Math.min(h - 2, (int) (zy1 + down));
-        if (rx1 <= rx0 || ry1 <= ry0) return;
+        rx0 = Math.max(1, (int) (zx0 - left));
+        rx1 = Math.min(w - 2, (int) (zx1 + right));
+        ry0 = Math.max(1, (int) (zy0 - up));
+        ry1 = Math.min(h - 2, (int) (zy1 + down));
+        if (rx1 <= rx0 || ry1 <= ry0) return false;
         // the zone and a little around it: where the catcher and glove are
-        int cx0 = (int) (zx0 - zw * 0.5f), cx1 = (int) (zx1 + zw * 0.5f);
-        int cy0 = (int) (zy0 - zh * 0.4f), cy1 = (int) (zy1 + zh * 0.4f);
-        float zcx = (zx0 + zx1) / 2f, zcy = (zy0 + zy1) / 2f;
+        cx0 = (int) (zx0 - zw * 0.5f); cx1 = (int) (zx1 + zw * 0.5f);
+        cy0 = (int) (zy0 - zh * 0.4f); cy1 = (int) (zy1 + zh * 0.4f);
+        zcx = (zx0 + zx1) / 2f; zcy = (zy0 + zy1) / 2f;
         // how far the zone reaches toward the pitcher, and the size of the zone along that line
-        float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
-        float sizeAlong = halfAlong * 2f;
-        float startMin = startMin(zcx, zcy, ex, ey, halfAlong);
-
+        halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
+        gStartMin = startMin(zcx, zcy, ex, ey, halfAlong);
         // test recordings (0.7.0): the ball is about a seventh of the zone across
-        float ballD = Math.max(2f, Math.min(zw, zh) / 7f);
-        int minA = Math.max(2, Math.round(ballD * ballD * 0.15f));
-        int maxA = Math.max(minA * 4, Math.round(ballD * ballD * 3f));
-        float maxSpan = Math.max(4f, ballD * 3f);
-        int thr = threshold;
-
+        ballD = Math.max(2f, Math.min(zw, zh) / 7f);
+        minA = Math.max(2, Math.round(ballD * ballD * 0.15f));
+        maxA = Math.max(minA * 4, Math.round(ballD * ballD * 3f));
+        maxSpan = Math.max(4f, ballD * 3f);
         // keep the compared area inside both frames after the shift
         int m = Math.max(Math.abs(shiftX), Math.abs(shiftY)) + 1;
         rx0 = Math.max(rx0, m);
         rx1 = Math.min(rx1, w - 1 - m);
         ry0 = Math.max(ry0, m);
         ry1 = Math.min(ry1, h - 1 - m);
-        if (rx1 <= rx0 || ry1 <= ry0) return;
+        return rx1 > rx0 && ry1 > ry0;
+    }
+
+    // blobs of one frame that could be the ball
+    private static final int MAXC = 64;
+    private final float[] cX = new float[MAXC], cY = new float[MAXC];
+    private final int[] cN = new int[MAXC], cD = new int[MAXC];
+    private final boolean[] cBall = new boolean[MAXC];
+    private int nc;
+
+    private void detect(Image.Plane[] planes, long now) {
+        if (!geometry()) return;
+        int thr = threshold;
         dbg[0] = (float) rx0 / w;
         dbg[1] = (float) ry0 / h;
         dbg[2] = (float) rx1 / w;
@@ -758,34 +839,8 @@ final class BallDetector {
                 bgl[i] += (short) ((((cur[i] & 0xff) << 3) - bgl[i]) >> 3);
             }
         }
-        int area = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
-        int coreArea = Math.max(1, (Math.min(cx1, rx1) - Math.max(cx0, rx0) + 1) * (Math.min(cy1, ry1) - Math.max(cy0, ry0) + 1));
-        boolean onlyWatch = watchOnly;
-        watchOnly = false;
-        if (holdQuiet && !onlyWatch) {
-            // a call was just made: the catcher is still moving or throwing the ball back.
-            // Look again only once the area has been still for a moment.
-            if (coreMotion <= Math.max(minA * 2, coreArea / 300)) {
-                if (quietSince == 0) quietSince = now;
-            } else {
-                quietSince = 0;
-            }
-            if ((quietSince != 0 && now - quietSince > QUIET_NS) || now > holdUntil) {
-                holdQuiet = false;
-            } else {
-                tracking = false;
-                pts.clear();
-                if (!logOn) return;
-                onlyWatch = true;
-            }
-        }
-        if (!onlyWatch && (coreMotion > coreArea / 4 || motion > area / 3)) {
-            // a person or the whole picture moved: not a ball
-            if (tracking) reject("큰 움직임(사람)이라 버림");
-            tracking = false;
-            pts.clear();
-            return;
-        }
+        int onlyWatch = beforeBlobs(now, motion, coreMotion);
+        if (onlyWatch < 0) return;
 
         boolean useColor = colorOn;
         int nCand = 0;
@@ -794,32 +849,8 @@ final class BallDetector {
             lb.append("{\"t\":").append(now).append(",\"sh\":[").append(shiftX).append(',').append(shiftY)
                     .append("],\"m\":").append(motion).append(",\"cm\":").append(coreMotion).append(",\"c\":[");
         }
-        float bestX = 0, bestY = 0, bestScore = Float.MAX_VALUE, bestSize = 0, bestDim = 0;
-        // typical size of the ball on this flight so far (median), to tell it from the glove
-        float trackSize = 0, trackDim = 0, jumpCap = Float.MAX_VALUE;
-        if (tracking && pts.size() >= 2) {
-            float[] ss = new float[pts.size()], dd = new float[pts.size()];
-            for (int k = 0; k < pts.size(); k++) {
-                ss[k] = pts.get(k)[2];
-                dd[k] = pts.get(k)[4];
-            }
-            java.util.Arrays.sort(ss);
-            java.util.Arrays.sort(dd);
-            trackSize = ss[ss.length / 2];
-            trackDim = dd[dd.length / 2];
-            // the ball moves about as far each frame as before: a far jump is something else
-            float[] a0 = pts.get(0), a1 = pts.get(pts.size() - 1);
-            float frames = Math.max(1f, (a1[3] - a0[3]) * Math.max(15f, fps) / 1e9f);
-            float avgStep = (float) Math.hypot(a1[0] - a0[0], a1[1] - a0[1]) / frames;
-            float gap = Math.max(1f, (now - lastSeen) * Math.max(15f, fps) / 1e9f);
-            jumpCap = (avgStep * 2.5f + ballD * 1.2f) * gap;
-        }
-        boolean found = false;
-        float[] last = tracking && !pts.isEmpty() ? pts.get(pts.size() - 1) : null;
-        float maxJump = Math.max(zw, zh) * (1.6f + (tracking && lastSeen > 0 ? Math.min(2f, (now - lastSeen) / 33_000_000f) * 0.8f : 0f));
-        maxJump = Math.min(maxJump, jumpCap);
+        nc = 0;
         int label = 0;
-
         if (motion > 0) {
             for (int y = ry0; y <= ry1; y++) {
                 for (int x = rx0; x <= rx1; x++) {
@@ -877,42 +908,127 @@ final class BallDetector {
                         nCand++;
                     }
                     if (debugOn && cnt >= Math.max(2, minA / 2)) addDbg(cx, cy, Math.max(bw, bh) / 2f, ballLike ? 1 : 0);
-                    if (!ballLike) continue;
-                    int dim = Math.max(bw, bh);
-                    if (last == null) {
-                        // a new flight may only start on the pitcher's side, away from the zone:
-                        // movement that first shows up at the zone (glove, hands) is never a pitch
-                        if (gateDepth > 0) {
-                            if (!inGate(cx, cy)) continue;
-                        } else {
-                            float along = (cx - zcx) * ex + (cy - zcy) * ey;
-                            if (along < startMin) continue;
-                        }
-                        // and with something ball-sized, not an arm
-                        if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
-                    } else if (pts.size() >= 2) {
-                        // the ball keeps its size: a much bigger lump is the glove or a hand taking over
-                        if (cnt > trackSize * 2.2f + 6 || dim > trackDim * 1.9f + 2) continue;
-                    }
-                    float score;
-                    if (last != null) {
-                        float dx = cx - last[0], dy = cy - last[1];
-                        float dist = (float) Math.sqrt(dx * dx + dy * dy);
-                        if (dist > maxJump) continue;
-                        score = dist;
-                    } else {
-                        float ideal = ballD * ballD * 0.8f;
-                        score = 1e6f + Math.abs(cnt - ideal) / ideal; // nearest to a ball's size
-                    }
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestX = cx;
-                        bestY = cy;
-                        bestSize = cnt;
-                        bestDim = dim;
-                        found = true;
+                    if (nc < MAXC && cnt >= Math.max(2, minA / 2)) {
+                        cX[nc] = cx;
+                        cY[nc] = cy;
+                        cN[nc] = cnt;
+                        cD[nc] = Math.max(bw, bh);
+                        cBall[nc] = ballLike;
+                        nc++;
                     }
                 }
+            }
+        }
+
+        track(now, onlyWatch == 1);
+        endLog();
+    }
+
+    /**
+     * Before looking at blobs: after a call, wait for the zone to go quiet; drop frames where a person
+     * or the whole picture moved. Returns -1 to stop this frame, 1 to only record it, 0 to judge it.
+     */
+    private int beforeBlobs(long now, int motion, int coreMotion) {
+        int area = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
+        int coreArea = Math.max(1, (Math.min(cx1, rx1) - Math.max(cx0, rx0) + 1) * (Math.min(cy1, ry1) - Math.max(cy0, ry0) + 1));
+        boolean onlyWatch = watchOnly;
+        watchOnly = false;
+        if (holdQuiet && !onlyWatch) {
+            // a call was just made: the catcher is still moving or throwing the ball back.
+            // Look again only once the area has been still for a moment.
+            if (coreMotion <= Math.max(minA * 2, coreArea / 300)) {
+                if (quietSince == 0) quietSince = now;
+            } else {
+                quietSince = 0;
+            }
+            if ((quietSince != 0 && now - quietSince > QUIET_NS) || now > holdUntil) {
+                holdQuiet = false;
+            } else {
+                tracking = false;
+                pts.clear();
+                if (!logOn) return -1;
+                onlyWatch = true;
+            }
+        }
+        lastBusyFrac = motion / (float) area;
+        if (!onlyWatch && (coreMotion > coreArea / 4 || motion > area / 3)) {
+            // a person or the whole picture moved: not a ball
+            if (tracking) reject("큰 움직임(사람)이라 버림");
+            tracking = false;
+            pts.clear();
+            return -1;
+        }
+        return onlyWatch ? 1 : 0;
+    }
+
+    /** Follows the ball through this frame's blobs (cX..cBall, nc) and calls the pitch when it ends. */
+    private void track(long now, boolean onlyWatch) {
+        // keep last frame's ball-sized lumps, to tell a ball flying out through the edge band
+        // (the catcher's throw back) from one flying in
+        { float[] t = pX; pX = qX; qX = t; t = pY; pY = qY; qY = t; int[] u = pN; pN = qN; qN = u; pc = qc; qc = 0;
+          for (int k = 0; k < nc && qc < qX.length; k++) { qX[qc] = cX[k]; qY[qc] = cY[k]; qN[qc] = cN[k]; qc++; } }
+        if (nc >= 10) { busyN[busyNi] = now; busyNi = (busyNi + 1) % busyN.length; }
+        if (lastBusyFrac > BUSY_FRAC) { busyA[busyAi] = now; busyAi = (busyAi + 1) % busyA.length; }
+        float bestX = 0, bestY = 0, bestScore = Float.MAX_VALUE, bestSize = 0, bestDim = 0;
+        // typical size of the ball on this flight so far (median), to tell it from the glove
+        float trackSize = 0, trackDim = 0, jumpCap = Float.MAX_VALUE;
+        if (tracking && pts.size() >= 2) {
+            float[] ss = new float[pts.size()], dd = new float[pts.size()];
+            for (int k = 0; k < pts.size(); k++) {
+                ss[k] = pts.get(k)[2];
+                dd[k] = pts.get(k)[4];
+            }
+            java.util.Arrays.sort(ss);
+            java.util.Arrays.sort(dd);
+            trackSize = ss[ss.length / 2];
+            trackDim = dd[dd.length / 2];
+            // the ball moves about as far each frame as before: a far jump is something else
+            float[] a0 = pts.get(0), a1 = pts.get(pts.size() - 1);
+            float frames = Math.max(1f, (a1[3] - a0[3]) * Math.max(15f, fps) / 1e9f);
+            float avgStep = (float) Math.hypot(a1[0] - a0[0], a1[1] - a0[1]) / frames;
+            float gap = Math.max(1f, (now - lastSeen) * Math.max(15f, fps) / 1e9f);
+            jumpCap = (avgStep * 2.5f + ballD * 1.2f) * gap;
+        }
+        boolean found = false;
+        float[] last = tracking && !pts.isEmpty() ? pts.get(pts.size() - 1) : null;
+        float maxJump = Math.max(zw, zh) * (1.6f + (tracking && lastSeen > 0 ? Math.min(2f, (now - lastSeen) / 33_000_000f) * 0.8f : 0f));
+        maxJump = Math.min(maxJump, jumpCap);
+        for (int k = 0; k < nc; k++) {
+            if (!cBall[k]) continue;
+            float cx = cX[k], cy = cY[k];
+            int cnt = cN[k], dim = cD[k];
+            if (last == null) {
+                // a new flight may only start on the pitcher's side, away from the zone:
+                // movement that first shows up at the zone (glove, hands) is never a pitch
+                if (gateDepth > 0) {
+                    if (!inGate(cx, cy)) continue;
+                } else {
+                    float along = (cx - zcx) * ex + (cy - zcy) * ey;
+                    if (along < gStartMin) continue;
+                }
+                // and with something ball-sized, not an arm
+                if (cnt > ballD * ballD * 2f || dim > ballD * 1.7f) continue;
+            } else if (pts.size() >= 2) {
+                // the ball keeps its size: a much bigger lump is the glove or a hand taking over
+                if (cnt > trackSize * 2.2f + 6 || dim > trackDim * 1.9f + 2) continue;
+            }
+            float score;
+            if (last != null) {
+                float dx = cx - last[0], dy = cy - last[1];
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                if (dist > maxJump) continue;
+                score = dist;
+            } else {
+                float ideal = ballD * ballD * 0.8f;
+                score = 1e6f + Math.abs(cnt - ideal) / ideal; // nearest to a ball's size
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                bestX = cx;
+                bestY = cy;
+                bestSize = cnt;
+                bestDim = dim;
+                found = true;
             }
         }
 
@@ -921,7 +1037,6 @@ final class BallDetector {
             tracking = false;
             pts.clear();
             restLog = true;
-            endLog();
             return;
         }
         boolean nearZone = found && bestX >= cx0 && bestX <= cx1 && bestY >= cy0 && bestY <= cy1;
@@ -931,7 +1046,6 @@ final class BallDetector {
             // Call it now instead of waiting for the glove to stop moving.
             if (pts.size() >= 2) {
                 finish(now, ballD);
-                endLog();
                 return;
             }
             // too short to be a pitch: drop it, and start again from here only if this is still the pitcher's side
@@ -941,7 +1055,7 @@ final class BallDetector {
                 if (!inGate(bestX, bestY)) found = false;
             } else {
                 float along = (bestX - zcx) * ex + (bestY - zcy) * ey;
-                if (along < startMin) found = false;
+                if (along < gStartMin) found = false;
             }
         }
         if (found) {
@@ -949,6 +1063,13 @@ final class BallDetector {
                 tracking = true;
                 trackStart = now;
                 pts.clear();
+                startOutward = false;
+                float bAlong = (bestX - zcx) * ex + (bestY - zcy) * ey;
+                for (int k = 0; k < pc; k++) {
+                    float d = (float) Math.hypot(pX[k] - bestX, pY[k] - bestY);
+                    float al = (pX[k] - zcx) * ex + (pY[k] - zcy) * ey;
+                    if (d < Math.max(zw, zh) && al < bAlong - ballD * 0.1f && pN[k] < bestSize * 2.5f + 6 && pN[k] * 2.5f + 6 > bestSize) startOutward = true;
+                }
             }
             pts.add(new float[]{bestX, bestY, bestSize, (float) (now - trackStart), bestDim});
             if (debugOn) {
@@ -973,7 +1094,78 @@ final class BallDetector {
                     && lp[1] >= zy0 - zh * 0.2f && lp[1] <= zy1 + zh * 0.2f;
             if (atCatch || now - lastSeen > MISS_NS) finish(now, ballD);
         }
-        endLog();
+    }
+
+    // ---- test-log replay (desktop check only, never used by the app) ----
+
+    long lastNow() {
+        return lastNow;
+    }
+
+    void replayInit(int w, int h, float fps) {
+        this.w = w;
+        this.h = h;
+        this.fps = fps;
+        replay = true;
+        zoneSet = true;
+        tracking = false;
+        pts.clear();
+        restUntil = 0;
+        holdQuiet = false;
+        clearBusy();
+    }
+
+    private void clearBusy() {
+        java.util.Arrays.fill(busyN, 0);
+        java.util.Arrays.fill(busyA, 0);
+        lastOutward = Long.MIN_VALUE / 2;
+        pc = qc = 0;
+    }
+
+    private static int countSince(long[] r, long since) {
+        int n = 0;
+        for (long t : r) if (t != 0 && t > since) n++;
+        return n;
+    }
+
+    /** A frame the phone did not write down (phone shaking, or a person moving): nothing is followed through it. */
+    void replayGap(long now) {
+        lastNow = now;
+        if (tracking && now >= restUntil) reject("(기록 없는 프레임: 흔들림·큰 움직임)");
+        tracking = false;
+        pts.clear();
+    }
+
+    /** One frame from the test log: c = rows of x, y (0..1), pixels, boxW, boxH, ballLike (0/1). */
+    void replayFrame(long now, int shx, int shy, int motion, int coreMotion, float[][] c) {
+        lastNow = now;
+        shiftX = shx;
+        shiftY = shy;
+        if (!geometry()) return;
+        boolean rest = now < restUntil;
+        if (rest) watchOnly = true;
+        int ow = beforeBlobs(now, motion, coreMotion);
+        if (ow >= 0) {
+            nc = 0;
+            for (float[] r : c) {
+                if (nc >= MAXC) break;
+                cX[nc] = r[0] * w;
+                cY[nc] = r[1] * h;
+                cN[nc] = (int) r[2];
+                cD[nc] = (int) Math.max(r[3], r[4]);
+                cBall[nc] = r[5] > 0.5f;
+                nc++;
+            }
+            track(now, ow == 1);
+        }
+        if (rest) {
+            tracking = false;
+            pts.clear();
+        }
+    }
+
+    int trackLen() {
+        return tracking ? pts.size() : 0;
     }
 
     private void endLog() {
@@ -1045,7 +1237,7 @@ final class BallDetector {
     }
 
     private boolean inGate(float x, float y) {
-        return edgeFrac(x, y) <= gateDepth * (level == LV_LENIENT ? 1.3f : 1f);
+        return edgeFrac(x, y) <= gEff;
     }
 
     /** Drop the end of the track from where it stopped moving on (ball in the glove, glove moving). */
@@ -1097,12 +1289,48 @@ final class BallDetector {
         return n > 0 ? new float[]{sx / n, sy / n} : null;
     }
 
+    /** The last call was a guess (the ball was seen only briefly). */
+    volatile boolean lastEstimated;
+    static boolean ESTIMATE = true;
+    static long EST_QUIET_NS = 1_000_000_000L;
+    private long lastOutward = Long.MIN_VALUE / 2;
+    private float[] pX = new float[64], pY = new float[64], qX = new float[64], qY = new float[64];
+    private int[] pN = new int[64], qN = new int[64];
+    private int pc, qc;
+    /** the flight's first point had a ball just before it, nearer the zone: it was flying out */
+    private boolean startOutward;
+
+    /** Replay only: the points of the flight that finish() last looked at (0..1 units, time ms). */
+    float[] replayTrack;
+    boolean replay;
+
     private void finish(long now, float ballD) {
         tracking = false;
+        if (replay) {
+            replayTrack = new float[pts.size() * 4];
+            for (int i = 0; i < pts.size(); i++) {
+                float[] q = pts.get(i);
+                replayTrack[i * 4] = q[0] / w;
+                replayTrack[i * 4 + 1] = q[1] / h;
+                replayTrack[i * 4 + 2] = q[2];
+                replayTrack[i * 4 + 3] = q[3] / 1e6f;
+            }
+        }
         if (pts.size() < 2) {
             reject("한 번만 보여서 버림");
             pts.clear();
             return;
+        }
+        long since = now - BUSY_NS;
+        if (countSince(busyN, since) >= BUSY_LUMPS || countSince(busyA, since) >= BUSY_AREA) {
+            reject("사람이 지나가서 버림");
+            pts.clear();
+            return;
+        }
+        {   // something flew away from the zone (the catcher throwing the ball back)
+            float[] f0 = pts.get(0), f1 = pts.get(pts.size() - 1);
+            float o0 = (f0[0] - zcx) * ex + (f0[1] - zcy) * ey, o1 = (f1[0] - zcx) * ex + (f1[1] - zcy) * ey;
+            if (o1 - o0 > halfAlong * 0.5f) lastOutward = now;
         }
         // after the catch the glove often carries on (framing): keep the flight only up to where it stopped
         if (pts.size() >= 5) cutAtStall();
@@ -1116,7 +1344,24 @@ final class BallDetector {
         boolean hiFps = fps >= 50;
         // a real pitch at 60 fps gave 5 or more points in every test recording
         int need = lv == LV_STRICT ? (hiFps ? 4 : 3) : lv == LV_NORMAL ? (hiFps ? 3 : 2) : 2;
-        if (pts.size() < need || path < ballD * 0.8f) {
+        // A ball seen only twice: a fast one, or one crossing a busy background (0.8.0 test: 2 of 14
+        // pitches). Still a pitch when it starts at the edge and jumps well toward the zone: call it,
+        // marked as a guess, rather than leave the pitch without a call.
+        boolean est = false;
+        if (pts.size() < need && gateDepth > 0 && ESTIMATE) {
+            float[] p0 = pts.get(0), p1 = pts.get(pts.size() - 1);
+            float a0 = (p0[0] - zcx) * ex + (p0[1] - zcy) * ey, a1 = (p1[0] - zcx) * ex + (p1[1] - zcy) * ey;
+            // not right after the catcher threw the ball back (its flight up toward the edge)
+            est = inGate(p0[0], p0[1]) && a0 - a1 >= halfAlong * 1.5f && a1 <= halfAlong * 3f
+                    && now - lastOutward > EST_QUIET_NS && !startOutward;
+        }
+        lastEstimated = est;
+        if (startOutward && pts.size() <= 2) {
+            reject("돌려주는 공(바깥으로 나가던 공)이라 버림");
+            pts.clear();
+            return;
+        }
+        if (!est && (pts.size() < need || path < ballD * 0.8f)) {
             reject(pts.size() < need ? "점 " + pts.size() + "개뿐이라 버림(" + need + "개 필요)" : "조금만 움직여서 버림");
             pts.clear();
             return;
@@ -1189,18 +1434,18 @@ final class BallDetector {
         }
         float secs = Math.max(1f / 120f, (pts.get(pts.size() - 1)[3] - pts.get(0)[3]) / 1e9f);
         float zs = Math.max(zw, zh);
-        if (path / secs < zs * (lv == LV_STRICT ? 3f : lv == LV_LENIENT ? 1.8f : 2.5f)) {
+        if (!est && path / secs < zs * MIN_SPEED[lv == LV_STRICT ? 0 : lv == LV_LENIENT ? 2 : 1]) {
             reject("느리게 움직여서 버림(손·글러브)");
             pts.clear();
             return;
         }
         // a pitch flies away from the camera, so it gets smaller; a ball coming back gets bigger
-        if (pts.size() >= 4) {
+        if (!est && pts.size() >= 4) {
             int half = pts.size() / 2;
             float s0 = 0, s1 = 0;
             for (int i = 0; i < half; i++) s0 += pts.get(i)[2];
             for (int i = pts.size() - half; i < pts.size(); i++) s1 += pts.get(i)[2];
-            if (s1 > s0 * (lv == LV_STRICT ? 1.8f : lv == LV_LENIENT ? 2.6f : 2.2f)) {
+            if (s1 > s0 * MAX_GROW[lv == LV_STRICT ? 0 : lv == LV_LENIENT ? 2 : 1]) {
                 reject("점점 커지는 공(다가오는 공)이라 버림");
                 pts.clear();
                 return;

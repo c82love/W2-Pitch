@@ -157,6 +157,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         level = prefs.getInt("level", BallDetector.LV_NORMAL);
         judgeCross = prefs.getBoolean("judgeCross", false);
         gateOn = prefs.getBoolean("gateOn", true);
+        autoZone = prefs.getBoolean("autoZone", false);
         buttonMode = prefs.getBoolean("buttonMode", false);
         debugOn = prefs.getBoolean("debug", false);
         callVoice = prefs.getBoolean("callVoice", true);
@@ -723,6 +724,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (overlay.sampling) setSampling(false);
         layoutCamScreen();
         startCamera();
+        ui.removeCallbacks(autoZoneRun);
+        if (mode == SCR_ZONE && autoZone) ui.postDelayed(autoZoneRun, 1500);
     }
 
     @Override
@@ -1049,7 +1052,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private View buildZonePanel() {
         LinearLayout p = Ui.vbox(this);
         p.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(14));
-        p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false));
+        p.addView(Ui.text(this, "팁: 확대는 2배쯤이 좋아요. 존 위로 화면의 절반쯤 여유를 두면 머리 위로 오는 높은 공도 찍혀요.", 11, Ui.SUB2, false));
+        autoZoneBox = Ui.vbox(this);
+        autoZoneStatus = Ui.text(this, "", 11, Ui.SUB, false);
+        autoZoneBox.addView(Ui.secondary(this, "포수 보고 존 다시 그리기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runAutoZone();
+            }
+        }), Ui.lpTop(-1, Ui.dp(44), 0));
+        autoZoneBox.addView(autoZoneStatus, Ui.lpTop(-1, -2, 4));
+        p.addView(autoZoneBox, Ui.lpTop(-1, -2, 10));
+        updateAutoZoneUi();
+        p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
 
@@ -1182,6 +1197,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void afterZoom() {
+        lastFace = null; // the face was found at the old zoom
         detector.reset();
         pushZoneToDetector();
         updateZoomText();
@@ -1231,6 +1247,126 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         updateChip();
     }
 
+    // ---------------------------------------------------------------- auto zone (0.8.1, option)
+
+    private boolean autoZone, autoPlacing, autoBusy;
+    private AutoZone.Face lastFace;
+    private LinearLayout autoZoneBox;
+    private TextView autoZoneStatus;
+    private String autoZoneMsg = "";
+
+    private final Runnable autoZoneRun = new Runnable() {
+        @Override
+        public void run() {
+            if (screen == SCR_ZONE && autoZone) runAutoZone();
+        }
+    };
+
+    private void setAutoZone(boolean on) {
+        autoZone = on;
+        prefs.edit().putBoolean("autoZone", on).apply();
+        autoZoneMsg = on ? "포수가 카메라를 보고 앉으면 '포수 보고 존 다시 그리기'를 눌러 주세요." : "";
+        updateAutoZoneUi();
+        refreshOptions();
+        if (on && screen == SCR_ZONE) runAutoZone();
+    }
+
+    private void updateAutoZoneUi() {
+        if (autoZoneBox == null) return;
+        autoZoneBox.setVisibility(autoZone ? View.VISIBLE : View.GONE);
+        autoZoneStatus.setText(autoZoneMsg);
+        autoZoneStatus.setVisibility(autoZoneMsg.length() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private float[] autoK() {
+        float[] k = AutoZone.defaultK("pitcher".equals(cam));
+        String st = prefs.getString("autoK_" + cam, null);
+        if (st != null) {
+            String[] f = st.split(",");
+            if (f.length == 4) {
+                try {
+                    for (int i = 0; i < 4; i++) k[i] = Float.parseFloat(f[i]);
+                } catch (NumberFormatException ignored) {
+                    k = AutoZone.defaultK("pitcher".equals(cam));
+                }
+            }
+        }
+        return k;
+    }
+
+    /** Takes one camera picture, looks for the catcher's face off the camera thread, then draws the zone from it. */
+    private void runAutoZone() {
+        if (autoBusy || camera == null || !camera.mapReady()) return;
+        autoBusy = true;
+        autoZoneMsg = "포수를 찾는 중…";
+        updateAutoZoneUi();
+        final int rot = camera.rot;
+        RectF z = zoneOnView();
+        final PointF hint = z == null ? null
+                : new PointF((z.centerX() - camera.offX) / camera.dispW, (z.top - camera.offY) / camera.dispH);
+        detector.snap = new BallDetector.Snap() {
+            @Override
+            public void onSnap(final byte[] y, final int w, final int h) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        final AutoZone.Face f = AutoZone.find(y, w, h, rot, hint);
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                autoBusy = false;
+                                applyFace(f);
+                            }
+                        });
+                    }
+                }, "autozone").start();
+            }
+        };
+        // no picture comes while the camera is stopped: give up after a few seconds
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!autoBusy) return;
+                detector.snap = null;
+                autoBusy = false;
+                autoZoneMsg = "카메라 화면을 받지 못했어요. 다시 눌러 주세요.";
+                updateAutoZoneUi();
+            }
+        }, 4000);
+    }
+
+    private void applyFace(AutoZone.Face f) {
+        if (screen != SCR_ZONE || camera == null || !camera.mapReady()) return;
+        if (f == null) {
+            lastFace = null;
+            autoZoneMsg = "포수 얼굴을 못 찾았어요. 포수가 카메라 쪽을 보고 앉아 있는지, 너무 작게 보이지 않는지 확인하고 다시 눌러 주세요. 존은 손으로도 맞출 수 있어요.";
+            updateAutoZoneUi();
+            return;
+        }
+        float[] k = autoK();
+        float sx = camera.dispW / f.w, sy = camera.dispH / f.h;
+        RectF r = new RectF(camera.offX + (f.x + k[0] * f.eyes) * sx, camera.offY + (f.y + k[1] * f.eyes) * sy,
+                camera.offX + (f.x + k[2] * f.eyes) * sx, camera.offY + (f.y + k[3] * f.eyes) * sy);
+        autoPlacing = true;
+        overlay.clampAndSet(r, true);
+        autoPlacing = false;
+        lastFace = f;
+        autoZoneMsg = "포수 얼굴 위치로 존을 그렸어요. 손으로 맞추면 그 모양을 기억해요.";
+        updateAutoZoneUi();
+        overlay.invalidate();
+    }
+
+    /** After the zone was fixed by hand: remember its shape against the face found last. */
+    private void learnAutoZone(RectF r) {
+        AutoZone.Face f = lastFace;
+        if (!autoZone || autoPlacing || f == null || f.eyes <= 0 || camera == null || !camera.mapReady()) return;
+        float sx = camera.dispW / f.w, sy = camera.dispH / f.h;
+        float fx = camera.offX + f.x * sx, fy = camera.offY + f.y * sy;
+        float[] k = {(r.left - fx) / (f.eyes * sx), (r.top - fy) / (f.eyes * sy), (r.right - fx) / (f.eyes * sx), (r.bottom - fy) / (f.eyes * sy)};
+        for (float v : k) if (Float.isNaN(v) || Math.abs(v) > 30) return;
+        prefs.edit().putString("autoK_" + cam, k[0] + "," + k[1] + "," + k[2] + "," + k[3]).apply();
+    }
+
     // ---------------------------------------------------------------- judging options (0.8.0)
 
     private int level;
@@ -1261,6 +1397,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             detector.clearGate();
             return;
         }
+        detector.gateShare = gateShare();
         float d = gateDepthPref();
         float l = camera.offX, t = camera.offY, w = camera.dispW, h = camera.dispH;
         float x0, y0, x1, y1;
@@ -1278,7 +1415,28 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public float gateDepth() {
-        return gateOn ? gateDepthPref() : -1f;
+        if (!gateOn) return -1f;
+        // shown as the detector uses it: never more than its share of the way to the zone
+        float d = gateDepthPref();
+        RectF z = zoneOnView();
+        if (z != null && camera != null && camera.mapReady()) {
+            float l = camera.offX, t = camera.offY, w = camera.dispW, h = camera.dispH, gap;
+            switch (entrySide()) {
+                case 1: gap = (z.top - t) / h; break;
+                case 2: gap = (z.left - l) / w; break;
+                case 3: gap = (l + w - z.right) / w; break;
+                default: gap = (t + h - z.bottom) / h; break;
+            }
+            d = Math.min(d, Math.max(0.03f, gap * gateShare()));
+        }
+        return d;
+    }
+
+    @Override
+    public float gateShare() {
+        // floor view: the catcher's arm after a throw back reached the zone's top edge (0.8.0 test),
+        // so the band keeps to the outer half of the gap
+        return "pitcher".equals(cam) ? 0.9f : 0.5f;
     }
 
     @Override
@@ -1347,6 +1505,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
                     public void set(int i) {
                         setLevel(i);
+                    }
+                }, false);
+        addOptRow(p, "존 자동 그리기", hints ? "켜면 존 맞추기 화면에서 포수 얼굴 위치로 존을 먼저 그려요. 손으로 맞추면 그 모양을 기억해서 다음부터 그대로 그려요." : null,
+                new String[]{"끔", "켬"}, new Opt() {
+                    public int get() {
+                        return autoZone ? 1 : 0;
+                    }
+
+                    public void set(int i) {
+                        setAutoZone(i == 1);
                     }
                 }, false);
         addOptRow(p, "투구 시작", hints ? "버튼 후 4초: 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초 동안만 공을 봐요." : null,
@@ -1744,13 +1912,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Button s = Ui.primary(this, "스트라이크 넣기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                addPitch(true, Float.NaN, Float.NaN);
+                addPitch(true, Float.NaN, Float.NaN, false);
             }
         });
         Button b = Ui.outline(this, "볼 넣기", Ui.GREEN, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                addPitch(false, Float.NaN, Float.NaN);
+                addPitch(false, Float.NaN, Float.NaN, false);
             }
         });
         fixBtn = Ui.secondary(this, "판정 바꾸기", new View.OnClickListener() {
@@ -1796,8 +1964,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     public List<Game.Pitch> currentAtBat() {
         List<Game.Pitch> cur = game.current();
+        return new ArrayList<Game.Pitch>(cur.subList(shownStart(cur), cur.size()));
+    }
+
+    /**
+     * First pitch whose dot is shown: the at-bat going on, or, right after a strikeout or a walk,
+     * the at-bat that just ended, until the next pitch (0.8.0 test: the deciding pitch's dot vanished
+     * at once, so most dots were never seen).
+     */
+    private static int shownStart(List<Game.Pitch> cur) {
+        int n = cur.size();
         Game.Tally t = Game.tally(cur);
-        return new ArrayList<Game.Pitch>(cur.subList(Math.min(t.curStart, cur.size()), cur.size()));
+        if (n > 0 && t.curStart >= n) return Math.min(Game.tally(cur.subList(0, n - 1)).curStart, n);
+        return Math.min(t.curStart, n);
     }
 
     private void updateChip() {
@@ -1843,12 +2022,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     // ---------------------------------------------------------------- pitches
 
-    private void addPitch(boolean strike, float nx, float ny) {
+    private void addPitch(boolean strike, float nx, float ny, boolean est) {
         Game.Pitch p = new Game.Pitch();
         p.strike = strike;
+        p.est = est;
         p.nx = nx;
         p.ny = ny;
         Game.Call c = game.add(p);
+        if (est) c = new Game.Call(c.text, (c.sub == null ? "" : c.sub + " · ") + "추정 (공이 잠깐 보임)", c.color, c.say);
         game.save(prefs);
         announce(c);
         refreshLive();
@@ -2374,13 +2555,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     zr.left / tw, zr.top / th, zr.right / tw, zr.bottom / th, tw / th));
         }
         sb.append(",\"pts\":[");
-        List<Game.Pitch> ab = cur.subList(Math.min(t.curStart, cur.size()), cur.size());
+        List<Game.Pitch> ab = cur.subList(shownStart(cur), cur.size());
         boolean first = true;
         for (Game.Pitch p : ab) {
             if (!p.hasPos()) continue;
             if (!first) sb.append(',');
             first = false;
-            sb.append(String.format(Locale.US, "[%.3f,%.3f,%d]", p.nx, p.ny, p.strike ? 1 : 0));
+            sb.append(String.format(Locale.US, "[%.3f,%.3f,%d,%d]", p.nx, p.ny, p.strike ? 1 : 0, p.est ? 1 : 0));
         }
         sb.append("]");
         if (lastCall != null) {
@@ -2579,6 +2760,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public void onPitchDetected(final float u, final float v, final float[] track) {
+        final boolean est = detector.lastEstimated; // same thread, set just before this call
         ui.post(new Runnable() {
             @Override
             public void run() {
@@ -2596,7 +2778,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     tv[i + 1] = q.y;
                 }
                 overlay.showTrack(tv);
-                addPitch(strike, nx, ny);
+                addPitch(strike, nx, ny, est);
             }
         });
     }
@@ -2673,7 +2855,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         PointF fb = camera.bufToField(Math.max(a.x, b.x), Math.max(a.y, b.y));
         zone = new float[]{fa.x, fa.y, fb.x, fb.y};
         pushZoneToDetector();
-        if (done) saveZone();
+        if (done) {
+            saveZone();
+            learnAutoZone(r);
+        }
     }
 
     private void pushZoneToDetector() {

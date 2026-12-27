@@ -37,6 +37,9 @@ final class OverlayView extends View {
         /** Entry band depth (part of the shown picture from the pitcher's edge), or below 0 when off. */
         float gateDepth();
 
+        /** How much of the gap between the picture's edge and the zone the band may take (0..1). */
+        float gateShare();
+
         void setGateDepth(float d, boolean done);
     }
 
@@ -293,31 +296,36 @@ final class OverlayView extends View {
             drawEntryArrow(c, z);
         } else {
             List<Game.Pitch> ps = host.currentAtBat();
-            float d = Math.max(Ui.dp(14), Math.min(Ui.dp(22), z.width() / 5f));
+            float d = Math.max(Ui.dp(17), Math.min(Ui.dp(24), z.width() / 5f));
             txt.setTypeface(Typeface.DEFAULT_BOLD);
             txt.setTextSize(d * 0.6f);
             for (int i = 0; i < ps.size(); i++) {
                 Game.Pitch p = ps.get(i);
                 if (!p.hasPos()) continue;
-                float x = z.left + p.nx * z.width();
-                float y = z.top + p.ny * z.height();
+                // a ball far outside still shows, at the edge of the picture
+                float x = Math.max(d / 2 + Ui.dp(4), Math.min(getWidth() - d / 2 - Ui.dp(4), z.left + p.nx * z.width()));
+                float y = Math.max(d / 2 + Ui.dp(4), Math.min(getHeight() - d / 2 - Ui.dp(4), z.top + p.ny * z.height()));
                 boolean lastOne = i == ps.size() - 1;
+                // a dark outline under every dot, so it shows on a dark shirt and on a light wall
+                fill.setColor(0xE6000000);
+                c.drawCircle(x, y, d / 2 + Ui.dp(lastOne ? 5 : 2), fill);
                 if (lastOne) {
-                    fill.setColor(0xFFFFFFFF);
-                    c.drawCircle(x, y, d / 2 + Ui.dp(3), fill);
+                    stroke.setColor(0xFFFFFFFF);
+                    stroke.setStrokeWidth(Ui.dp(2.5f));
+                    c.drawCircle(x, y, d / 2 + Ui.dp(3), stroke);
                 }
-                if (p.strike) {
-                    fill.setColor(Ui.YELLOW);
-                    c.drawCircle(x, y, d / 2, fill);
-                    txt.setColor(Ui.DARK_TEXT);
-                } else {
-                    fill.setColor(Ui.BG);
-                    c.drawCircle(x, y, d / 2, fill);
-                    stroke.setColor(Ui.GREEN);
+                // strike: yellow, ball: bright green, both filled so they stand out
+                fill.setColor(p.strike ? Ui.YELLOW : Ui.GREEN);
+                c.drawCircle(x, y, d / 2, fill);
+                if (p.est) {
+                    // a guess (the ball was seen only briefly): dashed white ring
+                    stroke.setColor(0xFFFFFFFF);
                     stroke.setStrokeWidth(Ui.dp(2));
-                    c.drawCircle(x, y, d / 2 - Ui.dp(1), stroke);
-                    txt.setColor(Ui.GREEN);
+                    stroke.setPathEffect(new android.graphics.DashPathEffect(new float[]{Ui.dp(3), Ui.dp(3)}, 0));
+                    c.drawCircle(x, y, d / 2 - Ui.dp(2), stroke);
+                    stroke.setPathEffect(null);
                 }
+                txt.setColor(Ui.DARK_TEXT);
                 c.drawText(String.valueOf(i + 1), x, y - (txt.descent() + txt.ascent()) / 2, txt);
             }
         }
@@ -440,15 +448,15 @@ final class OverlayView extends View {
         }
     }
 
-    /** Drag the band's inner edge: it stays between a thin strip and just short of the zone. */
+    /** Drag the band's inner edge: it stays between a thin strip and half way to the zone (floor view). */
     private void moveGate(float x, float y, RectF z, CameraController cam, boolean done) {
         float l = cam.offX, t = cam.offY, w = cam.dispW, h = cam.dispH;
         float d, max;
         switch (host.entrySide()) {
-            case 1: d = (y - t) / h; max = (z.top - t) / h - 0.02f; break;
-            case 2: d = (x - l) / w; max = (z.left - l) / w - 0.02f; break;
-            case 3: d = (l + w - x) / w; max = (l + w - z.right) / w - 0.02f; break;
-            default: d = (t + h - y) / h; max = (t + h - z.bottom) / h - 0.02f; break;
+            case 1: d = (y - t) / h; max = (z.top - t) / h * host.gateShare(); break;
+            case 2: d = (x - l) / w; max = (z.left - l) / w * host.gateShare(); break;
+            case 3: d = (l + w - x) / w; max = (l + w - z.right) / w * host.gateShare(); break;
+            default: d = (t + h - y) / h; max = (t + h - z.bottom) / h * host.gateShare(); break;
         }
         d = Math.max(0.03f, Math.min(Math.max(0.03f, Math.min(0.6f, max)), d));
         host.setGateDepth(d, done);

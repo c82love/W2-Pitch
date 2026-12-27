@@ -21,6 +21,8 @@ final class Game {
         boolean strike;
         float nx = Float.NaN; // position relative to the zone (0..1 inside), NaN when typed in by hand
         float ny = Float.NaN;
+        /** called from a short sighting of the ball: a guess, shown with a dashed ring */
+        boolean est;
 
         boolean hasPos() {
             return !Float.isNaN(nx) && !Float.isNaN(ny);
@@ -173,6 +175,7 @@ final class Game {
             sb.append(p.game).append(',').append(p.strike ? 'S' : 'B').append(',');
             sb.append(p.hasPos() ? Float.toString(p.nx) : "n").append(',');
             sb.append(p.hasPos() ? Float.toString(p.ny) : "n");
+            if (p.est) sb.append(",e");
         }
         prefs.edit().putString("day", day).putInt("gameNo", gameNo).putString("pitches", sb.toString()).apply();
     }
@@ -185,11 +188,12 @@ final class Game {
         if (s.length() > 0) {
             for (String part : s.split(";")) {
                 String[] f = part.split(",");
-                if (f.length != 4) continue;
+                if (f.length != 4 && f.length != 5) continue;
                 try {
                     Pitch p = new Pitch();
                     p.game = Integer.parseInt(f[0]);
                     p.strike = "S".equals(f[1]);
+                    p.est = f.length == 5 && "e".equals(f[4]);
                     if (!"n".equals(f[2]) && !"n".equals(f[3])) {
                         p.nx = Float.parseFloat(f[2]);
                         p.ny = Float.parseFloat(f[3]);
