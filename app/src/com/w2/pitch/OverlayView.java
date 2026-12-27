@@ -28,6 +28,9 @@ final class OverlayView extends View {
 
         void onSampleTap(float x, float y);
 
+        /** Side of the zone the ball comes from, on the screen: 0 below, 1 above, 2 left, 3 right. */
+        int entrySide();
+
         /** Two fingers: zoom by factor around the focus, and slide by how far the focus moved. */
         void onPinch(float factor, float focusX, float focusY, float prevFocusX, float prevFocusY);
     }
@@ -38,6 +41,8 @@ final class OverlayView extends View {
     private final Host host;
     int mode = MODE_ZONE;
     boolean sampling;
+    /** True while picking a colour to ignore (glove, clothes) instead of the ball colour. */
+    boolean samplingIgnore;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -179,11 +184,13 @@ final class OverlayView extends View {
             txt.setColor(Ui.TEXT);
             txt.setTextSize(Ui.dp(17));
             txt.setTypeface(Typeface.DEFAULT_BOLD);
-            c.drawText("화면에서 공을 눌러 주세요", getWidth() / 2f, getHeight() / 2f, txt);
+            c.drawText(samplingIgnore ? "화면에서 글러브(또는 옷)를 눌러 주세요" : "화면에서 공을 눌러 주세요",
+                    getWidth() / 2f, getHeight() / 2f, txt);
             txt.setTypeface(Typeface.DEFAULT);
             txt.setTextSize(Ui.dp(13));
             txt.setColor(Ui.SUB2);
-            c.drawText("공을 존 근처에 들고 있으면 잘 돼요", getWidth() / 2f, getHeight() / 2f + Ui.dp(26), txt);
+            c.drawText(samplingIgnore ? "누른 곳의 색은 공으로 보지 않아요" : "공을 존 근처에 들고 있으면 잘 돼요",
+                    getWidth() / 2f, getHeight() / 2f + Ui.dp(26), txt);
         }
     }
 
@@ -218,6 +225,7 @@ final class OverlayView extends View {
             fill.setColor(0xC70E1116);
             c.drawRoundRect(tmp, Ui.dp(6), Ui.dp(6), fill);
             c.drawText(label, z.centerX(), ty, txt);
+            drawEntryArrow(c, z);
         } else {
             List<Game.Pitch> ps = host.currentAtBat();
             float d = Math.max(Ui.dp(14), Math.min(Ui.dp(22), z.width() / 5f));
@@ -248,6 +256,36 @@ final class OverlayView extends View {
                 c.drawText(String.valueOf(i + 1), x, y - (txt.descent() + txt.ascent()) / 2, txt);
             }
         }
+    }
+
+    /** An arrow on the pitcher's side pointing into the zone: the ball must come from there. */
+    private void drawEntryArrow(Canvas c, RectF z) {
+        int side = host.entrySide();
+        float len = Ui.dp(40), gap = Ui.dp(side == 0 ? 40 : 14);
+        float x0, y0, x1, y1;
+        switch (side) {
+            case 1: x1 = z.centerX() + z.width() * 0.3f; y1 = z.top - gap; x0 = x1; y0 = y1 - len; break;
+            case 2: x1 = z.left - gap; y1 = z.centerY(); x0 = x1 - len; y0 = y1; break;
+            case 3: x1 = z.right + gap; y1 = z.centerY(); x0 = x1 + len; y0 = y1; break;
+            default: x1 = z.centerX() + z.width() * 0.3f; y1 = z.bottom + gap; x0 = x1; y0 = y1 + len; break;
+        }
+        stroke.setColor(Ui.GREEN);
+        stroke.setStrokeWidth(Ui.dp(3));
+        c.drawLine(x0, y0, x1, y1, stroke);
+        float dx = x1 - x0, dy = y1 - y0;
+        float l = (float) Math.hypot(dx, dy);
+        dx /= l;
+        dy /= l;
+        float h = Ui.dp(10);
+        c.drawLine(x1, y1, x1 - dx * h - dy * h * 0.7f, y1 - dy * h + dx * h * 0.7f, stroke);
+        c.drawLine(x1, y1, x1 - dx * h + dy * h * 0.7f, y1 - dy * h - dx * h * 0.7f, stroke);
+        txt.setTextSize(Ui.dp(11));
+        txt.setTypeface(Typeface.DEFAULT_BOLD);
+        txt.setColor(Ui.GREEN);
+        txt.setTextAlign(Paint.Align.CENTER);
+        float tx = x0, ty = y0 + (dy < 0 ? Ui.dp(14) : -Ui.dp(6));
+        if (side >= 2) ty = y0 - Ui.dp(8);
+        c.drawText("공 오는 쪽", tx, ty, txt);
     }
 
     @Override

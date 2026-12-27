@@ -5,6 +5,8 @@ import android.content.Context;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -28,6 +30,9 @@ final class RemoteServer {
     }
 
     static final int PORT = 8765;
+    /** UDP port where the camera phone says "I'm here" once a second, so the app on the other phone can find it. */
+    static final int BEACON_PORT = 8780;
+    private static final String BEACON = "W2PITCH ";
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final Context ctx;
@@ -104,6 +109,108 @@ final class RemoteServer {
         }, "w2-remote");
         t.setDaemon(true);
         t.start();
+        Thread b = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                beacon(ss);
+            }
+        }, "w2-beacon");
+        b.setDaemon(true);
+        b.start();
+    }
+
+    /** Only the port goes out, never the code: the other phone still needs the 4-digit number. */
+    private void beacon(ServerSocket ss) {
+        DatagramSocket ds = null;
+        try {
+            ds = new DatagramSocket();
+            ds.setBroadcast(true);
+            while (server == ss) {
+                byte[] msg = (BEACON + port).getBytes(UTF8);
+                for (InetAddress to : broadcastAddresses()) {
+                    try {
+                        ds.send(new DatagramPacket(msg, msg.length, to, BEACON_PORT));
+                    } catch (Exception ignored) {
+                    }
+                }
+                Thread.sleep(1000);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (ds != null) ds.close();
+        }
+    }
+
+    private static java.util.List<InetAddress> broadcastAddresses() {
+        java.util.List<InetAddress> out = new java.util.ArrayList<InetAddress>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress b = ia.getBroadcast();
+                    if (b != null && !out.contains(b)) out.add(b);
+                }
+            }
+            InetAddress all = InetAddress.getByName("255.255.255.255");
+            if (!out.contains(all)) out.add(all);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Second phone: listen a few seconds for a camera phone. Returns "ip:port" or null. Blocks; call off the UI thread. */
+    static String find(Context ctx, int millis) {
+        android.net.wifi.WifiManager.MulticastLock lock = null;
+        DatagramSocket ds = null;
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                lock = wm.createMulticastLock("w2-find");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+            }
+        } catch (Exception ignored) {
+            lock = null;
+        }
+        try {
+            ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            ds.setBroadcast(true);
+            ds.bind(new InetSocketAddress(BEACON_PORT));
+            long end = System.currentTimeMillis() + millis;
+            byte[] buf = new byte[64];
+            while (true) {
+                long left = end - System.currentTimeMillis();
+                if (left <= 0) return null;
+                ds.setSoTimeout((int) left);
+                DatagramPacket pk = new DatagramPacket(buf, buf.length);
+                try {
+                    ds.receive(pk);
+                } catch (java.net.SocketTimeoutException e) {
+                    return null;
+                }
+                String m = new String(pk.getData(), 0, pk.getLength(), UTF8);
+                if (!m.startsWith(BEACON) || !(pk.getAddress() instanceof Inet4Address)) continue;
+                int p;
+                try {
+                    p = Integer.parseInt(m.substring(BEACON.length()).trim());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (p < PORT || p >= PORT + 10) continue;
+                return pk.getAddress().getHostAddress() + ":" + p;
+            }
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (ds != null) ds.close();
+            if (lock != null) {
+                try {
+                    lock.release();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     synchronized void stop() {

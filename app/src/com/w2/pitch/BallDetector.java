@@ -31,6 +31,9 @@ final class BallDetector {
         /** Camera thread. */
         void onColorSampled(int y, int u, int v);
 
+        /** Camera thread: a colour to ignore (glove, clothes) was added; n = how many there are now. */
+        void onIgnoreSampled(int n);
+
         /** Camera thread. The camera moved away from where the zone was set (reason MOVED_*). */
         void onCameraMoved(int reason);
 
@@ -83,6 +86,12 @@ final class BallDetector {
     volatile boolean colorOn;
     volatile int ballY, ballU, ballV;
     private volatile float sampleU = -1, sampleV = -1;
+    private volatile boolean sampleIgnore;
+    /** Colours that are never the ball (glove, clothes): Y, U, V each. */
+    private final int[] ignY = new int[4], ignU = new int[4], ignV = new int[4];
+    private volatile int ignN;
+    /** Which way the pitcher is from the zone, in picture units (0..1). The ball must come from there. */
+    private volatile float entryU = 0f, entryV = 1f;
     private volatile boolean resetRequested;
     /** When on, the ball is only looked for for a few seconds after the start button. */
     volatile boolean buttonMode;
@@ -102,6 +111,8 @@ final class BallDetector {
     private final ArrayList<float[]> pts = new ArrayList<float[]>();
     private int state = -1;
     private long armUntil;
+    /** Frames to skip right after the start button, so the next picture is a fresh baseline. */
+    private int armSkip;
     private int shiftX, shiftY, lumaOffset;
     private int shakyFrames;
 
@@ -135,8 +146,46 @@ final class BallDetector {
         zoneSet = true;
     }
 
+    /** Learn a colour to ignore (glove, clothes) from the next frame at this picture point (0..1). */
+    void requestIgnoreSample(float u, float v) {
+        sampleIgnore = true;
+        sampleV = v;
+        sampleU = u;
+    }
+
+    void clearIgnoreColors() {
+        ignN = 0;
+    }
+
+    int ignoreCount() {
+        return ignN;
+    }
+
+    /** {Y, U, V} of ignored colour k. */
+    int[] ignoreColor(int k) {
+        return new int[]{ignY[k], ignU[k], ignV[k]};
+    }
+
+    void addIgnoreColor(int y, int u, int v) {
+        int k = ignN;
+        if (k >= ignY.length) return;
+        ignY[k] = y;
+        ignU[k] = u;
+        ignV[k] = v;
+        ignN = k + 1;
+    }
+
+    /** Direction from the zone toward the pitcher, in picture units. */
+    void setEntry(float du, float dv) {
+        float l = (float) Math.hypot(du, dv);
+        if (l < 1e-6f) return;
+        entryU = du / l;
+        entryV = dv / l;
+    }
+
     /** Teach the ball colour from the next frame at this picture point (0..1). */
     void requestSample(float u, float v) {
+        sampleIgnore = false;
         sampleV = v;
         sampleU = u;
     }
@@ -212,6 +261,7 @@ final class BallDetector {
         if (armRequested) {
             armRequested = false;
             armUntil = now + ARM_NS;
+            armSkip = 3;
             restUntil = 0;
             holdQuiet = false;
             tracking = false;
@@ -252,6 +302,15 @@ final class BallDetector {
             tracking = false;
             pts.clear();
             setState(ST_WAIT_BUTTON);
+            swap();
+            return;
+        }
+        if (armSkip > 0) {
+            // fresh start after the button: whatever is already moving at the zone is not the pitch
+            armSkip--;
+            tracking = false;
+            pts.clear();
+            setState(ST_ARMED);
             swap();
             return;
         }
@@ -337,6 +396,25 @@ final class BallDetector {
             }
         }
         if (n == 0) return;
+        if (sampleIgnore) {
+            sampleIgnore = false;
+            int k = ignN;
+            if (k >= ignY.length) {
+                // keep the newest: drop the oldest
+                for (int i = 1; i < ignY.length; i++) {
+                    ignY[i - 1] = ignY[i];
+                    ignU[i - 1] = ignU[i];
+                    ignV[i - 1] = ignV[i];
+                }
+                k = ignY.length - 1;
+            }
+            ignY[k] = sy / n;
+            ignU[k] = su / n;
+            ignV[k] = sv / n;
+            ignN = k + 1;
+            cb.onIgnoreSampled(ignN);
+            return;
+        }
         ballY = sy / n;
         ballU = su / n;
         ballV = sv / n;
@@ -345,15 +423,27 @@ final class BallDetector {
     }
 
     private boolean colorMatches(Image.Plane[] planes, int x, int y, int lum) {
-        int u = at(planes[1], x, y);
-        int v = at(planes[2], x, y);
-        int chromaBall = Math.abs(ballU - 128) + Math.abs(ballV - 128);
-        if (chromaBall > 30) {
-            return Math.abs(u - ballU) + Math.abs(v - ballV) < 40;
+        return near(at(planes[1], x, y), at(planes[2], x, y), lum, ballY, ballU, ballV);
+    }
+
+    private static boolean near(int u, int v, int lum, int cy, int cu, int cv) {
+        int chromaRef = Math.abs(cu - 128) + Math.abs(cv - 128);
+        if (chromaRef > 30) {
+            return Math.abs(u - cu) + Math.abs(v - cv) < 40;
         }
-        // white / grey ball: similar brightness and little colour
+        // white / grey / black: similar brightness and little colour
         int chroma = Math.abs(u - 128) + Math.abs(v - 128);
-        return chroma < 40 && Math.abs(lum - ballY) < 50;
+        return chroma < 40 && Math.abs(lum - cy) < 50;
+    }
+
+    private boolean ignoredColor(Image.Plane[] planes, int x, int y, int lum) {
+        int n = ignN;
+        if (n == 0) return false;
+        int u = at(planes[1], x, y), v = at(planes[2], x, y);
+        for (int k = 0; k < n; k++) {
+            if (near(u, v, lum, ignY[k], ignU[k], ignV[k])) return true;
+        }
+        return false;
     }
 
     /**
@@ -506,11 +596,27 @@ final class BallDetector {
     private void detect(Image.Plane[] planes, long now) {
         float zx0 = zu0 * w, zy0 = zv0 * h, zx1 = zu1 * w, zy1 = zv1 * h;
         float zw = Math.max(2, zx1 - zx0), zh = Math.max(2, zy1 - zy0);
-        int rx0 = Math.max(1, (int) (zx0 - zw * 0.8f));
-        int rx1 = Math.min(w - 2, (int) (zx1 + zw * 0.8f));
-        int ry0 = Math.max(1, (int) (zy0 - zh * 0.6f));
-        int ry1 = Math.min(h - 2, (int) (zy1 + zh * 0.6f));
+        // pitcher side in pixels
+        float ex = entryU * w, ey = entryV * h;
+        float el = (float) Math.hypot(ex, ey);
+        ex /= el;
+        ey /= el;
+        // the watch area: around the zone, and stretched far toward the pitcher so the ball is seen coming
+        float ext = 2.2f;
+        float left = zw * 0.5f + (ex < -0.3f ? zw * ext : 0), right = zw * 0.5f + (ex > 0.3f ? zw * ext : 0);
+        float up = zh * 0.4f + (ey < -0.3f ? zh * ext : 0), down = zh * 0.4f + (ey > 0.3f ? zh * ext : 0);
+        int rx0 = Math.max(1, (int) (zx0 - left));
+        int rx1 = Math.min(w - 2, (int) (zx1 + right));
+        int ry0 = Math.max(1, (int) (zy0 - up));
+        int ry1 = Math.min(h - 2, (int) (zy1 + down));
         if (rx1 <= rx0 || ry1 <= ry0) return;
+        // the zone and a little around it: where the catcher and glove are
+        int cx0 = (int) (zx0 - zw * 0.5f), cx1 = (int) (zx1 + zw * 0.5f);
+        int cy0 = (int) (zy0 - zh * 0.4f), cy1 = (int) (zy1 + zh * 0.4f);
+        float zcx = (zx0 + zx1) / 2f, zcy = (zy0 + zy1) / 2f;
+        // how far the zone reaches toward the pitcher, and the size of the zone along that line
+        float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
+        float sizeAlong = halfAlong * 2f;
 
         float ballD = Math.max(2f, Math.min(zw, zh) / 5f);
         int minA = Math.max(2, Math.round(ballD * ballD * 0.15f));
@@ -529,7 +635,7 @@ final class BallDetector {
         dbg[1] = (float) ry0 / h;
         dbg[2] = (float) rx1 / w;
         dbg[3] = (float) ry1 / h;
-        int motion = 0;
+        int motion = 0, coreMotion = 0;
         int sh = shiftY * w + shiftX;
         boolean moved = shiftX != 0 || shiftY != 0;
         for (int y = ry0; y <= ry1; y++) {
@@ -547,16 +653,18 @@ final class BallDetector {
                 if (d > t) {
                     labels[i] = -1;
                     motion++;
+                    if (x >= cx0 && x <= cx1 && y >= cy0 && y <= cy1) coreMotion++;
                 } else {
                     labels[i] = 0;
                 }
             }
         }
         int area = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
+        int coreArea = Math.max(1, (Math.min(cx1, rx1) - Math.max(cx0, rx0) + 1) * (Math.min(cy1, ry1) - Math.max(cy0, ry0) + 1));
         if (holdQuiet) {
             // a call was just made: the catcher is still moving or throwing the ball back.
             // Look again only once the area has been still for a moment.
-            if (motion <= Math.max(minA * 2, area / 300)) {
+            if (coreMotion <= Math.max(minA * 2, coreArea / 300)) {
                 if (quietSince == 0) quietSince = now;
             } else {
                 quietSince = 0;
@@ -569,7 +677,7 @@ final class BallDetector {
                 return;
             }
         }
-        if (motion > area / 5) {
+        if (coreMotion > coreArea / 4 || motion > area / 3) {
             // a person or the whole picture moved: not a ball
             if (tracking) why = "큰 움직임(사람)이라 버림";
             tracking = false;
@@ -581,7 +689,7 @@ final class BallDetector {
         float bestX = 0, bestY = 0, bestScore = Float.MAX_VALUE, bestSize = 0;
         boolean found = false;
         float[] last = tracking && !pts.isEmpty() ? pts.get(pts.size() - 1) : null;
-        float maxJump = Math.max(zw, zh) * 1.2f;
+        float maxJump = Math.max(zw, zh) * 1.6f;
         int label = 0;
 
         if (motion > 0) {
@@ -593,7 +701,7 @@ final class BallDetector {
                     int head = 0, tail = 0;
                     queue[tail++] = start;
                     labels[start] = label;
-                    int cnt = 0, match = 0;
+                    int cnt = 0, match = 0, ign = 0;
                     long sx = 0, sy = 0;
                     int minx = x, maxx = x, miny = y, maxy = y;
                     while (head < tail) {
@@ -607,6 +715,7 @@ final class BallDetector {
                         if (py < miny) miny = py;
                         if (py > maxy) maxy = py;
                         if (useColor && cnt <= 400 && colorMatches(planes, px, py, cur[i] & 0xff)) match++;
+                        if (ignN > 0 && cnt <= 400 && ignoredColor(planes, px, py, cur[i] & 0xff)) ign++;
                         if (px > rx0 && labels[i - 1] == -1) { labels[i - 1] = label; queue[tail++] = i - 1; }
                         if (px < rx1 && labels[i + 1] == -1) { labels[i + 1] = label; queue[tail++] = i + 1; }
                         if (py > ry0 && labels[i - w] == -1) { labels[i - w] = label; queue[tail++] = i - w; }
@@ -618,9 +727,17 @@ final class BallDetector {
                             // a ball (even blurred) is a round-ish lump, not a thin line or a ragged patch
                             && Math.max(bw, bh) <= 3.5f * Math.min(bw, bh) + 1
                             && cnt >= 0.25f * bw * bh
-                            && !(useColor && match < Math.min(cnt, 400) * 0.25f);
+                            && !(useColor && match < Math.min(cnt, 400) * 0.25f)
+                            // glove / clothes colour (when the ball colour is set too, only if it fits better)
+                            && !(ign >= Math.min(cnt, 400) * 0.4f && (!useColor || ign > match));
                     if (debugOn && cnt >= Math.max(2, minA / 2)) addDbg(cx, cy, Math.max(bw, bh) / 2f, ballLike ? 1 : 0);
                     if (!ballLike) continue;
+                    if (last == null) {
+                        // a new flight may only start on the pitcher's side, away from the zone:
+                        // movement that first shows up at the zone (glove, hands) is never a pitch
+                        float along = (cx - zcx) * ex + (cy - zcy) * ey;
+                        if (along < halfAlong + sizeAlong * 0.3f) continue;
+                    }
                     float score;
                     if (last != null) {
                         float dx = cx - last[0], dy = cy - last[1];
@@ -643,15 +760,18 @@ final class BallDetector {
         }
 
         if (found && tracking && pts.size() >= 2 && breaksFlight(bestX, bestY)) {
+            // finish() checks that the flight reached the zone
             // the ball stopped (in the glove) or turned back: the pitch ended at the last point.
             // Call it now instead of waiting for the glove to stop moving.
             if (pts.size() >= (fps >= 45 ? 3 : 2)) {
                 finish(now, ballD);
                 return;
             }
-            // too short to be a pitch: start again from here
+            // too short to be a pitch: drop it, and start again from here only if this is still the pitcher's side
             pts.clear();
-            trackStart = now;
+            tracking = false;
+            float along = (bestX - zcx) * ex + (bestY - zcy) * ey;
+            if (along < halfAlong + sizeAlong * 0.3f) found = false;
         }
         if (found) {
             if (!tracking) {
@@ -740,13 +860,35 @@ final class BallDetector {
             pts.clear();
             return;
         }
-        // a pitch comes toward the zone; a ball thrown back to the pitcher leaves it
+        // a pitch comes from the pitcher's side all the way to the zone, and fast
         float zcx = (zu0 + zu1) * 0.5f * w, zcy = (zv0 + zv1) * 0.5f * h;
-        float zs = Math.max((zu1 - zu0) * w, (zv1 - zv0) * h);
-        float dA = (float) Math.hypot(a[0] - zcx, a[1] - zcy);
-        float dZ = (float) Math.hypot(z[0] - zcx, z[1] - zcy);
-        if (dZ > dA + zs * 0.1f) {
-            why = "존에서 멀어지는 공(돌려주는 공)이라 버림";
+        float zw = (zu1 - zu0) * w, zh = (zv1 - zv0) * h;
+        float ex = entryU * w, ey = entryV * h;
+        float el = (float) Math.hypot(ex, ey);
+        ex /= el;
+        ey /= el;
+        float halfAlong = Math.abs(ex) * zw / 2f + Math.abs(ey) * zh / 2f;
+        float aAlong = (a[0] - zcx) * ex + (a[1] - zcy) * ey;
+        float zAlong = (z[0] - zcx) * ex + (z[1] - zcy) * ey;
+        if (aAlong < halfAlong * 1.3f) {
+            why = "존 근처에서 시작한 움직임(글러브·손)이라 버림";
+            pts.clear();
+            return;
+        }
+        if (aAlong - zAlong < halfAlong * 1.6f) {
+            why = "투수 쪽에서 존 쪽으로 오지 않아서 버림";
+            pts.clear();
+            return;
+        }
+        if (zAlong > halfAlong * 1.5f) {
+            why = "존까지 오지 않아서 버림";
+            pts.clear();
+            return;
+        }
+        float secs = Math.max(1f / 120f, (pts.size() - 1) / Math.max(10f, fps));
+        float zs = Math.max(zw, zh);
+        if (path / secs < zs * 4f) {
+            why = "느리게 움직여서 버림(손·글러브)";
             pts.clear();
             return;
         }

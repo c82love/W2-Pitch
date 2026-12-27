@@ -42,6 +42,8 @@
   #vbtn { min-height:34px; padding:4px 12px; font-size:13px; border-radius:999px; flex:none; }
   #vbtn.on { background:var(--y); color:#14110A; border-color:var(--y); }
   #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
+  #appbar { display:none; margin:0 0 8px; padding:10px 14px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:15px; }
+  #appbar b { color:var(--y); }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; }
   @media (orientation:landscape) {
     .main { flex-direction:row; }
@@ -53,6 +55,7 @@
 </head>
 <body>
 <div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div><button id="vbtn">카메라 화면 켜기</button></div>
+<a id="appbar" href="#">폰에 W2-Pitch 앱이 있으면 <b>앱으로 열기</b></a>
 <div class="main">
   <div class="card zonecard"><img id="pic" alt=""><canvas id="cv" style="position:relative"></canvas><div id="call"></div></div>
   <div class="side">
@@ -78,6 +81,13 @@
 (function () {
   var code = location.pathname.split('/')[1] || '';
   var $ = function (id) { return document.getElementById(id); };
+  // opened in a phone's web browser (not inside the app): offer to open the same screen in the app
+  if (/Android/i.test(navigator.userAgent) && location.search.indexOf('app=1') < 0) {
+    var bar = $('appbar');
+    bar.href = 'intent://' + location.host + '/' + code + '#Intent;scheme=w2pitch;package=com.w2.pitch;S.browser_fallback_url='
+      + encodeURIComponent(location.href) + ';end';
+    bar.style.display = 'block';
+  }
   var cv = $('cv'), ctx = cv.getContext('2d');
   var S = null, lastCall = -1, fails = 0, busy = false;
   var video = false, vbusy = false, picUrl = null;

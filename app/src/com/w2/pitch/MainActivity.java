@@ -5,7 +5,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -93,6 +95,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // zone panel parts
     private TextView colorStatus;
     private Button colorBtn;
+    private TextView ignoreStatus;
+    private Button ignoreClearBtn;
+    private Button entryBtn;
+    private static final String[] ENTRY_NAMES = {"아래", "위", "왼쪽", "오른쪽"};
 
     // camera moved notice
     private LinearLayout movedPanel;
@@ -177,13 +183,50 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
             @Override
             public void onDisplayChanged(int id) {
-                if (camera != null && isCamScreen()) camera.updateTransform();
+                // a half turn (one landscape side to the other) doesn't change the layout, only the picture
+                if (camera != null && isCamScreen()) {
+                    camera.updateTransform();
+                    ui.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (camera != null && isCamScreen()) camera.updateTransform();
+                        }
+                    }, 350);
+                }
             }
         };
         ((DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(displayListener, ui);
 
         showStart();
         updater.checkOnce();
+        handleLink(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        handleLink(i);
+    }
+
+    /** w2pitch://host:port/code from the camera phone's page or QR: open its remote screen in the app. */
+    private void handleLink(Intent i) {
+        if (i == null || !Intent.ACTION_VIEW.equals(i.getAction()) || i.getData() == null) return;
+        Uri u = i.getData();
+        if (!"w2pitch".equals(u.getScheme())) return;
+        String host = u.getHost();
+        int port = u.getPort();
+        String path = u.getPath() == null ? "" : u.getPath();
+        // only a phone on the same home network, and only our own remote page
+        if (host == null || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}") || port < 8765 || port > 8774
+                || !path.matches("/[0-9]{4}/?")) {
+            Toast.makeText(this, "리모컨 주소가 올바르지 않아요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String a = host + ":" + port + "/" + path.replace("/", "");
+        prefs.edit().putString("viewerAddr", a).apply();
+        setIntent(new Intent());
+        openViewer("http://" + a);
     }
 
     @Override
@@ -992,6 +1035,30 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(modeBtn, Ui.lpTop(-1, Ui.dp(44), 6));
         updateModeUi();
 
+        p.addView(Ui.text(this, "공이 들어오는 쪽", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
+        p.addView(Ui.text(this, "이쪽에서 존까지 날아온 공만 판정해요. 존 근처에서 생긴 움직임(글러브, 손)은 보지 않아요.", 11, Ui.SUB, false),
+                Ui.lpTop(-1, -2, 4));
+        entryBtn = Ui.secondary(this, "", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("화면에서 공이 어느 쪽에서 들어오나요?")
+                        .setItems(new String[]{"아래에서 (투수 뒤 구도 보통)", "위에서 (바닥 구도 보통)", "왼쪽에서", "오른쪽에서"},
+                                new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int which) {
+                                        prefs.edit().putInt("entry_" + cam, which).apply();
+                                        updateEntryUi();
+                                        pushZoneToDetector();
+                                        overlay.invalidate();
+                                    }
+                                })
+                        .show();
+            }
+        });
+        p.addView(entryBtn, Ui.lpTop(-1, Ui.dp(44), 6));
+        updateEntryUi();
+
         p.addView(Ui.text(this, "공 색 (선택)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
         colorStatus = Ui.text(this, "", 12, Ui.SUB2, false);
         p.addView(colorStatus, Ui.lpTop(-1, -2, 4));
@@ -1003,11 +1070,35 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     prefs.edit().putBoolean("colorOn", false).apply();
                     updateColorUi();
                 } else {
-                    setSampling(true);
+                    setSampling(true, false);
                 }
             }
         });
         p.addView(colorBtn, Ui.lpTop(-1, Ui.dp(44), 6));
+
+        p.addView(Ui.text(this, "무시할 색 (글러브·옷)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
+        ignoreStatus = Ui.text(this, "", 12, Ui.SUB2, false);
+        p.addView(ignoreStatus, Ui.lpTop(-1, -2, 4));
+        LinearLayout ir = new LinearLayout(this);
+        ir.setOrientation(LinearLayout.HORIZONTAL);
+        ir.addView(Ui.secondary(this, "색 추가 (화면에서 누르기)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setSampling(true, true);
+            }
+        }), new LinearLayout.LayoutParams(0, Ui.dp(44), 2));
+        ignoreClearBtn = Ui.secondary(this, "지우기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                detector.clearIgnoreColors();
+                saveIgnoreColors();
+                updateColorUi();
+            }
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, Ui.dp(44), 1);
+        clp.leftMargin = Ui.dp(6);
+        ir.addView(ignoreClearBtn, clp);
+        p.addView(ir, Ui.lpTop(-1, -2, 6));
         updateColorUi();
 
         p.addView(Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
@@ -1181,7 +1272,69 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
      * Apps can't start screen mirroring themselves, so this opens the phone's own
      * screen-sharing picker (Smart View on Samsung) and the user picks the TV.
      */
+    /** TV button: Samsung Smart View (Miracast) or Google Cast (Mi Box, Chromecast, Android TV boxes). */
     private void openCast() {
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("어떤 TV로 보낼까요?")
+                .setItems(new String[]{"삼성 TV · 스마트뷰 (미라캐스트)", "구글 캐스트 (미박스, 크롬캐스트, U+ 셋톱 등 안드로이드 TV)"},
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                if (which == 0) openSmartView();
+                                else openGoogleCast();
+                            }
+                        })
+                .show();
+    }
+
+    private static final String GOOGLE_HOME = "com.google.android.apps.chromecast.app";
+
+    private void openGoogleCast() {
+        final Intent home = getPackageManager().getLaunchIntentForPackage(GOOGLE_HOME);
+        AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("구글 캐스트로 TV에 보내기");
+        if (home != null) {
+            b.setMessage("구글 홈 앱에서 TV(셋톱)를 누르고 아래쪽 '내 화면 전송'을 누르세요. 전송이 시작되면 W2-Pitch로 돌아오면 돼요.\n\n"
+                    + "TV와 이 폰이 같은 와이파이에 있어야 해요.")
+                    .setPositiveButton("구글 홈 열기", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            try {
+                                startActivity(home);
+                            } catch (RuntimeException e) {
+                                Toast.makeText(MainActivity.this, "구글 홈 앱을 열지 못했어요", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+        } else {
+            b.setMessage("구글 캐스트로 화면을 보내려면 구글 홈 앱이 필요해요. 설치한 뒤 TV(셋톱)를 고르고 '내 화면 전송'을 누르세요.\n\n"
+                    + "폰에 '화면 전송' 설정이 있으면 그걸로도 될 수 있어요.")
+                    .setPositiveButton("구글 홈 받기", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            try {
+                                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + GOOGLE_HOME)));
+                            } catch (RuntimeException e) {
+                                startActivity(new Intent(Intent.ACTION_VIEW,
+                                        Uri.parse("https://play.google.com/store/apps/details?id=" + GOOGLE_HOME)));
+                            }
+                        }
+                    });
+        }
+        b.setNeutralButton("폰 화면 전송 설정", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface d, int w) {
+                try {
+                    startActivity(new Intent("android.settings.CAST_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (RuntimeException e) {
+                    Toast.makeText(MainActivity.this, "이 폰에는 화면 전송 설정이 없어요. 구글 홈 앱을 써 주세요", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        b.setNegativeButton("닫기", null).show();
+    }
+
+    private void openSmartView() {
         Intent[] tries = {
                 new Intent().setClassName("com.samsung.android.smartmirroring", "com.samsung.android.smartmirroring.CastingDialog"),
                 new Intent("android.settings.CAST_SETTINGS"),
@@ -1245,9 +1398,47 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             colorStatus.setText(sb);
             colorBtn.setText("공 색 끄기");
         } else {
-            colorStatus.setText("꺼짐 · 움직이는 것만 봐요. 색이 또렷한 공이면 알려 주세요.");
+            colorStatus.setText("꺼짐 · 공이 옷이나 배경과 색이 비슷하면 꺼 두는 게 나아요.");
             colorBtn.setText("공 색 알려 주기");
         }
+        if (ignoreStatus != null) {
+            int n = detector.ignoreCount();
+            if (n == 0) {
+                ignoreStatus.setText("없음 · 글러브를 존 근처에 들고 화면에서 누르면 그 색은 공으로 안 봐요. 최대 4개.");
+            } else {
+                SpannableStringBuilder sb = new SpannableStringBuilder();
+                for (int k = 0; k < n; k++) {
+                    int[] c = detector.ignoreColor(k);
+                    int at = sb.length();
+                    sb.append("● ");
+                    sb.setSpan(new ForegroundColorSpan(yuvToRgb(c[0], c[1], c[2])), at, at + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                sb.append(n + "개 색은 공으로 안 봐요");
+                ignoreStatus.setText(sb);
+            }
+            ignoreClearBtn.setEnabled(n > 0);
+            ignoreClearBtn.setAlpha(n > 0 ? 1f : 0.4f);
+        }
+    }
+
+    private void updateEntryUi() {
+        if (entryBtn != null) entryBtn.setText("공이 화면 " + ENTRY_NAMES[entrySide()] + "에서 들어와요 (바꾸기)");
+    }
+
+    @Override
+    public int entrySide() {
+        return prefs.getInt("entry_" + cam, "floor".equals(cam) ? 1 : 0);
+    }
+
+    private void saveIgnoreColors() {
+        SharedPreferences.Editor e = prefs.edit();
+        int n = detector.ignoreCount();
+        e.putInt("ignN", n);
+        for (int k = 0; k < n; k++) {
+            int[] c = detector.ignoreColor(k);
+            e.putInt("ignY" + k, c[0]).putInt("ignU" + k, c[1]).putInt("ignV" + k, c[2]);
+        }
+        e.apply();
     }
 
     private static int yuvToRgb(int y, int u, int v) {
@@ -1263,17 +1454,36 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void setSampling(boolean on) {
+        setSampling(on, false);
+    }
+
+    private void setSampling(boolean on, boolean ignore) {
         overlay.sampling = on;
+        overlay.samplingIgnore = on && ignore;
         overlay.invalidate();
     }
 
     @Override
     public void onSampleTap(float x, float y) {
+        boolean ignore = overlay.samplingIgnore;
         setSampling(false);
         if (camera == null || !camera.mapReady()) return;
         PointF b = camera.toBuf(x, y);
         if (b.x < 0 || b.y < 0 || b.x > 1 || b.y > 1) return;
-        detector.requestSample(b.x, b.y);
+        if (ignore) detector.requestIgnoreSample(b.x, b.y);
+        else detector.requestSample(b.x, b.y);
+    }
+
+    @Override
+    public void onIgnoreSampled(int n) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                saveIgnoreColors();
+                updateColorUi();
+                Toast.makeText(MainActivity.this, "이 색은 공으로 보지 않을게요", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     @Override
@@ -1682,9 +1892,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             a.setGravity(Gravity.CENTER);
             a.setTextIsSelectable(true);
             box.addView(a, Ui.lpTop(-2, -2, 10));
-            TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요.\n"
-                    + "· 다른 폰의 카메라로 이 QR을 찍으면 인터넷 창에서 바로 열려요.\n"
-                    + "· 또는 다른 폰의 W2-Pitch 시작 화면에서 '화면 보기·리모컨'을 누르고 위 주소를 넣어도 돼요.\n"
+            TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요. 연결 번호는 " + remote.code + "예요.\n"
+                    + "· 다른 폰에 W2-Pitch가 있으면: 시작 화면의 '화면 보기·리모컨'을 누르면 이 폰을 찾아 줘요. 번호 " + remote.code + "만 넣으면 앱 리모컨이 열려요.\n"
+                    + "· 앱이 없으면: 다른 폰 카메라로 이 QR을 찍으면 인터넷 창에서 열려요. 앱이 있는데 인터넷 창으로 열리면 위쪽 '앱으로 열기'를 누르세요.\n"
                     + "이 폰은 새 경기 시작 > 존 맞추기 > 완료로 판정 화면까지 가 주세요. 그래야 다른 폰에 판정이 나와요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
             box.addView(how, Ui.lpTop(-1, -2, 10));
         }
@@ -1718,36 +1928,89 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return bm;
     }
 
-    /** Second phone: ask for the address the camera phone shows, then open it. */
+    /** Second phone: find the camera phone on the same Wi-Fi (or take its address), ask the 4-digit number, open the remote. */
     private void askViewerAddress() {
-        final android.widget.EditText in = new android.widget.EditText(this);
-        in.setSingleLine(true);
-        in.setTextColor(Ui.TEXT);
-        in.setHint("예: 192.168.0.12:8765/1234");
-        in.setHintTextColor(Ui.SUB);
-        in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        in.setText(prefs.getString("viewerAddr", ""));
-        in.setSelection(in.getText().length());
+        String saved = prefs.getString("viewerAddr", "");
+        String savedHost = saved, savedCode = "";
+        int slash = saved.indexOf('/');
+        if (slash >= 0) {
+            savedHost = saved.substring(0, slash);
+            savedCode = saved.substring(slash + 1);
+        }
+        final android.widget.EditText hostIn = new android.widget.EditText(this);
+        hostIn.setSingleLine(true);
+        hostIn.setTextColor(Ui.TEXT);
+        hostIn.setHint("예: 192.168.0.12:8765");
+        hostIn.setHintTextColor(Ui.SUB);
+        hostIn.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        hostIn.setText(savedHost);
+        final android.widget.EditText codeIn = new android.widget.EditText(this);
+        codeIn.setSingleLine(true);
+        codeIn.setTextColor(Ui.TEXT);
+        codeIn.setTextSize(22);
+        codeIn.setHint("4자리 번호");
+        codeIn.setHintTextColor(Ui.SUB);
+        codeIn.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        codeIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+        codeIn.setText(savedCode);
+        final TextView status = Ui.text(this, "같은 와이파이에서 카메라 폰을 찾는 중이에요…", 13, Ui.YELLOW, false);
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
-        box.addView(Ui.text(this, "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열면 나오는 주소를 넣어 주세요. "
-                + "QR은 이 폰의 카메라 앱으로 찍어도 돼요. 두 폰이 같은 와이파이에 있어야 해요.", 13, Ui.SUB2, false));
-        box.addView(in, Ui.lpTop(-1, -2, 10));
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("다른 폰 화면 보기")
+        box.addView(status);
+        box.addView(Ui.text(this, "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열어 두세요. 거기 나오는 4자리 번호를 넣으면 돼요. "
+                + "못 찾으면 거기 나오는 주소(숫자:8765)를 아래에 넣어 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
+        box.addView(codeIn, Ui.lpTop(-1, -2, 8));
+        box.addView(Ui.text(this, "카메라 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        box.addView(hostIn, Ui.lpTop(-1, -2, 2));
+        final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("다른 폰 화면 보기·리모컨")
                 .setView(box)
                 .setPositiveButton("연결", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        String a = in.getText().toString().trim();
-                        if (a.isEmpty()) return;
+                        String h = hostIn.getText().toString().trim().replace("http://", "");
+                        String c = codeIn.getText().toString().trim();
+                        int sl = h.indexOf('/');
+                        if (sl >= 0) {
+                            // a whole address was typed or pasted
+                            if (c.isEmpty()) c = h.substring(sl + 1);
+                            h = h.substring(0, sl);
+                        }
+                        if (h.isEmpty() || c.isEmpty()) {
+                            Toast.makeText(MainActivity.this, "주소와 4자리 번호를 넣어 주세요", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String a = h + "/" + c;
                         prefs.edit().putString("viewerAddr", a).apply();
-                        if (!a.startsWith("http://") && !a.startsWith("https://")) a = "http://" + a;
-                        openViewer(a);
+                        openViewer("http://" + a);
                     }
                 })
                 .setNegativeButton("취소", null)
-                .show();
+                .create();
+        dlg.show();
+        if (codeIn.getText().length() == 0) codeIn.requestFocus();
+        final Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String found = RemoteServer.find(app, 4000);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!dlg.isShowing()) return;
+                        if (found != null) {
+                            hostIn.setText(found);
+                            status.setText("카메라 폰을 찾았어요 (" + found + "). 4자리 번호만 넣고 연결을 누르세요.");
+                            status.setTextColor(Ui.GREEN);
+                            codeIn.requestFocus();
+                        } else {
+                            status.setText("자동으로 못 찾았어요. 카메라 폰의 리모컨 창이 열려 있는지, 같은 와이파이인지 확인하고 주소를 넣어 주세요.");
+                            status.setTextColor(Ui.SUB2);
+                        }
+                    }
+                });
+            }
+        }, "w2-find").start();
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -1765,7 +2028,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 Toast.makeText(MainActivity.this, "카메라 폰에 연결하지 못했어요. 주소와 와이파이를 확인해 주세요", Toast.LENGTH_LONG).show();
             }
         });
-        viewer.loadUrl(url);
+        viewer.loadUrl(url + (url.contains("?") ? "&" : "?") + "app=1");
         setScreen(viewer);
     }
 
@@ -1888,6 +2151,23 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         PointF a = camera.fieldToBuf(zone[0], zone[1]);
         PointF b = camera.fieldToBuf(zone[2], zone[3]);
         detector.setZone(a.x, a.y, b.x, b.y);
+        // which way the pitcher is, turned from the screen into the camera picture
+        if (camera.mapReady()) {
+            RectF z = zoneOnView();
+            if (z != null) {
+                float d = Math.max(z.width(), z.height());
+                float dx = 0, dy = 0;
+                switch (entrySide()) {
+                    case 1: dy = -d; break;
+                    case 2: dx = -d; break;
+                    case 3: dx = d; break;
+                    default: dy = d; break;
+                }
+                PointF c0 = camera.toBuf(z.centerX(), z.centerY());
+                PointF c1 = camera.toBuf(z.centerX() + dx, z.centerY() + dy);
+                detector.setEntry(c1.x - c0.x, c1.y - c0.y);
+            }
+        }
     }
 
     /** Puts the zone where the mockup had it for this camera spot, the first time. */
@@ -1930,6 +2210,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         detector.ballY = prefs.getInt("ballY", 128);
         detector.ballU = prefs.getInt("ballU", 128);
         detector.ballV = prefs.getInt("ballV", 128);
+        detector.clearIgnoreColors();
+        int n = Math.min(4, prefs.getInt("ignN", 0));
+        for (int k = 0; k < n; k++) {
+            detector.addIgnoreColor(prefs.getInt("ignY" + k, 128), prefs.getInt("ignU" + k, 128), prefs.getInt("ignV" + k, 128));
+        }
     }
 
     @SuppressWarnings("unused")
