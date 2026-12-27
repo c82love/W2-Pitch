@@ -1,0 +1,232 @@
+package com.w2.pitch;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+
+import java.util.List;
+
+/** Draws the strike zone, pitch marks and the last ball path over the camera picture. */
+final class OverlayView extends View {
+
+    interface Host {
+        CameraController camera();
+
+        /** Zone on the view, or null when it can't be placed yet. */
+        RectF zoneOnView();
+
+        void setZoneFromView(RectF r, boolean done);
+
+        List<Game.Pitch> currentAtBat();
+
+        void onSampleTap(float x, float y);
+    }
+
+    static final int MODE_ZONE = 1;
+    static final int MODE_LIVE = 2;
+
+    private final Host host;
+    int mode = MODE_ZONE;
+    boolean sampling;
+
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dash = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF tmp = new RectF();
+
+    private float[] trackView; // x,y pairs on the view
+    private long trackAt;
+
+    private static final int DRAG_NONE = 0, DRAG_MOVE = 1, DRAG_SIZE = 2;
+    private int drag = DRAG_NONE;
+    private float downX, downY;
+    private final RectF startRect = new RectF();
+
+    OverlayView(Context c, Host host) {
+        super(c);
+        this.host = host;
+        stroke.setStyle(Paint.Style.STROKE);
+        dash.setStyle(Paint.Style.STROKE);
+        dash.setStrokeWidth(Ui.dp(1));
+        dash.setColor(0x66FFFFFF);
+        dash.setPathEffect(new DashPathEffect(new float[]{Ui.dp(4), Ui.dp(4)}, 0));
+        txt.setTextAlign(Paint.Align.CENTER);
+    }
+
+    void showTrack(float[] track) {
+        trackView = track;
+        trackAt = SystemClock.uptimeMillis();
+        invalidate();
+        postInvalidateDelayed(2600);
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        RectF z = host.zoneOnView();
+        if (z != null) drawZone(c, z);
+
+        if (trackView != null && SystemClock.uptimeMillis() - trackAt < 2500) {
+            fill.setColor(0xCCFFFFFF);
+            float r = Ui.dp(3);
+            for (int i = 0; i + 1 < trackView.length; i += 2) {
+                c.drawCircle(trackView[i], trackView[i + 1], r, fill);
+            }
+            int n = trackView.length;
+            if (n >= 2) {
+                stroke.setColor(0xFFFFFFFF);
+                stroke.setStrokeWidth(Ui.dp(2));
+                c.drawCircle(trackView[n - 2], trackView[n - 1], Ui.dp(9), stroke);
+            }
+        }
+
+        if (sampling) {
+            fill.setColor(0x99000000);
+            c.drawRect(0, 0, getWidth(), getHeight(), fill);
+            txt.setColor(Ui.TEXT);
+            txt.setTextSize(Ui.dp(17));
+            txt.setTypeface(Typeface.DEFAULT_BOLD);
+            c.drawText("화면에서 공을 눌러 주세요", getWidth() / 2f, getHeight() / 2f, txt);
+            txt.setTypeface(Typeface.DEFAULT);
+            txt.setTextSize(Ui.dp(13));
+            txt.setColor(Ui.SUB2);
+            c.drawText("공을 존 근처에 들고 있으면 잘 돼요", getWidth() / 2f, getHeight() / 2f + Ui.dp(26), txt);
+        }
+    }
+
+    private void drawZone(Canvas c, RectF z) {
+        boolean zoneMode = mode == MODE_ZONE;
+        fill.setColor(zoneMode ? 0x24FFC93C : 0x0DFFFFFF);
+        c.drawRect(z, fill);
+        for (int i = 1; i <= 2; i++) {
+            float x = z.left + z.width() * i / 3f;
+            float y = z.top + z.height() * i / 3f;
+            c.drawLine(x, z.top, x, z.bottom, dash);
+            c.drawLine(z.left, y, z.right, y, dash);
+        }
+        stroke.setStrokeWidth(Ui.dp(2));
+        stroke.setColor(zoneMode ? Ui.YELLOW : 0xD9FFFFFF);
+        c.drawRect(z, stroke);
+
+        if (zoneMode) {
+            fill.setColor(Ui.YELLOW);
+            c.drawCircle(z.right, z.bottom, Ui.dp(11), fill);
+            stroke.setColor(Ui.BG);
+            stroke.setStrokeWidth(Ui.dp(3));
+            c.drawCircle(z.right, z.bottom, Ui.dp(9.5f), stroke);
+            txt.setTextSize(Ui.dp(12));
+            txt.setColor(Ui.TEXT);
+            txt.setTypeface(Typeface.DEFAULT);
+            String label = "홈플레이트 바로 위";
+            float tw = txt.measureText(label) + Ui.dp(14);
+            float ty = z.bottom + Ui.dp(22);
+            if (ty + Ui.dp(10) > getHeight()) ty = z.top - Ui.dp(12);
+            tmp.set(z.centerX() - tw / 2, ty - Ui.dp(15), z.centerX() + tw / 2, ty + Ui.dp(6));
+            fill.setColor(0xC70E1116);
+            c.drawRoundRect(tmp, Ui.dp(6), Ui.dp(6), fill);
+            c.drawText(label, z.centerX(), ty, txt);
+        } else {
+            List<Game.Pitch> ps = host.currentAtBat();
+            float d = Math.max(Ui.dp(14), Math.min(Ui.dp(22), z.width() / 5f));
+            txt.setTypeface(Typeface.DEFAULT_BOLD);
+            txt.setTextSize(d * 0.6f);
+            for (int i = 0; i < ps.size(); i++) {
+                Game.Pitch p = ps.get(i);
+                if (!p.hasPos()) continue;
+                float x = z.left + p.nx * z.width();
+                float y = z.top + p.ny * z.height();
+                boolean lastOne = i == ps.size() - 1;
+                if (lastOne) {
+                    fill.setColor(0xFFFFFFFF);
+                    c.drawCircle(x, y, d / 2 + Ui.dp(3), fill);
+                }
+                if (p.strike) {
+                    fill.setColor(Ui.YELLOW);
+                    c.drawCircle(x, y, d / 2, fill);
+                    txt.setColor(Ui.DARK_TEXT);
+                } else {
+                    fill.setColor(Ui.BG);
+                    c.drawCircle(x, y, d / 2, fill);
+                    stroke.setColor(Ui.GREEN);
+                    stroke.setStrokeWidth(Ui.dp(2));
+                    c.drawCircle(x, y, d / 2 - Ui.dp(1), stroke);
+                    txt.setColor(Ui.GREEN);
+                }
+                c.drawText(String.valueOf(i + 1), x, y - (txt.descent() + txt.ascent()) / 2, txt);
+            }
+        }
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (sampling) {
+            if (e.getActionMasked() == MotionEvent.ACTION_UP) host.onSampleTap(e.getX(), e.getY());
+            return true;
+        }
+        if (mode != MODE_ZONE) return false;
+        RectF z = host.zoneOnView();
+        CameraController cam = host.camera();
+        if (z == null || cam == null || !cam.mapReady()) return false;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                float x = e.getX(), y = e.getY();
+                float dx = x - z.right, dy = y - z.bottom;
+                if (dx * dx + dy * dy < Ui.dp(34) * Ui.dp(34)) drag = DRAG_SIZE;
+                else if (z.contains(x, y)) drag = DRAG_MOVE;
+                else {
+                    // tap outside: move the zone's centre there
+                    startRect.set(z);
+                    startRect.offset(x - z.centerX(), y - z.centerY());
+                    clampAndSet(startRect, false);
+                    drag = DRAG_MOVE;
+                    z = host.zoneOnView();
+                    if (z == null) return true;
+                }
+                downX = x;
+                downY = y;
+                startRect.set(z);
+                getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_UP: {
+                if (drag == DRAG_NONE) return true;
+                float dx = e.getX() - downX, dy = e.getY() - downY;
+                RectF r = new RectF(startRect);
+                if (drag == DRAG_MOVE) {
+                    r.offset(dx, dy);
+                } else {
+                    r.right = Math.max(r.left + Ui.dp(24), r.right + dx);
+                    r.bottom = Math.max(r.top + Ui.dp(24), r.bottom + dy);
+                }
+                boolean done = e.getActionMasked() == MotionEvent.ACTION_UP;
+                clampAndSet(r, done);
+                if (done) drag = DRAG_NONE;
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                drag = DRAG_NONE;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    /** Keeps the rectangle inside the camera picture, then saves it. */
+    void clampAndSet(RectF r, boolean done) {
+        CameraController cam = host.camera();
+        if (cam == null || !cam.mapReady()) return;
+        float l = cam.offX, t = cam.offY, rr = cam.offX + cam.dispW, b = cam.offY + cam.dispH;
+        float w = Math.min(r.width(), rr - l), h = Math.min(r.height(), b - t);
+        float left = Math.max(l, Math.min(r.left, rr - w));
+        float top = Math.max(t, Math.min(r.top, b - h));
+        host.setZoneFromView(new RectF(left, top, left + w, top + h), done);
+        invalidate();
+    }
+}

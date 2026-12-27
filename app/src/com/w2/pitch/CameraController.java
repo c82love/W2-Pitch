@@ -1,0 +1,415 @@
+package com.w2.pitch;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Matrix;
+import android.graphics.PointF;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.util.Range;
+import android.util.Size;
+import android.view.Surface;
+import android.view.TextureView;
+
+import java.util.Arrays;
+
+/**
+ * Back camera: shows the preview on a TextureView and hands small YUV frames
+ * to the listener on a background thread. Also knows how the camera picture
+ * sits on the screen, so points can be moved between the picture ("buffer")
+ * and the screen ("view").
+ */
+final class CameraController {
+
+    interface Listener {
+        /** Called on the camera thread. Do not keep the image. */
+        void onFrame(Image image);
+
+        /** Called on the main thread. */
+        void onFps(float fps, int targetFps);
+
+        /** Called on the main thread. */
+        void onCameraError(String message);
+
+        /** Called on the main thread whenever the picture's place on screen changes. */
+        void onMapChanged();
+    }
+
+    private final Activity act;
+    private final TextureView tv;
+    private final Listener listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private HandlerThread thread;
+    private Handler bg;
+    private CameraDevice device;
+    private CameraCaptureSession session;
+    private ImageReader reader;
+    private boolean running;
+    private boolean opening;
+
+    private Size previewSize;
+    private Size analysisSize;
+    private int sensorOrientation = 90;
+    private Range<Integer> fpsRange;
+    private boolean triedFallback;
+
+    // where the picture sits on the TextureView
+    volatile int rot;
+    volatile float offX, offY, dispW, dispH;
+
+    private long fpsWindowStart;
+    private int fpsFrames;
+
+    CameraController(Activity act, TextureView tv, Listener listener) {
+        this.act = act;
+        this.tv = tv;
+        this.listener = listener;
+        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                if (running) open();
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                updateTransform();
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {
+            }
+        });
+    }
+
+    boolean mapReady() {
+        return dispW > 0 && dispH > 0;
+    }
+
+    /** Picture point (0..1 along the camera's own width/height) to a screen point on the view. */
+    PointF toView(float u, float v) {
+        float p, q;
+        switch (rot) {
+            case 90: p = 1 - v; q = u; break;
+            case 180: p = 1 - u; q = 1 - v; break;
+            case 270: p = v; q = 1 - u; break;
+            default: p = u; q = v; break;
+        }
+        return new PointF(offX + p * dispW, offY + q * dispH);
+    }
+
+    /** Screen point on the view to a picture point (0..1). */
+    PointF toBuf(float x, float y) {
+        float p = (x - offX) / dispW;
+        float q = (y - offY) / dispH;
+        switch (rot) {
+            case 90: return new PointF(q, 1 - p);
+            case 180: return new PointF(1 - p, 1 - q);
+            case 270: return new PointF(1 - q, p);
+            default: return new PointF(p, q);
+        }
+    }
+
+    void start() {
+        if (running) return;
+        running = true;
+        triedFallback = false;
+        fpsWindowStart = 0;
+        thread = new HandlerThread("w2-camera");
+        thread.start();
+        bg = new Handler(thread.getLooper());
+        if (tv.isAvailable()) open();
+    }
+
+    void stop() {
+        if (!running) return;
+        running = false;
+        opening = false;
+        final CameraCaptureSession s = session;
+        final CameraDevice d = device;
+        final ImageReader r = reader;
+        final HandlerThread t = thread;
+        session = null;
+        device = null;
+        reader = null;
+        thread = null;
+        Handler h = bg;
+        bg = null;
+        if (h == null) return;
+        // close on the camera thread so a frame being processed finishes first
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (s != null) s.close();
+                } catch (Exception ignored) {
+                }
+                try {
+                    if (d != null) d.close();
+                } catch (Exception ignored) {
+                }
+                try {
+                    if (r != null) r.close();
+                } catch (Exception ignored) {
+                }
+                if (t != null) t.quitSafely();
+            }
+        });
+    }
+
+    private void open() {
+        if (opening || device != null || bg == null) return;
+        opening = true;
+        final CameraManager cm = (CameraManager) act.getSystemService(Context.CAMERA_SERVICE);
+        try {
+            String id = null;
+            for (String c : cm.getCameraIdList()) {
+                Integer facing = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    id = c;
+                    break;
+                }
+            }
+            if (id == null && cm.getCameraIdList().length > 0) id = cm.getCameraIdList()[0];
+            if (id == null) {
+                fail("카메라를 찾지 못했어요");
+                return;
+            }
+            CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+            Integer so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            sensorOrientation = so == null ? 90 : so;
+            StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            analysisSize = pickAnalysis(map.getOutputSizes(ImageFormat.YUV_420_888));
+            previewSize = pickPreview(map.getOutputSizes(SurfaceTexture.class), analysisSize);
+            fpsRange = pickFps(ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    updateTransform();
+                }
+            });
+            cm.openCamera(id, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice cd) {
+                    opening = false;
+                    if (!running) {
+                        cd.close();
+                        return;
+                    }
+                    device = cd;
+                    createSession();
+                }
+
+                @Override
+                public void onDisconnected(CameraDevice cd) {
+                    opening = false;
+                    cd.close();
+                    if (device == cd) device = null;
+                }
+
+                @Override
+                public void onError(CameraDevice cd, int error) {
+                    opening = false;
+                    cd.close();
+                    if (device == cd) device = null;
+                    fail("카메라를 열지 못했어요 (다른 앱이 쓰고 있을 수 있어요)");
+                }
+            }, bg);
+        } catch (CameraAccessException e) {
+            fail("카메라를 열지 못했어요");
+        } catch (SecurityException e) {
+            fail("카메라 권한이 필요해요");
+        } catch (RuntimeException e) {
+            fail("카메라를 열지 못했어요");
+        }
+    }
+
+    private void fail(final String msg) {
+        opening = false;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                listener.onCameraError(msg);
+            }
+        });
+    }
+
+    private void createSession() {
+        try {
+            SurfaceTexture st = tv.getSurfaceTexture();
+            if (st == null || device == null) return;
+            st.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+            final Surface previewSurface = new Surface(st);
+            reader = ImageReader.newInstance(analysisSize.getWidth(), analysisSize.getHeight(), ImageFormat.YUV_420_888, 3);
+            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader r) {
+                    Image img = null;
+                    try {
+                        img = r.acquireLatestImage();
+                        if (img == null) return;
+                        countFps(img.getTimestamp());
+                        listener.onFrame(img);
+                    } catch (IllegalStateException ignored) {
+                    } finally {
+                        if (img != null) img.close();
+                    }
+                }
+            }, bg);
+            final Surface readerSurface = reader.getSurface();
+            device.createCaptureSession(Arrays.asList(previewSurface, readerSurface), new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession s) {
+                    if (!running || device == null) {
+                        s.close();
+                        return;
+                    }
+                    session = s;
+                    startRepeating(previewSurface, readerSurface);
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession s) {
+                    fail("카메라 화면을 준비하지 못했어요");
+                }
+            }, bg);
+        } catch (CameraAccessException e) {
+            fail("카메라 화면을 준비하지 못했어요");
+        } catch (RuntimeException e) {
+            fail("카메라 화면을 준비하지 못했어요");
+        }
+    }
+
+    private void startRepeating(Surface previewSurface, Surface readerSurface) {
+        try {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            b.addTarget(previewSurface);
+            b.addTarget(readerSurface);
+            b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            if (fpsRange != null && !triedFallback) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+            session.setRepeatingRequest(b.build(), null, bg);
+        } catch (Exception e) {
+            if (!triedFallback) {
+                // some phones refuse the fast setting: go back to the normal speed
+                triedFallback = true;
+                fpsRange = null;
+                startRepeating(previewSurface, readerSurface);
+            } else {
+                fail("카메라 화면을 시작하지 못했어요");
+            }
+        }
+    }
+
+    private void countFps(long ts) {
+        if (fpsWindowStart == 0) {
+            fpsWindowStart = ts;
+            fpsFrames = 0;
+        }
+        fpsFrames++;
+        long dt = ts - fpsWindowStart;
+        if (dt >= 1_000_000_000L) {
+            final float fps = fpsFrames * 1e9f / dt;
+            final int target = fpsRange == null ? 30 : fpsRange.getUpper();
+            fpsWindowStart = ts;
+            fpsFrames = 0;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    listener.onFps(fps, target);
+                }
+            });
+        }
+    }
+
+    private static Size pickAnalysis(Size[] sizes) {
+        Size best = null;
+        long bestScore = Long.MAX_VALUE;
+        for (Size s : sizes) {
+            boolean fourThree = s.getWidth() * 3 == s.getHeight() * 4;
+            long score = Math.abs((long) s.getWidth() * s.getHeight() - 640L * 480L) + (fourThree ? 0 : 400_000L);
+            if (score < bestScore) {
+                bestScore = score;
+                best = s;
+            }
+        }
+        return best == null ? new Size(640, 480) : best;
+    }
+
+    private static Size pickPreview(Size[] sizes, Size analysis) {
+        Size best = null;
+        for (Size s : sizes) {
+            boolean same = (long) s.getWidth() * analysis.getHeight() == (long) s.getHeight() * analysis.getWidth();
+            if (!same || s.getWidth() > 1600) continue;
+            if (best == null || (long) s.getWidth() * s.getHeight() > (long) best.getWidth() * best.getHeight()) best = s;
+        }
+        return best == null ? analysis : best;
+    }
+
+    private static Range<Integer> pickFps(Range<Integer>[] ranges) {
+        if (ranges == null || ranges.length == 0) return null;
+        Range<Integer> best = null;
+        for (Range<Integer> r : ranges) {
+            int up = r.getUpper();
+            if (up > 60) continue;
+            if (best == null || up > best.getUpper() || (up == best.getUpper() && r.getLower() > best.getLower())) best = r;
+        }
+        return best;
+    }
+
+    /** Places the preview on the view (fitted, upright) and remembers where it is. Main thread. */
+    void updateTransform() {
+        int vw = tv.getWidth();
+        int vh = tv.getHeight();
+        Size ps = previewSize;
+        if (vw == 0 || vh == 0 || ps == null) return;
+        int d;
+        switch (act.getWindowManager().getDefaultDisplay().getRotation()) {
+            case Surface.ROTATION_90: d = 90; break;
+            case Surface.ROTATION_180: d = 180; break;
+            case Surface.ROTATION_270: d = 270; break;
+            default: d = 0; break;
+        }
+        float pw = ps.getWidth();
+        float ph = ps.getHeight();
+        // the TextureView shows the picture turned to the phone's natural way up, stretched to the view
+        float wn = sensorOrientation % 180 == 90 ? ph : pw;
+        float hn = sensorOrientation % 180 == 90 ? pw : ph;
+        float wr = d % 180 == 90 ? hn : wn;
+        float hr = d % 180 == 90 ? wn : hn;
+        float s = Math.min(vw / wr, vh / hr);
+
+        Matrix m = new Matrix();
+        m.postScale(wn / vw, hn / vh);
+        m.postTranslate(-wn / 2f, -hn / 2f);
+        m.postRotate((360 - d) % 360);
+        m.postScale(s, s);
+        m.postTranslate(vw / 2f, vh / 2f);
+        tv.setTransform(m);
+
+        rot = (sensorOrientation - d + 360) % 360;
+        dispW = wr * s;
+        dispH = hr * s;
+        offX = (vw - dispW) / 2f;
+        offY = (vh - dispH) / 2f;
+        listener.onMapChanged();
+    }
+}
