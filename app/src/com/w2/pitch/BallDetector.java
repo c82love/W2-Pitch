@@ -33,6 +33,16 @@ final class BallDetector {
 
         /** Camera thread. The camera moved away from where the zone was set (reason MOVED_*). */
         void onCameraMoved(int reason);
+
+        /** Camera thread. The last seconds around a call (or a manual save request). */
+        void onClip(Clips.Clip clip);
+
+        /**
+         * Camera thread, only while debugOn. d = watch area (4 values, 0..1), then
+         * x, y, radius (0..1 of width), kind (0 = not ball-like, 1 = ball-like, 2 = picked, 3 = track point).
+         * why = why the last track was not counted, or null.
+         */
+        void onDebug(float[] d, int n, String why);
     }
 
     static final int MOVED_PLACE = 1;
@@ -92,6 +102,18 @@ final class BallDetector {
     private int shiftX, shiftY, lumaOffset;
     private int shakyFrames;
 
+    // replay / saving
+    private final Clips clips = new Clips();
+    private long snapAt, snapFrom, snapMark;
+    private float[] snapTrack;
+    private float snapU, snapV;
+    private volatile boolean manualSnap;
+    /** Draw what the detector looks at (for finding false calls). */
+    volatile boolean debugOn;
+    private float[] dbg = new float[4 + 4 * 40];
+    private int dbgN;
+    private String why;
+
     // guard: compare with a small picture taken when play started
     volatile boolean guardOn;
     private volatile boolean refRequested;
@@ -130,6 +152,11 @@ final class BallDetector {
     void restartGuard() {
         moved = false;
         refRequested = true;
+    }
+
+    /** Save the last three seconds as a clip (the next frame sends it with onClip). */
+    void requestManualClip() {
+        manualSnap = true;
     }
 
     boolean isMoved() {
@@ -179,6 +206,28 @@ final class BallDetector {
             frames = 0;
         }
         readLuma(planes[0]);
+        long tsNow = img.getTimestamp();
+        clips.record(img, planes, tsNow, fps);
+        if (snapAt > 0 && tsNow >= snapAt) {
+            snapAt = 0;
+            Clips.Clip c = clips.copy(snapFrom, tsNow);
+            if (c != null) {
+                c.markTs = snapMark;
+                c.track = snapTrack;
+                c.u = snapU;
+                c.v = snapV;
+                cb.onClip(c);
+            }
+        }
+        if (manualSnap) {
+            manualSnap = false;
+            Clips.Clip c = clips.copy(tsNow - 3_000_000_000L, tsNow);
+            if (c != null) {
+                c.manual = true;
+                cb.onClip(c);
+            }
+        }
+        dbgN = 0;
 
         if (sampleU >= 0) sampleColor(planes);
 
@@ -258,6 +307,11 @@ final class BallDetector {
     }
 
     private void swap() {
+        if (debugOn && frames > 15) {
+            float[] d = new float[4 + dbgN * 4];
+            System.arraycopy(dbg, 0, d, 0, d.length);
+            cb.onDebug(d, dbgN, why);
+        }
         byte[] t = prev;
         prev = cur;
         cur = t;
@@ -494,6 +548,10 @@ final class BallDetector {
         ry0 = Math.max(ry0, m);
         ry1 = Math.min(ry1, h - 1 - m);
         if (rx1 <= rx0 || ry1 <= ry0) return;
+        dbg[0] = (float) rx0 / w;
+        dbg[1] = (float) ry0 / h;
+        dbg[2] = (float) rx1 / w;
+        dbg[3] = (float) ry1 / h;
         int motion = 0;
         int sh = shiftY * w + shiftX;
         boolean moved = shiftX != 0 || shiftY != 0;
@@ -520,6 +578,7 @@ final class BallDetector {
         int area = (rx1 - rx0 + 1) * (ry1 - ry0 + 1);
         if (motion > area / 5) {
             // a person or the whole picture moved: not a ball
+            if (tracking) why = "큰 움직임(사람)이라 버림";
             tracking = false;
             pts.clear();
             return;
@@ -560,14 +619,15 @@ final class BallDetector {
                         if (py > ry0 && labels[i - w] == -1) { labels[i - w] = label; queue[tail++] = i - w; }
                         if (py < ry1 && labels[i + w] == -1) { labels[i + w] = label; queue[tail++] = i + w; }
                     }
-                    if (cnt < minA || cnt > maxA) continue;
                     int bw = maxx - minx + 1, bh = maxy - miny + 1;
-                    if (bw > maxSpan || bh > maxSpan) continue;
-                    // a ball (even blurred) is a round-ish lump, not a thin line or a ragged patch
-                    if (Math.max(bw, bh) > 3.5f * Math.min(bw, bh) + 1) continue;
-                    if (cnt < 0.25f * bw * bh) continue;
-                    if (useColor && match < Math.min(cnt, 400) * 0.25f) continue;
                     float cx = (float) sx / cnt, cy = (float) sy / cnt;
+                    boolean ballLike = cnt >= minA && cnt <= maxA && bw <= maxSpan && bh <= maxSpan
+                            // a ball (even blurred) is a round-ish lump, not a thin line or a ragged patch
+                            && Math.max(bw, bh) <= 3.5f * Math.min(bw, bh) + 1
+                            && cnt >= 0.25f * bw * bh
+                            && !(useColor && match < Math.min(cnt, 400) * 0.25f);
+                    if (debugOn && cnt >= Math.max(2, minA / 2)) addDbg(cx, cy, Math.max(bw, bh) / 2f, ballLike ? 1 : 0);
+                    if (!ballLike) continue;
                     float score;
                     if (last != null) {
                         float dx = cx - last[0], dy = cy - last[1];
@@ -595,9 +655,14 @@ final class BallDetector {
                 pts.clear();
             }
             pts.add(new float[]{bestX, bestY});
+            if (debugOn) {
+                addDbg(bestX, bestY, ballD / 2f, 2);
+                for (float[] q : pts) addDbg(q[0], q[1], 1.5f, 3);
+            }
             miss = 0;
             if (now - trackStart > MAX_TRACK_NS) {
                 // too long to be a pitch (someone fidgeting near the zone)
+                why = "1초 넘게 움직여서 버림";
                 tracking = false;
                 pts.clear();
             }
@@ -607,9 +672,20 @@ final class BallDetector {
         }
     }
 
+    private void addDbg(float x, float y, float r, int kind) {
+        if (4 + dbgN * 4 + 4 > dbg.length) return;
+        int o = 4 + dbgN * 4;
+        dbg[o] = x / w;
+        dbg[o + 1] = y / h;
+        dbg[o + 2] = r / w;
+        dbg[o + 3] = kind;
+        dbgN++;
+    }
+
     private void finish(long now, float ballD) {
         tracking = false;
         if (pts.size() < 2) {
+            why = "한 번만 보여서 버림";
             pts.clear();
             return;
         }
@@ -621,6 +697,7 @@ final class BallDetector {
         }
         int need = fps >= 45 ? 3 : 2;
         if (pts.size() < need || path < ballD * 0.8f) {
+            why = pts.size() < need ? "점 " + pts.size() + "개뿐이라 버림(" + need + "개 필요)" : "조금만 움직여서 버림";
             pts.clear();
             return;
         }
@@ -628,6 +705,7 @@ final class BallDetector {
         float[] a = pts.get(0), z = pts.get(pts.size() - 1);
         float disp = (float) Math.sqrt((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]));
         if (disp < path * 0.6f) {
+            why = "곧게 날아가지 않아서 버림";
             pts.clear();
             return;
         }
@@ -638,6 +716,7 @@ final class BallDetector {
             if (ux * vx + uy * vy < 0) back++;
         }
         if (back > 1) {
+            why = "방향이 바뀌어서 버림";
             pts.clear();
             return;
         }
@@ -650,6 +729,14 @@ final class BallDetector {
         pts.clear();
         restUntil = now + REST_NS;
         armUntil = 0;
+        why = null;
+        // keep the frames from before the throw to a moment after the catch
+        snapMark = now;
+        snapFrom = Math.min(trackStart - 900_000_000L, now - 2_000_000_000L);
+        snapAt = now + 400_000_000L;
+        snapTrack = track;
+        snapU = end[0] / w;
+        snapV = end[1] / h;
         cb.onPitchDetected(end[0] / w, end[1] / h, track);
     }
 }

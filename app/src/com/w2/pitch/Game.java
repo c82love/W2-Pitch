@@ -109,11 +109,11 @@ final class Game {
     static Call callFor(Tally before, Tally after, boolean strike) {
         if (after.k > before.k) {
             String sub = after.inning > before.inning ? "3아웃, 다음 회로" : after.o + "아웃";
-            return new Call("삼진 아웃!", sub, Ui.RED, after.inning > before.inning ? "삼진 아웃, 쓰리 아웃" : "삼진 아웃");
+            return new Call("삼진 아웃!", sub, Ui.RED, after.inning > before.inning ? "삼진 아웃! 쓰리 아웃!" : "삼진 아웃!");
         }
-        if (after.bb > before.bb) return new Call("볼넷!", "타자 1루로", Ui.GREEN, "볼넷");
-        if (strike) return new Call("스트라이크!", after.s + "스트라이크", Ui.YELLOW, "스트라이크");
-        return new Call("볼!", after.b + "볼", Ui.GREEN, "볼");
+        if (after.bb > before.bb) return new Call("볼넷!", "타자 1루로", Ui.GREEN, "볼넷!");
+        if (strike) return new Call("스트라이크!", after.s + "스트라이크", Ui.YELLOW, "스트라이크!");
+        return new Call("볼!", after.b + "볼", Ui.GREEN, "볼!");
     }
 
     Call add(Pitch p) {

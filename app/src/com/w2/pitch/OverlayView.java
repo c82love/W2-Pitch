@@ -46,6 +46,12 @@ final class OverlayView extends View {
     private final RectF tmp = new RectF();
 
     private float[] trackView; // x,y pairs on the view
+    // debug view: what the detector looked at in the last frame
+    private float[] dbg;
+    private int dbgN;
+    private String dbgWhy;
+    private long dbgAt;
+    boolean debugOn;
     private long trackAt;
 
     private static final int DRAG_NONE = 0, DRAG_MOVE = 1, DRAG_SIZE = 2;
@@ -93,10 +99,65 @@ final class OverlayView extends View {
         postInvalidateDelayed(2600);
     }
 
+    void showDebug(float[] d, int n, String why) {
+        dbg = d;
+        dbgN = n;
+        dbgWhy = why;
+        dbgAt = SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    private void drawDebug(Canvas c) {
+        CameraController cam = host.camera();
+        if (cam == null || !cam.mapReady()) return;
+        float[] d = dbg;
+        if (d != null && SystemClock.uptimeMillis() - dbgAt < 500) {
+            android.graphics.PointF a = cam.toView(d[0], d[1]), b = cam.toView(d[2], d[3]);
+            tmp.set(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
+            dash.setColor(0x9966C2FF);
+            c.drawRect(tmp, dash);
+            dash.setColor(0x66FFFFFF);
+            for (int i = 0; i < dbgN; i++) {
+                int o = 4 + i * 4;
+                android.graphics.PointF p = cam.toView(d[o], d[o + 1]);
+                android.graphics.PointF q = cam.toView(d[o] + d[o + 2], d[o + 1]);
+                float r = Math.max(Ui.dp(4), (float) Math.hypot(q.x - p.x, q.y - p.y));
+                int kind = (int) d[o + 3];
+                if (kind == 3) {
+                    fill.setColor(0xFFFFC93C);
+                    c.drawCircle(p.x, p.y, Ui.dp(3), fill);
+                    continue;
+                }
+                stroke.setStrokeWidth(Ui.dp(kind == 2 ? 3 : 1.5f));
+                stroke.setColor(kind == 2 ? 0xFFFFC93C : (kind == 1 ? 0xFF66C2FF : 0x99FF6B5E));
+                c.drawCircle(p.x, p.y, r + Ui.dp(kind == 2 ? 4 : 2), stroke);
+            }
+        }
+        // legend and the last reason a track was thrown away
+        txt.setTextAlign(Paint.Align.LEFT);
+        txt.setTypeface(Typeface.DEFAULT);
+        txt.setTextSize(Ui.dp(12));
+        float x = Ui.dp(10), y = getHeight() - Ui.dp(12);
+        String legend = "감지 확인: 노랑=공으로 봄  파랑=공 후보  빨강=공 아님  점선=보는 범위";
+        fill.setColor(0xB30E1116);
+        c.drawRect(0, y - Ui.dp(16), Math.min(getWidth(), txt.measureText(legend) + Ui.dp(20)), y + Ui.dp(6), fill);
+        txt.setColor(Ui.SUB2);
+        c.drawText(legend, x, y, txt);
+        if (dbgWhy != null) {
+            float y2 = y - Ui.dp(22);
+            String w = "마지막: " + dbgWhy;
+            c.drawRect(0, y2 - Ui.dp(16), txt.measureText(w) + Ui.dp(20), y2 + Ui.dp(6), fill);
+            txt.setColor(0xFFFF6B5E);
+            c.drawText(w, x, y2, txt);
+        }
+        txt.setTextAlign(Paint.Align.CENTER);
+    }
+
     @Override
     protected void onDraw(Canvas c) {
         RectF z = host.zoneOnView();
         if (z != null) drawZone(c, z);
+        if (debugOn && mode == MODE_LIVE) drawDebug(c);
 
         if (trackView != null && SystemClock.uptimeMillis() - trackAt < 2500) {
             fill.setColor(0xCCFFFFFF);

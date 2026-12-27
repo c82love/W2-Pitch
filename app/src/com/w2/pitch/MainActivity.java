@@ -44,10 +44,10 @@ import java.util.List;
 import java.util.Locale;
 
 public final class MainActivity extends Activity implements BallDetector.Callback, CameraController.Listener,
-        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener, RemoteServer.Host {
+        OverlayView.Host, TextToSpeech.OnInitListener, Updater.Listener, RemoteServer.Host, ReplayView.Host {
 
     private static final int SCR_START = 0, SCR_ZONE = 1, SCR_LIVE = 2, SCR_STATS = 3, SCR_VIEW = 4;
-    private static final int REQ_CAMERA = 7;
+    private static final int REQ_CAMERA = 7, REQ_STORAGE = 8;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -102,6 +102,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private String chipWhat = "";
     private int chipColor = Ui.TEXT;
     private android.webkit.WebView viewer;
+    // replay, debug view, saving clips, calls out loud
+    private FrameLayout replayBox;
+    private ReplayView replayView;
+    private boolean replayOn, debugOn, callVoice;
+    private boolean lastStrike;
+    private Clips.Clip lastClip, pendingSave;
+    private final java.util.concurrent.atomic.AtomicBoolean dbgPosted = new java.util.concurrent.atomic.AtomicBoolean();
 
     private TextToSpeech tts;
     private boolean ttsReady;
@@ -129,6 +136,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         voiceOn = prefs.getBoolean("voice", true);
         sensitivity = prefs.getInt("sensitivity", 60);
         buttonMode = prefs.getBoolean("buttonMode", false);
+        replayOn = prefs.getBoolean("replay", true);
+        debugOn = prefs.getBoolean("debug", false);
+        callVoice = prefs.getBoolean("callVoice", true);
+        detector.debugOn = debugOn;
         detector.threshold = BallDetector.thresholdFor(sensitivity);
         loadZone();
         loadColor();
@@ -252,6 +263,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void showStart() {
         stopCamera();
+        if (replayBox != null) hideReplay();
         closeViewer();
         screen = SCR_START;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -285,16 +297,27 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         cards.setBaselineAligned(false);
         right.addView(cards, Ui.lpTop(-1, -2, 10));
-        Button go = Ui.primary(this, "새 경기 시작", new View.OnClickListener() {
+        final boolean haveZone = zone != null;
+        Button go = Ui.primary(this, haveZone ? "지난번 존으로 바로 시작" : "새 경기 시작", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 game.newGame();
                 game.save(prefs);
-                openCamScreen(SCR_ZONE);
+                openCamScreen(haveZone ? SCR_LIVE : SCR_ZONE);
             }
         });
         go.setTextSize(16);
         right.addView(go, Ui.lpTop(-1, Ui.dp(50), 12));
+        if (haveZone) {
+            right.addView(Ui.secondary(this, "존 다시 맞추고 시작", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    game.newGame();
+                    game.save(prefs);
+                    openCamScreen(SCR_ZONE);
+                }
+            }), Ui.lpTop(-1, Ui.dp(46), 8));
+        }
         right.addView(Ui.secondary(this, "오늘 기록 보기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -602,6 +625,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (requestCode == REQ_STORAGE) {
+            Clips.Clip c = pendingSave;
+            pendingSave = null;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && c != null) saveClip(c);
+            else Toast.makeText(this, "저장 공간을 허용해야 영상을 저장할 수 있어요", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (requestCode != REQ_CAMERA) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingCamScreen >= 0) {
             int m = pendingCamScreen;
@@ -623,6 +653,51 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         camFrame.addView(texture, new FrameLayout.LayoutParams(-1, -1));
         overlay = new OverlayView(this, this);
         camFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        overlay.debugOn = debugOn;
+
+        // slow replay of the last pitch, over the camera picture
+        replayBox = new FrameLayout(this);
+        replayView = new ReplayView(this, this);
+        replayBox.addView(replayView, new FrameLayout.LayoutParams(-1, -1));
+        replayView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideReplay();
+            }
+        });
+        LinearLayout rb = new LinearLayout(this);
+        rb.setGravity(Gravity.CENTER);
+        Button replayAgain = pill("다시", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (replayView.clip() != null) replayView.play(replayView.clip());
+            }
+        });
+        replayAgain.setContentDescription("느린 화면 다시 보기");
+        Button save = pill("영상 저장", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (replayView.clip() != null) saveClip(replayView.clip());
+            }
+        });
+        save.setContentDescription("이 투구 영상을 갤러리에 저장");
+        Button close = pill("닫기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideReplay();
+            }
+        });
+        Button[] rbs = {replayAgain, save, close};
+        for (Button b : rbs) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(40));
+            lp.leftMargin = lp.rightMargin = Ui.dp(4);
+            rb.addView(b, lp);
+        }
+        FrameLayout.LayoutParams rblp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        rblp.bottomMargin = Ui.dp(14);
+        replayBox.addView(rb, rblp);
+        replayBox.setVisibility(View.GONE);
+        camFrame.addView(replayBox, new FrameLayout.LayoutParams(-1, -1));
 
         // top bar: state on the left, buttons in one row on the right
         topBar = new LinearLayout(this);
@@ -798,6 +873,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             panelScroll.addView(buildZonePanel(), new ScrollView.LayoutParams(-1, -2));
             board.setVisibility(View.GONE);
             callView.setVisibility(View.GONE);
+            hideReplay();
             paused = false;
             detector.paused = false;
         }
@@ -822,7 +898,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else bottom = board.getHeight() + Ui.dp(12);
         }
         int top = screen == SCR_LIVE && !land ? topBar.getHeight() : 0;
-        View[] vs = {texture, overlay};
+        View[] vs = {texture, overlay, replayBox};
         for (View v : vs) {
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.getLayoutParams();
             if (p.rightMargin != right || p.bottomMargin != bottom || p.topMargin != top) {
@@ -1130,7 +1206,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void showLiveMenu(View anchor) {
         String[] items = {"기록 보기", "존·확대 다시 맞추기",
                 buttonMode ? "투구 시작: 자동으로 바꾸기" : "투구 시작: 리모컨 버튼으로 바꾸기",
-                "다른 폰으로 보기·리모컨", "처음 화면"};
+                "다른 폰으로 보기·리모컨",
+                "직전 투구 다시 보기",
+                "방금 3초 영상 저장",
+                "판정 후 다시 보기: " + (replayOn ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
+                "감지 확인 모드: " + (debugOn ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
+                "판정 외치기: " + (callVoice ? "켜짐 (누르면 끄기)" : "꺼짐 (누르면 켜기)"),
+                "처음 화면"};
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
@@ -1140,6 +1222,29 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                             case 1: openCamScreen(SCR_ZONE); break;
                             case 2: setButtonMode(!buttonMode); break;
                             case 3: showRemoteDialog(); break;
+                            case 4:
+                                if (lastClip != null) showReplay(lastClip);
+                                else Toast.makeText(MainActivity.this, "아직 다시 볼 투구가 없어요", Toast.LENGTH_SHORT).show();
+                                break;
+                            case 5:
+                                detector.requestManualClip();
+                                Toast.makeText(MainActivity.this, "방금 3초를 저장하는 중이에요", Toast.LENGTH_SHORT).show();
+                                break;
+                            case 6:
+                                replayOn = !replayOn;
+                                prefs.edit().putBoolean("replay", replayOn).apply();
+                                break;
+                            case 7:
+                                debugOn = !debugOn;
+                                prefs.edit().putBoolean("debug", debugOn).apply();
+                                detector.debugOn = debugOn;
+                                overlay.debugOn = debugOn;
+                                overlay.invalidate();
+                                break;
+                            case 8:
+                                callVoice = !callVoice;
+                                prefs.edit().putBoolean("callVoice", callVoice).apply();
+                                break;
                             default: showStart(); break;
                         }
                     }
@@ -1350,8 +1455,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void speak(Game.Call c) {
-        if (ttsReady) {
-            tts.speak(c.say, TextToSpeech.QUEUE_FLUSH, null, "call");
+        if (ttsReady && callVoice) {
+            Bundle b = new Bundle();
+            b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
+            tts.speak(c.say, TextToSpeech.QUEUE_FLUSH, b, "call");
             return;
         }
         beep(c.color == Ui.YELLOW || c.color == Ui.RED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_BEEP, 300);
@@ -1370,7 +1477,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (status != TextToSpeech.SUCCESS) return;
         int r = tts.setLanguage(Locale.KOREAN);
         ttsReady = r >= TextToSpeech.LANG_AVAILABLE;
-        if (ttsReady) tts.setSpeechRate(1.1f);
+        if (ttsReady) {
+            tts.setSpeechRate(1.05f);
+            tts.setPitch(1.15f);
+        }
     }
 
     // ---------------------------------------------------------------- corrections (board, second phone)
@@ -1392,6 +1502,82 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         refreshLive();
     }
 
+    // ---------------------------------------------------------------- replay, debug view, saving clips
+
+    @Override
+    public void onClip(final Clips.Clip clip) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (clip.manual) {
+                    saveClip(clip);
+                    return;
+                }
+                clip.strike = lastStrike;
+                lastClip = clip;
+                if (replayOn && screen == SCR_LIVE && movedPanel.getVisibility() != View.VISIBLE) showReplay(clip);
+            }
+        });
+    }
+
+    private void showReplay(Clips.Clip c) {
+        if (screen != SCR_LIVE || camera == null || !camera.mapReady()) return;
+        replayBox.setVisibility(View.VISIBLE);
+        replayView.play(c);
+    }
+
+    private void hideReplay() {
+        if (replayBox == null) return;
+        replayView.stop();
+        replayBox.setVisibility(View.GONE);
+    }
+
+    @Override
+    public void onReplayDone() {
+        hideReplay();
+    }
+
+    private void saveClip(final Clips.Clip c) {
+        if (android.os.Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingSave = c;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return;
+        }
+        Toast.makeText(this, "영상을 저장하는 중이에요", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String msg;
+                try {
+                    String name = ClipSaver.save(getApplicationContext(), c);
+                    msg = "갤러리의 Movies/W2-Pitch 폴더에 저장했어요\n" + name;
+                } catch (Throwable e) {
+                    msg = "영상을 저장하지 못했어요" + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                }
+                final String m = msg;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this, m, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }, "w2-save").start();
+    }
+
+    @Override
+    public void onDebug(final float[] d, final int n, final String why) {
+        if (!dbgPosted.compareAndSet(false, true)) return;
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                dbgPosted.set(false);
+                if (overlay != null && screen == SCR_LIVE) overlay.showDebug(d, n, why);
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- camera moved
 
     @Override
@@ -1400,6 +1586,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @Override
             public void run() {
                 if (screen != SCR_LIVE) return;
+                hideReplay();
                 movedSub.setText(reason == BallDetector.MOVED_SHAKE
                         ? "폰이 계속 흔들려서 판정을 멈췄어요. 삼각대와 폰을 확인한 뒤 존을 다시 맞춰 주세요."
                         : "처음 맞춘 화면과 많이 달라져서 판정을 멈췄어요. 삼각대가 넘어졌거나 폰이 공에 맞았는지 확인해 주세요.");
@@ -1620,6 +1807,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @Override
             public void run() {
                 if (screen != SCR_LIVE || zone == null || camera == null || !camera.mapReady()) return;
+                hideReplay();
                 RectF z = zoneOnView();
                 PointF pt = camera.toView(u, v);
                 float nx = (pt.x - z.left) / z.width();
@@ -1633,6 +1821,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     tv[i + 1] = q.y;
                 }
                 overlay.showTrack(tv);
+                lastStrike = strike;
                 addPitch(strike, nx, ny);
             }
         });
