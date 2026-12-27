@@ -16,10 +16,15 @@ final class BoardViews {
 
     static final class CountView extends View {
         private int b, s, o;
+        float scale = 1f;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         CountView(Context c) {
             super(c);
+        }
+
+        private int sd(float v) {
+            return Ui.dp(v * scale);
         }
 
         void set(int b, int s, int o) {
@@ -31,7 +36,7 @@ final class BoardViews {
 
         @Override
         protected void onMeasure(int wSpec, int hSpec) {
-            setMeasuredDimension(MeasureSpec.getSize(wSpec), Ui.dp(26 * 3 + 6 * 2));
+            setMeasuredDimension(resolveSize(sd(196), wSpec), sd(26 * 3 + 6 * 2));
         }
 
         @Override
@@ -42,30 +47,30 @@ final class BoardViews {
         }
 
         private void row(Canvas c, int i, String letter, String word, int color, int n, int max) {
-            float top = i * Ui.dp(32);
-            float mid = top + Ui.dp(13);
+            float top = i * sd(32);
+            float mid = top + sd(13);
             p.setStyle(Paint.Style.FILL);
             p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(Ui.dp(17));
+            p.setTextSize(sd(17));
             p.setColor(color);
             c.drawText(letter, 0, mid - (p.descent() + p.ascent()) / 2, p);
             p.setTypeface(Typeface.DEFAULT);
-            p.setTextSize(Ui.dp(12));
+            p.setTextSize(sd(12));
             p.setColor(Ui.SUB);
-            c.drawText(word, Ui.dp(24), mid - (p.descent() + p.ascent()) / 2, p);
-            float x0 = Ui.dp(24 + 78);
-            float r = Ui.dp(8);
+            c.drawText(word, sd(24), mid - (p.descent() + p.ascent()) / 2, p);
+            float x0 = sd(24 + 78);
+            float r = sd(8);
             for (int k = 0; k < max; k++) {
-                float cx = x0 + k * Ui.dp(22) + r;
+                float cx = x0 + k * sd(22) + r;
                 if (k < n) {
                     p.setStyle(Paint.Style.FILL);
                     p.setColor(color);
                     c.drawCircle(cx, mid, r, p);
                 } else {
                     p.setStyle(Paint.Style.STROKE);
-                    p.setStrokeWidth(Ui.dp(2));
+                    p.setStrokeWidth(sd(2));
                     p.setColor(Ui.DOT_OFF);
-                    c.drawCircle(cx, mid, r - Ui.dp(1), p);
+                    c.drawCircle(cx, mid, r - sd(1), p);
                 }
             }
         }

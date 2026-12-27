@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.PointF;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -71,6 +72,12 @@ final class CameraController {
     volatile int rot;
     volatile float offX, offY, dispW, dispH;
 
+    // digital zoom: the part of the camera's full picture ("field") that is shown, all 0..1 of the field
+    private Rect activeArray;
+    private volatile float maxZoom = 1f;
+    private volatile float zoom = 1f, zoomCx = 0.5f, zoomCy = 0.5f;
+    private Surface curPreview, curReader;
+
     private long fpsWindowStart;
     private int fpsFrames;
 
@@ -98,6 +105,75 @@ final class CameraController {
             public void onSurfaceTextureUpdated(SurfaceTexture st) {
             }
         });
+    }
+
+    float zoom() {
+        return zoom;
+    }
+
+    float maxZoom() {
+        return maxZoom;
+    }
+
+    /** The shown part of the full field: {left, top, width, height}, 0..1. */
+    float[] crop() {
+        float z = zoom, cw = 1f / z, ch = 1f / z;
+        float l = clamp01(zoomCx - cw / 2f, 1f - cw), t = clamp01(zoomCy - ch / 2f, 1f - ch);
+        return new float[]{l, t, cw, ch};
+    }
+
+    private static float clamp01(float v, float max) {
+        return Math.max(0f, Math.min(max, v));
+    }
+
+    /** Picture point (0..1 of what is shown now) to the full field (0..1). */
+    PointF bufToField(float u, float v) {
+        float[] c = crop();
+        return new PointF(c[0] + u * c[2], c[1] + v * c[3]);
+    }
+
+    PointF fieldToBuf(float fu, float fv) {
+        float[] c = crop();
+        return new PointF((fu - c[0]) / c[2], (fv - c[1]) / c[3]);
+    }
+
+    /** Zoom in or out keeping the shown centre at (cx, cy) of the full field. Main thread. */
+    void setZoom(float z, float cx, float cy) {
+        // before the camera is open the limit is not known yet: keep the wish, check it on open
+        z = Math.max(1f, Math.min(activeArray == null ? 6f : maxZoom, z));
+        float half = 0.5f / z;
+        zoomCx = Math.max(half, Math.min(1f - half, cx));
+        zoomCy = Math.max(half, Math.min(1f - half, cy));
+        zoom = z;
+        final Handler h = bg;
+        if (h != null) {
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (session != null && curPreview != null) startRepeating(curPreview, curReader);
+                }
+            });
+        }
+        listener.onMapChanged();
+    }
+
+    /** Sensor rectangle for the current zoom, with the same shape as the output so nothing is cut again. */
+    private Rect cropRect() {
+        Rect a = activeArray;
+        if (a == null || analysisSize == null) return null;
+        // the full field: the biggest centred area of the sensor with the output's shape
+        float outAspect = (float) analysisSize.getWidth() / analysisSize.getHeight();
+        float aw = a.width(), ah = a.height();
+        float fw = aw, fh = aw / outAspect;
+        if (fh > ah) {
+            fh = ah;
+            fw = ah * outAspect;
+        }
+        float fl = a.left + (aw - fw) / 2f, ft = a.top + (ah - fh) / 2f;
+        float[] c = crop();
+        int l = Math.round(fl + c[0] * fw), t = Math.round(ft + c[1] * fh);
+        int r = Math.round(fl + (c[0] + c[2]) * fw), b = Math.round(ft + (c[1] + c[3]) * fh);
+        return new Rect(l, t, Math.max(l + 16, r), Math.max(t + 16, b));
     }
 
     boolean mapReady() {
@@ -194,6 +270,19 @@ final class CameraController {
                 return;
             }
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+            activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            Float mz = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            maxZoom = mz == null || activeArray == null ? 1f : Math.max(1f, Math.min(6f, mz));
+            if (zoom > maxZoom) {
+                final float z0 = maxZoom, cx0 = zoomCx, cy0 = zoomCy;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        setZoom(z0, cx0, cy0);
+                    }
+                });
+                zoom = maxZoom;
+            }
             Integer so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = so == null ? 90 : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -299,6 +388,8 @@ final class CameraController {
     }
 
     private void startRepeating(Surface previewSurface, Surface readerSurface) {
+        curPreview = previewSurface;
+        curReader = readerSurface;
         try {
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             b.addTarget(previewSurface);
@@ -306,6 +397,8 @@ final class CameraController {
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
             if (fpsRange != null && !triedFallback) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+            Rect crop = cropRect();
+            if (crop != null) b.set(CaptureRequest.SCALER_CROP_REGION, crop);
             session.setRepeatingRequest(b.build(), null, bg);
         } catch (Exception e) {
             if (!triedFallback) {

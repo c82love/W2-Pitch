@@ -38,6 +38,15 @@ final class BallDetector {
     static final int ST_REST = 3;
     static final int ST_PAUSED = 4;
     static final int ST_NO_ZONE = 5;
+    /** Start-button mode: waiting for the button. */
+    static final int ST_WAIT_BUTTON = 6;
+    /** Start-button mode: the button was pressed, watching for the ball. */
+    static final int ST_ARMED = 7;
+    /** The phone moved too much to look for the ball. */
+    static final int ST_SHAKY = 8;
+
+    /** How long one press of the start button watches for the ball. */
+    static final long ARM_NS = 4_000_000_000L;
 
     private static final long REST_NS = 2_500_000_000L;
     private static final long MAX_TRACK_NS = 1_000_000_000L;
@@ -54,6 +63,11 @@ final class BallDetector {
     volatile int ballY, ballU, ballV;
     private volatile float sampleU = -1, sampleV = -1;
     private volatile boolean resetRequested;
+    /** When on, the ball is only looked for for a few seconds after the start button. */
+    volatile boolean buttonMode;
+    private volatile boolean armRequested;
+    /** Frames per second the camera really gives (for how many track points to ask for). */
+    volatile float fps = 30;
 
     // camera thread only
     private int w, h;
@@ -66,6 +80,9 @@ final class BallDetector {
     private int miss;
     private final ArrayList<float[]> pts = new ArrayList<float[]>();
     private int state = -1;
+    private long armUntil;
+    private int shiftX, shiftY, lumaOffset;
+    private int shakyFrames;
 
     BallDetector(Callback cb) {
         this.cb = cb;
@@ -84,6 +101,14 @@ final class BallDetector {
         sampleV = v;
         sampleU = u;
     }
+
+    /** The start button was pressed: watch for the next pitch. */
+    void arm() {
+        armRequested = true;
+    }
+
+    /** Seconds left of the current watch after the start button, 0 when not watching. Camera thread value, read anywhere. */
+    volatile float armLeft;
 
     /** Forget the previous frame and any half-made track (after the camera restarts). */
     void reset() {
@@ -109,6 +134,7 @@ final class BallDetector {
             tracking = false;
             pts.clear();
             restUntil = 0;
+            armUntil = 0;
         }
         Image.Plane[] planes = img.getPlanes();
         int fw = img.getWidth() / 2;
@@ -128,6 +154,14 @@ final class BallDetector {
 
         frames++;
         long now = img.getTimestamp();
+        if (armRequested) {
+            armRequested = false;
+            armUntil = now + ARM_NS;
+            restUntil = 0;
+            tracking = false;
+            pts.clear();
+        }
+        armLeft = buttonMode && now < armUntil ? (armUntil - now) / 1e9f : 0f;
         if (frames < 15) {
             setState(ST_WARMUP);
             swap();
@@ -150,8 +184,32 @@ final class BallDetector {
             swap();
             return;
         }
+        boolean armed = now < armUntil;
+        if (buttonMode && !armed) {
+            tracking = false;
+            pts.clear();
+            setState(ST_WAIT_BUTTON);
+            swap();
+            return;
+        }
+        if (!estimateShift()) {
+            // the phone itself is moving: anything that changes now is not a ball
+            tracking = false;
+            pts.clear();
+            shakyFrames = 6;
+            setState(ST_SHAKY);
+            swap();
+            return;
+        }
+        if (shakyFrames > 0) {
+            // let the picture settle for a few frames after a shake
+            shakyFrames--;
+            setState(ST_SHAKY);
+            swap();
+            return;
+        }
         detect(planes, now);
-        setState(tracking ? ST_TRACKING : ST_READY);
+        setState(tracking ? ST_TRACKING : (buttonMode ? ST_ARMED : ST_READY));
         swap();
     }
 
@@ -223,6 +281,69 @@ final class BallDetector {
         return chroma < 40 && Math.abs(lum - ballY) < 50;
     }
 
+    /**
+     * Finds how far the whole picture slid since the last frame (a small knock
+     * of the phone or tripod), so the comparison lines up the two frames first.
+     * Also finds an overall brightness change. Returns false when the picture
+     * moved too much to trust.
+     */
+    private boolean estimateShift() {
+        final int R = 8, step = 4;
+        int x0 = w / 10 + R, x1 = w - w / 10 - R, y0 = h / 10 + R, y1 = h - h / 10 - R;
+        long best = Long.MAX_VALUE;
+        int bx = 0, by = 0;
+        for (int sy = -R; sy <= R; sy += 2) {
+            for (int sx = -R; sx <= R; sx += 2) {
+                long sad = sad(sx, sy, x0, x1, y0, y1, step * 2, best);
+                if (sad < best) {
+                    best = sad;
+                    bx = sx;
+                    by = sy;
+                }
+            }
+        }
+        int cx = bx, cy = by;
+        best = Long.MAX_VALUE;
+        for (int sy = cy - 1; sy <= cy + 1; sy++) {
+            for (int sx = cx - 1; sx <= cx + 1; sx++) {
+                if (sx < -R || sx > R || sy < -R || sy > R) continue;
+                long sad = sad(sx, sy, x0, x1, y0, y1, step, best);
+                if (sad < best) {
+                    best = sad;
+                    bx = sx;
+                    by = sy;
+                }
+            }
+        }
+        shiftX = bx;
+        shiftY = by;
+        // overall brightness change at that shift
+        long sum = 0;
+        int n = 0;
+        for (int y = y0; y < y1; y += step) {
+            for (int x = x0; x < x1; x += step) {
+                sum += (cur[y * w + x] & 0xff) - (prev[(y - by) * w + (x - bx)] & 0xff);
+                n++;
+            }
+        }
+        lumaOffset = n > 0 ? (int) (sum / n) : 0;
+        // at the edge of the search the real move was probably bigger
+        return Math.abs(bx) < R && Math.abs(by) < R;
+    }
+
+    private long sad(int sx, int sy, int x0, int x1, int y0, int y1, int step, long stop) {
+        long s = 0;
+        for (int y = y0; y < y1; y += step) {
+            int o = y * w, po = (y - sy) * w - sx;
+            for (int x = x0; x < x1; x += step) {
+                int d = (cur[o + x] & 0xff) - (prev[po + x] & 0xff);
+                s += d < 0 ? -d : d;
+            }
+            if (s >= stop) return s;
+        }
+        return s;
+    }
+
     private void detect(Image.Plane[] planes, long now) {
         float zx0 = zu0 * w, zy0 = zv0 * h, zx1 = zu1 * w, zy1 = zv1 * h;
         float zw = Math.max(2, zx1 - zx0), zh = Math.max(2, zy1 - zy0);
@@ -238,14 +359,29 @@ final class BallDetector {
         float maxSpan = Math.max(4f, ballD * 5f);
         int thr = threshold;
 
+        // keep the compared area inside both frames after the shift
+        int m = Math.max(Math.abs(shiftX), Math.abs(shiftY)) + 1;
+        rx0 = Math.max(rx0, m);
+        rx1 = Math.min(rx1, w - 1 - m);
+        ry0 = Math.max(ry0, m);
+        ry1 = Math.min(ry1, h - 1 - m);
+        if (rx1 <= rx0 || ry1 <= ry0) return;
         int motion = 0;
+        int sh = shiftY * w + shiftX;
+        boolean moved = shiftX != 0 || shiftY != 0;
         for (int y = ry0; y <= ry1; y++) {
             int o = y * w;
             for (int x = rx0; x <= rx1; x++) {
                 int i = o + x;
-                int d = (cur[i] & 0xff) - (prev[i] & 0xff);
+                int pi = i - sh;
+                int d = (cur[i] & 0xff) - (prev[pi] & 0xff) - lumaOffset;
                 if (d < 0) d = -d;
-                if (d > thr) {
+                // edges (table legs, lines on the floor) flicker when the picture shifts a little
+                int gx = (prev[pi + 1] & 0xff) - (prev[pi - 1] & 0xff);
+                int gy = (prev[pi + w] & 0xff) - (prev[pi - w] & 0xff);
+                int g = (gx < 0 ? -gx : gx) + (gy < 0 ? -gy : gy);
+                int t = thr + (g * (moved ? 6 : 3) >> 3);
+                if (d > t) {
                     labels[i] = -1;
                     motion++;
                 } else {
@@ -297,7 +433,11 @@ final class BallDetector {
                         if (py < ry1 && labels[i + w] == -1) { labels[i + w] = label; queue[tail++] = i + w; }
                     }
                     if (cnt < minA || cnt > maxA) continue;
-                    if (maxx - minx + 1 > maxSpan || maxy - miny + 1 > maxSpan) continue;
+                    int bw = maxx - minx + 1, bh = maxy - miny + 1;
+                    if (bw > maxSpan || bh > maxSpan) continue;
+                    // a ball (even blurred) is a round-ish lump, not a thin line or a ragged patch
+                    if (Math.max(bw, bh) > 3.5f * Math.min(bw, bh) + 1) continue;
+                    if (cnt < 0.25f * bw * bh) continue;
                     if (useColor && match < Math.min(cnt, 400) * 0.25f) continue;
                     float cx = (float) sx / cnt, cy = (float) sy / cnt;
                     float score;
@@ -307,7 +447,8 @@ final class BallDetector {
                         if (dist > maxJump) continue;
                         score = dist;
                     } else {
-                        score = -cnt; // biggest moving blob first
+                        float ideal = ballD * ballD * 0.8f;
+                        score = 1e6f + Math.abs(cnt - ideal) / ideal; // nearest to a ball's size
                     }
                     if (score < bestScore) {
                         bestScore = score;
@@ -350,7 +491,25 @@ final class BallDetector {
             float dy = pts.get(i)[1] - pts.get(i - 1)[1];
             path += (float) Math.sqrt(dx * dx + dy * dy);
         }
-        if (path < ballD * 0.8f) {
+        int need = fps >= 45 ? 3 : 2;
+        if (pts.size() < need || path < ballD * 0.8f) {
+            pts.clear();
+            return;
+        }
+        // a thrown ball travels on a fairly straight line, steadily one way
+        float[] a = pts.get(0), z = pts.get(pts.size() - 1);
+        float disp = (float) Math.sqrt((z[0] - a[0]) * (z[0] - a[0]) + (z[1] - a[1]) * (z[1] - a[1]));
+        if (disp < path * 0.6f) {
+            pts.clear();
+            return;
+        }
+        int back = 0;
+        for (int i = 2; i < pts.size(); i++) {
+            float ux = pts.get(i - 1)[0] - pts.get(i - 2)[0], uy = pts.get(i - 1)[1] - pts.get(i - 2)[1];
+            float vx = pts.get(i)[0] - pts.get(i - 1)[0], vy = pts.get(i)[1] - pts.get(i - 1)[1];
+            if (ux * vx + uy * vy < 0) back++;
+        }
+        if (back > 1) {
             pts.clear();
             return;
         }
@@ -362,6 +521,7 @@ final class BallDetector {
         }
         pts.clear();
         restUntil = now + REST_NS;
+        armUntil = 0;
         cb.onPitchDetected(end[0] / w, end[1] / h, track);
     }
 }

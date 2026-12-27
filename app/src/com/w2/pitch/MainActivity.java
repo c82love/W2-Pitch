@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -23,6 +24,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -70,8 +72,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private ScrollView panelScroll;
     private TextView chip;
     private TextView callView;
-    private Button voiceBtn, pauseBtn;
-    private LinearLayout manualBox;
+    private Button voiceBtn, pauseBtn, startBtn, castBtn, menuBtn;
+    private LinearLayout topBar, board;
+    private TextView zoomText, modeText;
+    private Button modeBtn;
+    private boolean buttonMode;
     private CameraController camera;
     private final BallDetector detector = new BallDetector(this);
     private float fps;
@@ -112,6 +117,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         cam = prefs.getString("cam", "pitcher");
         voiceOn = prefs.getBoolean("voice", true);
         sensitivity = prefs.getInt("sensitivity", 60);
+        buttonMode = prefs.getBoolean("buttonMode", false);
         detector.threshold = BallDetector.thresholdFor(sensitivity);
         loadZone();
         loadColor();
@@ -259,6 +265,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @Override
             public void onClick(View v) {
                 showStats();
+            }
+        }), Ui.lpTop(-1, Ui.dp(48), 10));
+        right.addView(Ui.secondary(this, "TV로 보기 (화면 전송)", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCast();
             }
         }), Ui.lpTop(-1, Ui.dp(48), 10));
         versionView = Ui.text(this, versionLine(), 12, Ui.SUB, false);
@@ -546,23 +558,25 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         overlay = new OverlayView(this, this);
         camFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
 
-        chip = Ui.text(this, "", 12, Ui.TEXT, false);
-        chip.setBackground(Ui.round(0xCC0E1116, 0, 999, 0));
-        chip.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(12), Ui.dp(6));
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        cp.leftMargin = Ui.dp(12);
-        cp.topMargin = Ui.dp(12);
-        camFrame.addView(chip, cp);
-
-        LinearLayout topRight = new LinearLayout(this);
-        voiceBtn = pill("", new View.OnClickListener() {
+        // top bar: state on the left, buttons in one row on the right
+        topBar = new LinearLayout(this);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(0xB30E1116);
+        topBar.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        chip = Ui.text(this, "", 13, Ui.TEXT, false);
+        chip.setSingleLine(true);
+        chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        topBar.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
+        startBtn = Ui.primary(this, "투구 시작", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                voiceOn = !voiceOn;
-                prefs.edit().putBoolean("voice", voiceOn).apply();
-                updateTopButtons();
+                armPitch();
             }
         });
+        startBtn.setTextSize(13);
+        startBtn.setMinHeight(Ui.dp(38));
+        startBtn.setMinimumHeight(Ui.dp(38));
+        startBtn.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
         pauseBtn = pill("", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -572,45 +586,61 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 updateChip();
             }
         });
-        topRight.addView(pauseBtn, new LinearLayout.LayoutParams(-2, Ui.dp(40)));
-        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-2, Ui.dp(40));
-        vp.leftMargin = Ui.dp(8);
-        topRight.addView(voiceBtn, vp);
-        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        tp.rightMargin = Ui.dp(12);
-        tp.topMargin = Ui.dp(8);
-        camFrame.addView(topRight, tp);
+        voiceBtn = pill("", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                voiceOn = !voiceOn;
+                prefs.edit().putBoolean("voice", voiceOn).apply();
+                updateTopButtons();
+            }
+        });
+        castBtn = pill("TV", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openCast();
+            }
+        });
+        menuBtn = pill("메뉴", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showLiveMenu(v);
+            }
+        });
+        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, menuBtn};
+        for (Button b : bs) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(38));
+            lp.leftMargin = Ui.dp(6);
+            topBar.addView(b, lp);
+        }
+        camFrame.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         callView = new TextView(this);
         callView.setGravity(Gravity.CENTER);
         callView.setPadding(Ui.dp(26), Ui.dp(10), Ui.dp(26), Ui.dp(12));
         callView.setVisibility(View.GONE);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        clp.topMargin = Ui.dp(60);
+        clp.topMargin = Ui.dp(64);
         camFrame.addView(callView, clp);
 
-        manualBox = Ui.vbox(this);
-        TextView ml = Ui.text(this, "직접 넣기", 12, Ui.SUB2, false);
-        ml.setGravity(Gravity.CENTER);
-        ml.setBackground(Ui.round(0xCC0E1116, 0, 8, 0));
-        ml.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-        manualBox.addView(ml);
-        manualBox.addView(Ui.primary(this, "스트라이크", new View.OnClickListener() {
+        board = Ui.vbox(this);
+        board.setBackground(Ui.round(0xE6151A22, Ui.LINE, 16, 1));
+        board.setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(16), Ui.dp(14));
+        View.OnLayoutChangeListener refit = new View.OnLayoutChangeListener() {
             @Override
-            public void onClick(View v) {
-                addPitch(true, Float.NaN, Float.NaN);
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l != or - ol || b - t != ob - ot) {
+                    v.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            fitPictureBesideBoard();
+                        }
+                    });
+                }
             }
-        }), Ui.lpTop(-1, Ui.dp(44), 8));
-        manualBox.addView(Ui.outline(this, "볼", Ui.GREEN, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                addPitch(false, Float.NaN, Float.NaN);
-            }
-        }), Ui.lpTop(-1, Ui.dp(44), 8));
-        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(Ui.dp(112), -2, Gravity.BOTTOM | Gravity.START);
-        mp.leftMargin = Ui.dp(12);
-        mp.bottomMargin = Ui.dp(12);
-        camFrame.addView(manualBox, mp);
+        };
+        board.addOnLayoutChangeListener(refit);
+        topBar.addOnLayoutChangeListener(refit);
+        camFrame.addView(board);
 
         panelScroll = new ScrollView(this);
         panelScroll.setBackgroundColor(Ui.PANEL);
@@ -624,45 +654,84 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private Button pill(String s, View.OnClickListener l) {
         Button b = Ui.secondary(this, s, l);
         b.setBackground(Ui.ripple(Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
-        b.setMinHeight(Ui.dp(40));
-        b.setMinimumHeight(Ui.dp(40));
-        b.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
+        b.setMinHeight(Ui.dp(38));
+        b.setMinimumHeight(Ui.dp(38));
+        b.setMinWidth(Ui.dp(44));
+        b.setMinimumWidth(Ui.dp(44));
+        b.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
         b.setTextSize(13);
         return b;
     }
 
     private void updateTopButtons() {
-        voiceBtn.setText(voiceOn ? "소리 켬" : "소리 끔");
-        pauseBtn.setText(paused ? "다시 보기" : "잠깐 멈춤");
+        if (voiceBtn == null) return;
+        voiceBtn.setText(voiceOn ? "소리" : "무음");
+        voiceBtn.setContentDescription(voiceOn ? "소리 켜짐, 누르면 끄기" : "소리 꺼짐, 누르면 켜기");
+        voiceBtn.setTextColor(voiceOn ? Ui.TEXT : Ui.SUB);
+        pauseBtn.setText(paused ? "다시" : "멈춤");
+        pauseBtn.setContentDescription(paused ? "판정 다시 시작" : "판정 잠깐 멈춤");
         pauseBtn.setTextColor(paused ? Ui.YELLOW : Ui.TEXT);
+        castBtn.setContentDescription("TV로 보기, 화면 전송 열기");
+        boolean live = screen == SCR_LIVE;
+        startBtn.setVisibility(live && buttonMode ? View.VISIBLE : View.GONE);
+        pauseBtn.setVisibility(live ? View.VISIBLE : View.GONE);
+        voiceBtn.setVisibility(live ? View.VISIBLE : View.GONE);
+        menuBtn.setVisibility(live ? View.VISIBLE : View.GONE);
+        castBtn.setVisibility(View.VISIBLE);
     }
 
     private void layoutCamScreen() {
         if (camScreen == null) return;
         boolean land = landscape();
+        boolean live = screen == SCR_LIVE;
         camScreen.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         camFrame.setLayoutParams(land ? new LinearLayout.LayoutParams(0, -1, 1) : new LinearLayout.LayoutParams(-1, 0, 1));
-        int portraitH = (int) (getResources().getDisplayMetrics().heightPixels * (screen == SCR_ZONE ? 0.46f : 0.40f));
+        int portraitH = (int) (getResources().getDisplayMetrics().heightPixels * 0.46f);
         panelScroll.setLayoutParams(land ? new LinearLayout.LayoutParams(Ui.dp(250), -1) : new LinearLayout.LayoutParams(-1, portraitH));
-
         panelScroll.removeAllViews();
-        View panel = screen == SCR_ZONE ? buildZonePanel() : buildLivePanel();
-        panelScroll.addView(panel, new ScrollView.LayoutParams(-1, -2));
-
-        boolean live = screen == SCR_LIVE;
-        overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
-        manualBox.setVisibility(live ? View.VISIBLE : View.GONE);
-        voiceBtn.setVisibility(live ? View.VISIBLE : View.GONE);
-        pauseBtn.setVisibility(live ? View.VISIBLE : View.GONE);
-        if (!live) {
+        if (live) {
+            panelScroll.setVisibility(View.GONE);
+            buildBoard(land);
+            board.setVisibility(View.VISIBLE);
+        } else {
+            panelScroll.setVisibility(View.VISIBLE);
+            panelScroll.addView(buildZonePanel(), new ScrollView.LayoutParams(-1, -2));
+            board.setVisibility(View.GONE);
             callView.setVisibility(View.GONE);
             paused = false;
             detector.paused = false;
         }
+        detector.buttonMode = live && buttonMode;
+        overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
         updateTopButtons();
         updateChip();
         if (live) refreshLive();
+        fitPictureBesideBoard();
         overlay.invalidate();
+        ui.removeCallbacks(tick);
+        if (live) ui.post(tick);
+    }
+
+    /** In play mode the camera picture uses the space the score board leaves free. */
+    private void fitPictureBesideBoard() {
+        if (texture == null) return;
+        int right = 0, bottom = 0;
+        boolean land = landscape();
+        if (screen == SCR_LIVE && board.getVisibility() == View.VISIBLE) {
+            if (land) right = board.getWidth() + Ui.dp(12);
+            else bottom = board.getHeight() + Ui.dp(12);
+        }
+        int top = screen == SCR_LIVE && !land ? topBar.getHeight() : 0;
+        View[] vs = {texture, overlay};
+        for (View v : vs) {
+            FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.getLayoutParams();
+            if (p.rightMargin != right || p.bottomMargin != bottom || p.topMargin != top) {
+                p.rightMargin = right;
+                p.bottomMargin = bottom;
+                p.topMargin = top;
+                v.setLayoutParams(p);
+            }
+        }
         camFrame.post(new Runnable() {
             @Override
             public void run() {
@@ -675,9 +744,27 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout p = Ui.vbox(this);
         p.setPadding(Ui.dp(16), Ui.dp(16), Ui.dp(16), Ui.dp(16));
         p.addView(Ui.text(this, "스트라이크 존 맞추기", 17, Ui.TEXT, true));
-        p.addView(Ui.text(this, "사각형을 끌어 홈플레이트 바로 위에 놓고, 노란 점을 끌어 크기를 맞추세요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        p.addView(Ui.text(this, "두 손가락으로 벌려 확대하고, 사각형을 끌어 홈플레이트 바로 위에 놓으세요. 노란 점을 끌면 크기가 바뀌어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
 
-        p.addView(Ui.text(this, "버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        p.addView(Ui.text(this, "화면 확대", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        zoomText = Ui.text(this, "", 14, Ui.TEXT, true);
+        zoomText.setGravity(Gravity.CENTER);
+        Button out = Ui.secondary(this, "축소", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                zoomStep(1f / 1.25f);
+            }
+        });
+        Button in = Ui.secondary(this, "확대", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                zoomStep(1.25f);
+            }
+        });
+        p.addView(Ui.row(this, 6, out, zoomText, in), Ui.lpTop(-1, -2, 6));
+        updateZoomText();
+
+        p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
 
@@ -706,6 +793,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(sb, Ui.lpTop(-1, -2, 2));
         p.addView(Ui.text(this, "공을 자주 놓치면 오른쪽, 엉뚱한 게 잡히면 왼쪽으로", 11, Ui.SUB, false));
 
+        p.addView(Ui.text(this, "투구 시작 방법", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
+        modeText = Ui.text(this, "", 12, Ui.SUB2, false);
+        p.addView(modeText, Ui.lpTop(-1, -2, 4));
+        modeBtn = Ui.secondary(this, "", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setButtonMode(!buttonMode);
+            }
+        });
+        p.addView(modeBtn, Ui.lpTop(-1, Ui.dp(44), 6));
+        updateModeUi();
+
         p.addView(Ui.text(this, "공 색 (선택)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 14));
         colorStatus = Ui.text(this, "", 12, Ui.SUB2, false);
         p.addView(colorStatus, Ui.lpTop(-1, -2, 4));
@@ -728,7 +827,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @Override
             public void onClick(View v) {
                 zone = null;
-                prefs.edit().remove("zone_" + cam).apply();
+                prefs.edit().remove("zone_" + cam).remove("zoom_" + cam).apply();
+                if (camera != null) camera.setZoom(1f, 0.5f, 0.5f);
+                updateZoomText();
                 ensureZone();
                 overlay.invalidate();
             }
@@ -741,6 +842,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     return;
                 }
                 saveZone();
+                saveZoom();
                 openCamScreen(SCR_LIVE);
             }
         }), Ui.lpTop(-1, Ui.dp(46), 8));
@@ -767,6 +869,180 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         b.setTextSize(13);
         b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
         return b;
+    }
+
+    // ---------------------------------------------------------------- zoom
+
+    private void zoomStep(float factor) {
+        if (camera == null) return;
+        float[] c = camera.crop();
+        camera.setZoom(camera.zoom() * factor, c[0] + c[2] / 2f, c[1] + c[3] / 2f);
+        afterZoom();
+    }
+
+    @Override
+    public void onPinch(float factor, float fx, float fy, float pfx, float pfy) {
+        if (camera == null || !camera.mapReady()) return;
+        // the scene point under the fingers stays under the fingers
+        PointF bPrev = camera.toBuf(pfx, pfy);
+        PointF field = camera.bufToField(bPrev.x, bPrev.y);
+        float z = Math.max(1f, Math.min(camera.maxZoom(), camera.zoom() * factor));
+        PointF bNow = camera.toBuf(fx, fy);
+        float cw = 1f / z;
+        float left = field.x - bNow.x * cw, top = field.y - bNow.y * cw;
+        camera.setZoom(z, left + cw / 2f, top + cw / 2f);
+        afterZoom();
+    }
+
+    private void afterZoom() {
+        detector.reset();
+        pushZoneToDetector();
+        updateZoomText();
+        saveZoom();
+        overlay.invalidate();
+    }
+
+    private void updateZoomText() {
+        if (zoomText == null) return;
+        float z = camera == null ? 1f : camera.zoom();
+        zoomText.setText(String.format(Locale.KOREA, "%.1f배", z));
+    }
+
+    private void loadZoom() {
+        if (camera == null) return;
+        String s = prefs.getString("zoom_" + cam, null);
+        float z = 1f, cx = 0.5f, cy = 0.5f;
+        if (s != null) {
+            String[] f = s.split(",");
+            try {
+                z = Float.parseFloat(f[0]);
+                cx = Float.parseFloat(f[1]);
+                cy = Float.parseFloat(f[2]);
+            } catch (RuntimeException ignored) {
+                z = 1f;
+                cx = cy = 0.5f;
+            }
+        }
+        camera.setZoom(z, cx, cy);
+    }
+
+    private void saveZoom() {
+        if (camera == null) return;
+        float[] c = camera.crop();
+        prefs.edit().putString("zoom_" + cam, camera.zoom() + "," + (c[0] + c[2] / 2f) + "," + (c[1] + c[3] / 2f)).apply();
+    }
+
+    // ---------------------------------------------------------------- start button (remote)
+
+    private void setButtonMode(boolean on) {
+        buttonMode = on;
+        prefs.edit().putBoolean("buttonMode", on).apply();
+        detector.buttonMode = on && screen == SCR_LIVE;
+        updateModeUi();
+        updateTopButtons();
+        updateChip();
+    }
+
+    private void updateModeUi() {
+        if (modeText == null) return;
+        if (buttonMode) {
+            modeText.setText("버튼 모드 · 블루투스 리모컨이나 볼륨 버튼, 화면의 투구 시작 버튼을 누른 뒤 4초 동안만 공을 봐요");
+            modeBtn.setText("자동으로 바꾸기");
+        } else {
+            modeText.setText("자동 · 공이 오면 알아서 판정해요");
+            modeBtn.setText("리모컨 버튼으로 시작하기");
+        }
+    }
+
+    private void armPitch() {
+        if (screen != SCR_LIVE || !buttonMode || paused) return;
+        detector.arm();
+        if (voiceOn) beep(ToneGenerator.TONE_PROP_ACK, 120);
+        ui.removeCallbacks(tick);
+        ui.post(tick);
+    }
+
+    private static boolean isRemoteKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+            case KeyEvent.KEYCODE_CAMERA:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (screen == SCR_LIVE && buttonMode && isRemoteKey(e.getKeyCode())) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) armPitch();
+            return true; // the volume does not change while the button starts pitches
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (screen != SCR_LIVE) return;
+            updateChip();
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    // ---------------------------------------------------------------- TV (screen mirroring)
+
+    /**
+     * Apps can't start screen mirroring themselves, so this opens the phone's own
+     * screen-sharing picker (Smart View on Samsung) and the user picks the TV.
+     */
+    private void openCast() {
+        Intent[] tries = {
+                new Intent().setClassName("com.samsung.android.smartmirroring", "com.samsung.android.smartmirroring.CastingDialog"),
+                new Intent("android.settings.CAST_SETTINGS"),
+                new Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
+        };
+        for (Intent i : tries) {
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("TV로 보기")
+                .setMessage("화면 위에서 아래로 두 번 내려 빠른 설정을 열고, 스마트뷰(화면 전송)를 눌러 TV를 고르세요.")
+                .setPositiveButton("확인", null)
+                .show();
+    }
+
+    private void showLiveMenu(View anchor) {
+        String[] items = {"기록 보기", "존·확대 다시 맞추기",
+                buttonMode ? "투구 시작: 자동으로 바꾸기" : "투구 시작: 리모컨 버튼으로 바꾸기", "처음 화면"};
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        switch (which) {
+                            case 0: showStats(); break;
+                            case 1: openCamScreen(SCR_ZONE); break;
+                            case 2: setButtonMode(!buttonMode); break;
+                            default: showStart(); break;
+                        }
+                    }
+                })
+                .show();
     }
 
     private void updateColorUi() {
@@ -820,20 +1096,45 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         });
     }
 
-    private View buildLivePanel() {
-        LinearLayout p = Ui.vbox(this);
-        p.setPadding(Ui.dp(16), Ui.dp(16), Ui.dp(16), Ui.dp(16));
-        inningText = Ui.text(this, "", 13, Ui.SUB, false);
-        p.addView(inningText);
-        countView = new BoardViews.CountView(this);
-        p.addView(countView, Ui.lpTop(-1, -2, 10));
-        View line = new View(this);
-        line.setBackgroundColor(Ui.LINE);
-        p.addView(line, Ui.lpTop(-1, Ui.dp(1), 10));
-        totalsText = Ui.text(this, "", 13, Ui.SUB2, false);
-        p.addView(totalsText, Ui.lpTop(-1, -2, 8));
+    // ---------------------------------------------------------------- score board (play mode)
 
-        fixBtn = Ui.secondary(this, "마지막 공 판정 바꾸기", new View.OnClickListener() {
+    private void buildBoard(boolean land) {
+        board.removeAllViews();
+        FrameLayout.LayoutParams bp;
+        if (land) {
+            bp = new FrameLayout.LayoutParams(Ui.dp(270), -2, Gravity.END | Gravity.CENTER_VERTICAL);
+            bp.rightMargin = Ui.dp(10);
+            bp.topMargin = Ui.dp(56);
+            bp.bottomMargin = Ui.dp(10);
+        } else {
+            bp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+            bp.leftMargin = bp.rightMargin = bp.bottomMargin = Ui.dp(10);
+        }
+        board.setLayoutParams(bp);
+
+        inningText = Ui.text(this, "", 14, Ui.SUB2, true);
+        board.addView(inningText);
+        countView = new BoardViews.CountView(this);
+        countView.scale = land ? 1.3f : 1.25f;
+        LinearLayout.LayoutParams cp = Ui.lpTop(-2, -2, 10);
+        cp.gravity = Gravity.CENTER_HORIZONTAL;
+        board.addView(countView, cp);
+        totalsText = Ui.text(this, "", 13, Ui.SUB2, false);
+        board.addView(totalsText, Ui.lpTop(-1, -2, 8));
+
+        Button s = Ui.primary(this, "스트라이크", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                addPitch(true, Float.NaN, Float.NaN);
+            }
+        });
+        Button b = Ui.outline(this, "볼", Ui.GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                addPitch(false, Float.NaN, Float.NaN);
+            }
+        });
+        fixBtn = Ui.secondary(this, "판정 바꾸기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Game.Call c = game.flipLast();
@@ -843,8 +1144,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 refreshLive();
             }
         });
-        p.addView(fixBtn, Ui.lpTop(-1, Ui.dp(44), 14));
-        delBtn = Ui.secondary(this, "잘못 잡힌 공 지우기", new View.OnClickListener() {
+        fixBtn.setContentDescription("마지막 공 판정 바꾸기");
+        delBtn = Ui.secondary(this, "마지막 공 지우기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!game.removeLast()) return;
@@ -853,21 +1154,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 refreshLive();
             }
         });
-        p.addView(delBtn, Ui.lpTop(-1, Ui.dp(44), 8));
-        Button stats = Ui.secondary(this, "기록 보기", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showStats();
-            }
-        });
-        Button reZone = Ui.secondary(this, "존 다시", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openCamScreen(SCR_ZONE);
-            }
-        });
-        p.addView(Ui.row(this, 8, stats, reZone), Ui.lpTop(-1, -2, 8));
-        return p;
+        Button[] all = {s, b, fixBtn, delBtn};
+        for (Button x : all) {
+            x.setTextSize(14);
+            x.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
+        }
+        TextView hint = Ui.text(this, "직접 넣기", 11, Ui.SUB, false);
+        board.addView(hint, Ui.lpTop(-1, -2, 10));
+        board.addView(Ui.row(this, 8, s, b), Ui.lpTop(-1, Ui.dp(46), 4));
+        board.addView(Ui.row(this, 8, fixBtn, delBtn), Ui.lpTop(-1, Ui.dp(44), 8));
     }
 
     private void refreshLive() {
@@ -877,7 +1172,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         inningText.setText(game.gameNo + "경기 · " + t.inning + "회 · " + (t.events.size() + 1) + "번째 타석");
         countView.set(t.b, t.s, t.o);
         String ratio = t.total > 0 ? Math.round(t.strikes * 100f / t.total) + "%" : "-";
-        totalsText.setText("투구 " + t.total + " · 스트라이크 " + ratio + "\n삼진 " + t.k + " · 볼넷 " + t.bb);
+        totalsText.setText("투구 " + t.total + " · 스트라이크 " + ratio + " · 삼진 " + t.k + " · 볼넷 " + t.bb);
         boolean any = !cur.isEmpty();
         fixBtn.setEnabled(any);
         fixBtn.setAlpha(any ? 1f : 0.45f);
@@ -895,22 +1190,30 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void updateChip() {
         if (chip == null) return;
-        String where = "pitcher".equals(cam) ? "투수 뒤 구도" : "바닥 구도";
         String what;
+        int color = Ui.TEXT;
         if (screen == SCR_ZONE) {
-            what = "존 맞추는 중";
+            what = ("pitcher".equals(cam) ? "투수 뒤 구도" : "바닥 구도") + " · 존 맞추는 중";
         } else if (paused) {
             what = "멈춤";
+            color = Ui.YELLOW;
         } else {
             switch (detState) {
-                case BallDetector.ST_TRACKING: what = "공 보는 중"; break;
+                case BallDetector.ST_TRACKING: what = "공 보는 중"; color = Ui.YELLOW; break;
                 case BallDetector.ST_REST: what = "다음 공 준비 중"; break;
-                case BallDetector.ST_READY: what = "판정 대기 중"; break;
+                case BallDetector.ST_READY: what = "자동 판정 대기"; color = Ui.GREEN; break;
+                case BallDetector.ST_WAIT_BUTTON: what = "투구 시작 버튼을 눌러 주세요"; break;
+                case BallDetector.ST_ARMED:
+                    what = String.format(Locale.KOREA, "공 기다리는 중 %.0f초", Math.ceil(detector.armLeft));
+                    color = Ui.GREEN;
+                    break;
+                case BallDetector.ST_SHAKY: what = "폰이 흔들려요"; color = Ui.RED; break;
                 default: what = "카메라 준비 중"; break;
             }
         }
-        String f = fps > 0 ? " · " + Math.round(fps) + "fps" : "";
-        chip.setText(where + " · " + what + f);
+        String f = fps > 0 ? "   " + Math.round(fps) + "fps" : "";
+        chip.setText(what + f);
+        chip.setTextColor(color);
     }
 
     // ---------------------------------------------------------------- pitches
@@ -950,9 +1253,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             tts.speak(c.say, TextToSpeech.QUEUE_FLUSH, null, "call");
             return;
         }
+        beep(c.color == Ui.YELLOW || c.color == Ui.RED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_BEEP, 300);
+    }
+
+    private void beep(int toneType, int ms) {
         try {
             if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
-            tone.startTone(c.color == Ui.YELLOW || c.color == Ui.RED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_BEEP, 300);
+            tone.startTone(toneType, ms);
         } catch (RuntimeException ignored) {
         }
     }
@@ -1010,6 +1317,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     public void onFps(float f, int target) {
         fps = f;
+        detector.fps = f;
         fpsTarget = target;
         updateChip();
     }
@@ -1022,6 +1330,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     public void onMapChanged() {
         ensureZone();
+        pushZoneToDetector();
+        updateZoomText();
         overlay.invalidate();
     }
 
@@ -1034,6 +1344,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (camera == null || !isCamScreen()) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         detector.reset();
+        loadZoom();
         camera.start();
     }
 
@@ -1043,23 +1354,35 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     // ---------------------------------------------------------------- zone
+    // The zone is kept on the camera's full field (0..1), so zooming keeps it on the same spot.
 
     @Override
     public RectF zoneOnView() {
         if (zone == null || camera == null || !camera.mapReady()) return null;
-        PointF a = camera.toView(zone[0], zone[1]);
-        PointF b = camera.toView(zone[2], zone[3]);
+        PointF ba = camera.fieldToBuf(zone[0], zone[1]);
+        PointF bb = camera.fieldToBuf(zone[2], zone[3]);
+        PointF a = camera.toView(ba.x, ba.y);
+        PointF b = camera.toView(bb.x, bb.y);
         return new RectF(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
     }
 
     @Override
     public void setZoneFromView(RectF r, boolean done) {
-        if (camera == null || !camera.mapReady()) return;
+        if (r == null || camera == null || !camera.mapReady()) return;
         PointF a = camera.toBuf(r.left, r.top);
         PointF b = camera.toBuf(r.right, r.bottom);
-        zone = new float[]{Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)};
-        detector.setZone(zone[0], zone[1], zone[2], zone[3]);
+        PointF fa = camera.bufToField(Math.min(a.x, b.x), Math.min(a.y, b.y));
+        PointF fb = camera.bufToField(Math.max(a.x, b.x), Math.max(a.y, b.y));
+        zone = new float[]{fa.x, fa.y, fb.x, fb.y};
+        pushZoneToDetector();
         if (done) saveZone();
+    }
+
+    private void pushZoneToDetector() {
+        if (zone == null || camera == null) return;
+        PointF a = camera.fieldToBuf(zone[0], zone[1]);
+        PointF b = camera.fieldToBuf(zone[2], zone[3]);
+        detector.setZone(a.x, a.y, b.x, b.y);
     }
 
     /** Puts the zone where the mockup had it for this camera spot, the first time. */
@@ -1089,7 +1412,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }
         }
-        if (zone != null) detector.setZone(zone[0], zone[1], zone[2], zone[3]);
+        pushZoneToDetector();
     }
 
     private void saveZone() {

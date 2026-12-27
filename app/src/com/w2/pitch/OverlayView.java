@@ -8,6 +8,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 
 import java.util.List;
@@ -26,6 +27,9 @@ final class OverlayView extends View {
         List<Game.Pitch> currentAtBat();
 
         void onSampleTap(float x, float y);
+
+        /** Two fingers: zoom by factor around the focus, and slide by how far the focus moved. */
+        void onPinch(float factor, float focusX, float focusY, float prevFocusX, float prevFocusY);
     }
 
     static final int MODE_ZONE = 1;
@@ -48,6 +52,9 @@ final class OverlayView extends View {
     private int drag = DRAG_NONE;
     private float downX, downY;
     private final RectF startRect = new RectF();
+    private final ScaleGestureDetector scaler;
+    private boolean pinching;
+    private float lastFx, lastFy;
 
     OverlayView(Context c, Host host) {
         super(c);
@@ -58,6 +65,25 @@ final class OverlayView extends View {
         dash.setColor(0x66FFFFFF);
         dash.setPathEffect(new DashPathEffect(new float[]{Ui.dp(4), Ui.dp(4)}, 0));
         txt.setTextAlign(Paint.Align.CENTER);
+        scaler = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScaleBegin(ScaleGestureDetector d) {
+                pinching = true;
+                drag = DRAG_NONE;
+                lastFx = d.getFocusX();
+                lastFy = d.getFocusY();
+                return true;
+            }
+
+            @Override
+            public boolean onScale(ScaleGestureDetector d) {
+                OverlayView.this.host.onPinch(d.getScaleFactor(), d.getFocusX(), d.getFocusY(), lastFx, lastFy);
+                lastFx = d.getFocusX();
+                lastFy = d.getFocusY();
+                return true;
+            }
+        });
+        scaler.setQuickScaleEnabled(false);
     }
 
     void showTrack(float[] track) {
@@ -170,6 +196,15 @@ final class OverlayView extends View {
             return true;
         }
         if (mode != MODE_ZONE) return false;
+        scaler.onTouchEvent(e);
+        int am = e.getActionMasked();
+        if (am == MotionEvent.ACTION_DOWN) pinching = false;
+        if (pinching || e.getPointerCount() > 1) {
+            drag = DRAG_NONE;
+            if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) pinching = false;
+            getParent().requestDisallowInterceptTouchEvent(true);
+            return true;
+        }
         RectF z = host.zoneOnView();
         CameraController cam = host.camera();
         if (z == null || cam == null || !cam.mapReady()) return false;
