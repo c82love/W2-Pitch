@@ -1210,6 +1210,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 showSide();
             }
         }));
+        Button handB = Ui.secondary(this, rhb ? "타자: 우타" : "타자: 좌타", click(new Runnable() {
+            public void run() {
+                rhb = !rhb;
+                save();
+                showSide();
+            }
+        }));
         Button flipB = Ui.secondary(this, "화면 180도", click(new Runnable() {
             public void run() {
                 flip = !flip;
@@ -1233,7 +1240,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 startSession();
             }
         }));
-        Button[] all = {colorB, sideB, flipB, lagB, backB};
+        Button[] all = {colorB, sideB, handB, flipB, lagB, backB};
         for (Button b : all) b.setTextSize(12);
         startB.setTextSize(15);
         if (land) {
@@ -1247,6 +1254,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this);
             r1.addView(colorB, Ui.weight(1, 0));
             r1.addView(sideB, Ui.weight(1, 4));
+            r1.addView(handB, Ui.weight(1, 4));
             r1.addView(flipB, Ui.weight(1, 4));
             r2.addView(lagB, Ui.weight(1, 0));
             r2.addView(backB, Ui.weight(1, 4));
@@ -1721,7 +1729,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 float span = Math.abs(auxOut - auxIn) * w;
                 float bxp = x0 + (auxIn - (auxOut - auxIn) * 0.8f) * w;
                 float H = Math.min(h * 0.9f, span * 3.7f);
-                drawBatter(c, bxp, y0 + h * 0.95f, H, 0, "타자 (대략)");
+                drawBatter(c, bxp, y0 + h * 0.95f, H, auxOut > auxIn ? 1 : -1, true, "타자 (대략)");
             }
             return;
         }
@@ -1732,7 +1740,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         float H = zh / 0.44f;
         float bcx = px + dir * 0.5f * zh;
         float floorY = y0 + zBot * h + 0.28f * H;
-        drawBatter(c, bcx, floorY, H, dir, null);
+        drawBatter(c, bcx, floorY, H, dir, sideSeesChest(), null);
         gp.setStrokeWidth(Ui.dp(1.5f));
         gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
         // where the batter stands: around the person shape, just behind the plate line
@@ -1745,7 +1753,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         c.drawRect(bl, bt, br, bb, gp);
         gt.setColor(0xDDFFFFFF);
         gt.setTextAlign(Paint.Align.CENTER);
-        c.drawText("타자 자리", (bl + br) / 2f, Math.max(y0 + Ui.dp(14), bt - Ui.dp(4)), gt);
+        c.drawText("타자 자리 · " + (rhb ? "우타" : "좌타") + (sideSeesChest() ? ", 카메라에 가슴이 보여요" : ", 카메라에 등이 보여요"),
+                (bl + br) / 2f, Math.max(y0 + Ui.dp(14), bt - Ui.dp(4)), gt);
         // where the bat tip goes during the swing
         float rx = swingReachW() * w, ry = zh * 1.0f;
         float my = y0 + (zTop + zBot) / 2f * h;
@@ -1757,52 +1766,26 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         gp.setPathEffect(null);
     }
 
-    private final Paint sil = new Paint(Paint.ANTI_ALIAS_FLAG);
-
     /**
-     * A see-through grey person in a batting stance, facing the camera: where and how big the batter
-     * should look. dir points to the catcher side, where the hands and bat go (0 = bat straight up).
+     * 1.1.1: a see-through person in a batting stance (see BatterFigure): where and how big the
+     * batter should look. dir points to the catcher side, where the hands and bat go; front = the
+     * camera sees the chest (false = the back).
      */
-    private void drawBatter(Canvas c, float cx, float floorY, float H, int dir, String label) {
-        float top = floorY - H;
-        int save = c.saveLayerAlpha(null, 110);
-        sil.setColor(0xFFB8C0CC);
-        sil.setStyle(Paint.Style.FILL);
-        sil.setStrokeCap(Paint.Cap.ROUND);
-        sil.setStrokeJoin(Paint.Join.ROUND);
-        // head
-        c.drawCircle(cx, top + 0.065f * H, 0.062f * H, sil);
-        // body: shoulders to hips
-        android.graphics.Path b = new android.graphics.Path();
-        float sy = top + 0.17f * H, hy = top + 0.50f * H;
-        b.moveTo(cx - 0.12f * H, sy);
-        b.lineTo(cx + 0.12f * H, sy);
-        b.lineTo(cx + 0.09f * H, hy);
-        b.lineTo(cx - 0.09f * H, hy);
-        b.close();
-        c.drawPath(b, sil);
-        sil.setStyle(Paint.Style.STROKE);
-        // legs: feet apart, knees a little bent
-        sil.setStrokeWidth(0.075f * H);
-        float ky = top + 0.74f * H;
-        c.drawLine(cx - 0.06f * H, hy, cx - 0.13f * H, ky, sil);
-        c.drawLine(cx - 0.13f * H, ky, cx - 0.16f * H, floorY - 0.02f * H, sil);
-        c.drawLine(cx + 0.06f * H, hy, cx + 0.13f * H, ky, sil);
-        c.drawLine(cx + 0.13f * H, ky, cx + 0.16f * H, floorY - 0.02f * H, sil);
-        // arms to the hands at the back shoulder
-        sil.setStrokeWidth(0.055f * H);
-        float hx = cx + dir * 0.13f * H, hdy = top + 0.21f * H;
-        if (dir == 0) hx = cx;
-        c.drawLine(cx - 0.11f * H, sy + 0.02f * H, hx, hdy, sil);
-        c.drawLine(cx + 0.11f * H, sy + 0.02f * H, hx, hdy, sil);
-        // the bat, held up and back
-        sil.setStrokeWidth(0.035f * H);
-        c.drawLine(hx, hdy, hx + dir * 0.16f * H, hdy - 0.36f * H, sil);
-        c.restoreToCount(save);
+    private void drawBatter(Canvas c, float cx, float floorY, float H, int dir, boolean front, String label) {
+        BatterFigure.draw(c, cx, floorY, H, dir, front, 130);
+        if (label == null) return;
+        float top = floorY - H * 1.0f;
         gt.setColor(0xDDE0E6EE);
         gt.setTextAlign(Paint.Align.CENTER);
-        if (label != null) c.drawText(label, cx, Math.max(camera.offY + Ui.dp(14), top - Ui.dp(4)), gt);
+        c.drawText(label, cx, Math.max(camera.offY + Ui.dp(14), top - Ui.dp(4)), gt);
         gt.setTextAlign(Paint.Align.LEFT);
+    }
+
+    /** the side camera sees the batter's chest when it stands on the side he faces */
+    private boolean sideSeesChest() {
+        // a right-handed batter faces the 1st base side with the pitcher on his left: from in front
+        // of him the pitcher is on the right of the picture
+        return rhb != pitcherLeft;
     }
 
     // ---------------------------------------------------------------- camera frames (camera thread)
