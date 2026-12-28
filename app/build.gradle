@@ -64,3 +64,8 @@ android {
         checkReleaseBuilds false
     }
 }
+
+dependencies {
+    // 1.1.0: 손목 뼈대. Google ML Kit 자세 인식 (무료, 폰 안에서만 돌고 인터넷 안 씀)
+    implementation 'com.google.mlkit:pose-detection:18.0.0-beta5'
+}

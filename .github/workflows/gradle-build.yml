@@ -3,7 +3,7 @@ name: Gradle build test
 # 이 시험 브랜치에 올릴 때와 손으로 누를 때만 돌아요. main에는 안 돌아요.
 on:
   push:
-    branches: [claude/w2-pitch-gradle-actions, claude/w2-pitch-gradle-signed]
+    branches: [claude/w2-pitch-gradle-actions, claude/w2-pitch-gradle-signed, 'claude/w2-pitch-v1.*']
   workflow_dispatch:
 
 permissions:
@@ -38,10 +38,10 @@ jobs:
             echo "서명 키 없음: 서명 안 된 시험 APK만 만들어요"
           fi
 
-      - name: Build app and ML Kit check
+      - name: Build app
         env:
           W2_KEYSTORE_PASS: ${{ secrets.W2_KEYSTORE_PASS }}
-        run: gradle --no-daemon :app:assembleRelease :mlkitcheck:assembleRelease
+        run: gradle --no-daemon :app:assembleRelease
 
       - name: Check the APK signature
         run: |

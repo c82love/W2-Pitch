@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # W2-Pitch APK 빌드 스크립트 (Gradle 없이 Android SDK 명령만 사용)
+# 1.1.0부터는 ML Kit(손목 뼈대) 때문에 이 스크립트로는 빌드가 안 돼요. GitHub Actions(Gradle)로 빌드해요.
 # 필요한 것: JDK 8 이상, Android SDK platform-23 이상 + build-tools(aapt, dx, zipalign, apksigner)
 # 서명 키는 저장소 밖에 두고 환경변수로 알려 주세요:
 #   W2_KEYSTORE=/경로/w2-pitch.jks W2_KEYSTORE_PASS=비밀번호 ./build.sh

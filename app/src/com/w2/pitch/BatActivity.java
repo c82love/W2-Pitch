@@ -122,6 +122,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private int tsVotes0, tsVotes1, tsVotesN;
     private long minOff = Long.MAX_VALUE, minOffAt;
     private volatile long lastSwingAt;
+    /** 1.1.0: wrist / arm points from on-device pose detection (ML Kit), side camera only */
+    private boolean poseOn = true;
+    private PoseHelper pose;
     private volatile float lastSwingKmh = Float.NaN;
 
     // help camera report (main phone)
@@ -259,6 +262,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
+        if (pose != null) pose.close();
         remote.stop();
         releasePlayer();
         super.onDestroy();
@@ -345,6 +349,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         pitcherLeft = prefs.getBoolean("bat_pLeft", true);
         flip = prefs.getBoolean("bat_flip", false);
         wholeBat = prefs.getBoolean("bat_whole", true);
+        poseOn = prefs.getBoolean("bat_pose", true);
         tracker.wholeBat = wholeBat;
         maker.speedLevel = prefs.getInt("bat_speed", 1);
         maker.speedAdd = prefs.getInt("bat_speedAdd", 0);
@@ -399,7 +404,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 .putBoolean("bat_rhb", rhb).putBoolean("bat_preview", previewKind).putBoolean("bat_inset", showInset)
                 .putInt("bat_pitcher", pitcherKind).putInt("bat_aux", auxKind)
                 .putFloat("bat_plateX", plateX).putFloat("bat_zt", zTop).putFloat("bat_zb", zBot)
-                .putBoolean("bat_pLeft", pitcherLeft).putBoolean("bat_flip", flip).putBoolean("bat_whole", wholeBat)
+                .putBoolean("bat_pLeft", pitcherLeft).putBoolean("bat_flip", flip).putBoolean("bat_whole", wholeBat).putBoolean("bat_pose", poseOn)
                 .putInt("bat_speed", maker.speedLevel).putInt("bat_speedAdd", maker.speedAdd)
                 .putInt("bat_kinds", k).putString("bat_order", o.toString())
                 .putFloat("bat_auxIn", auxIn).putFloat("bat_auxOut", auxOut).apply();
@@ -667,6 +672,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         dl.leftMargin = Ui.dp(4);
         pr.addView(deco, dl);
         b.addView(optRow("투수 모습", pr));
+        b.addView(optRow("손목 보기", seg(new String[]{"켜기", "끄기"}, poseOn ? 0 : 1, new Pick() {
+            public void pick(int i) {
+                poseOn = i == 0;
+                save();
+            }
+        })), Ui.lpTop(-1, -2, 6));
         b.addView(optRow("배트 보기", seg(new String[]{"배트 전체 색", "끝 테이프"}, wholeBat ? 0 : 1, new Pick() {
             public void pick(int i) {
                 boolean w = i == 0;
@@ -1263,7 +1274,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             if (screen != S_SIDE || sideInfo == null) return;
             String s;
             if (!tracker.hasColor()) s = batWord() + " 색을 아직 안 잡았어요";
-            else if (tracker.found) s = batWord() + " 보여요" + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
+            else if (tracker.found) s = batWord() + " 보여요" + (poseOn ? (handsFresh() ? " · 손목 보여요" : " · 손목 안 보여요") : "")
+                    + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
                     ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
             else s = batWord() + (wholeBat ? "가" : "가") + " 안 보여요";
             sideInfo.setText(s);
@@ -1298,6 +1310,27 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         float sy(float q) {
             return camera.offY + q * camera.dispH;
+        }
+
+        /** shoulders, elbows and wrists as thin light lines, wrists as dots */
+        private void drawArms(Canvas c, Paint p, boolean small) {
+            PoseHelper ph = pose;
+            float[] pts = ph.arms; // 6 points: l shoulder, l elbow, l wrist, r shoulder, r elbow, r wrist (p,q; NaN = not seen)
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(small ? 2 : Ui.dp(2));
+            p.setColor(0xCC7FE7FF);
+            for (int side = 0; side < 2; side++) {
+                for (int k = 0; k < 2; k++) {
+                    int a = (side * 3 + k) * 2, b = a + 2;
+                    if (Float.isNaN(pts[a]) || Float.isNaN(pts[b])) continue;
+                    c.drawLine(sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), p);
+                }
+            }
+            p.setStyle(Paint.Style.FILL);
+            for (int side = 0; side < 2; side++) {
+                int a = (side * 3 + 2) * 2;
+                if (!Float.isNaN(pts[a])) c.drawCircle(sx(pts[a]), sy(pts[a + 1]), small ? 3 : Ui.dp(5), p);
+            }
         }
 
         @Override
@@ -1339,6 +1372,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 }
             }
             if (!small) drawGuide(c);
+            if (screen != S_AUX && handsFresh()) drawArms(c, p, small);
             // the tape
             if (tracker.found && tracker.wholeBat && tracker.gripFound) {
                 float[] a = orient(tracker.u, tracker.v), g = orient(tracker.gripU, tracker.gripV);
@@ -1426,6 +1460,53 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         return Math.max(lo, Math.min(hi, v));
     }
 
+    /** the wrists were seen in the last 0.3 s */
+    private boolean handsFresh() {
+        PoseHelper ph = pose;
+        return poseOn && ph != null && ph.handsAt != 0 && System.nanoTime() - ph.handsAt < 300_000_000L;
+    }
+
+    /**
+     * 1.1.0 timing help: called on the UI thread with each new hands point. When the hands come
+     * through fast while the bat tip was not seen crossing, the hands' crossing gives the swing
+     * time (a rough call). The hands cross a little behind the plate line (catcher side).
+     */
+    private float handPrevP = Float.NaN, handPrevQ;
+    private long handPrevT;
+
+    void onHands(long t, float hp, float hq) {
+        float pp = handPrevP, pq0 = handPrevQ;
+        long pt = handPrevT;
+        handPrevP = hp;
+        handPrevQ = hq;
+        handPrevT = t;
+        if (overlay != null) overlay.postInvalidate();
+        if (Float.isNaN(pp) || t - pt > 250_000_000L || t <= pt || camera.dispW <= 0) return;
+        float zh = (zBot - zTop) * camera.dispH;
+        float line = plateX + (pitcherLeft ? 1 : -1) * 0.4f * zh / camera.dispW;
+        boolean crossed = pitcherLeft ? (pp > line && hp <= line) : (pp < line && hp >= line);
+        if (!crossed) return;
+        float dtS = (t - pt) / 1e9f;
+        if (Math.abs(hp - pp) / dtS < 0.35f) return;
+        float a = (line - pp) / (hp - pp);
+        final long tc = pt + (long) ((t - pt) * a);
+        final float qc = pq0 + (hq - pq0) * a;
+        if (!judging || tc < judgeFrom || tc > judgeUntil) return;
+        // give the bat tip a moment to show up first
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                if (!judging || Math.abs(lastSwingAt - tc) < 300_000_000L) return;
+                judging = false;
+                lastSwingAt = tc;
+                lastSwingKmh = Float.NaN;
+                byHands = true;
+                onSwing(tc, qc, Float.NaN);
+            }
+        }, 150);
+    }
+
+    private boolean byHands;
+
     /** the upright picture point (0..1) back to the camera buffer */
     private float[] unorient(float p, float q) {
         switch (camera.rot) {
@@ -1440,7 +1521,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private void setAnchor() {
         if (!tracker.wholeBat || camera.dispW <= 0 || camera.dispH <= 0) return;
         float p, q;
-        if (screen == S_AUX) {
+        if (screen != S_AUX && handsFresh()) {
+            // 1.1.0: the hands themselves, so the far end of the bat is the tip
+            p = pose.handP;
+            q = pose.handQ;
+        } else if (screen == S_AUX) {
             p = auxIn - (auxOut - auxIn) * 0.8f;
             q = 0.5f;
         } else {
@@ -1728,6 +1813,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         long now = System.nanoTime();
         long t = camToNano(ts, now);
         setAnchor();
+        if (poseOn && screen != S_AUX) {
+            if (pose == null) {
+                PoseHelper ph = new PoseHelper();
+                ph.setListener(new PoseHelper.HandsListener() {
+                    public void onHands(long t, float p, float q) {
+                        BatActivity.this.onHands(t, p, q);
+                    }
+                });
+                pose = ph;
+            }
+            pose.offer(image, camera.rot, t);
+        }
         boolean took = tracker.process(image, ts);
         if (took) {
             final float[] c = tracker.color();
@@ -2370,6 +2467,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         auxR = Float.NaN;
         auxAt = 0;
         judging = true;
+        byHands = false;
         phase = P_FLY;
         thrown++;
         last = p.copy();
@@ -2438,6 +2536,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         } else {
             res = dt < 0 ? 1 : 2;
         }
+        if (byHands) {
+            // the bat tip was not seen: time and height come from the hands, so it is rough
+            String h = "손목 기준 추정";
+            why = why == null ? h : why + " · " + h;
+        }
         result(res, dt, batH, kmh, why);
     }
 
@@ -2464,14 +2567,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 color = Ui.YELLOW;
                 early++;
                 l1 = pitchTxt + String.format(Locale.US, " · %.2f초 빨랐어요", Math.abs(dt));
-                l2 = "당겨친 파울 (" + (pull3b ? "3루" : "1루") + " 쪽)";
+                l2 = "당겨친 파울 (" + (pull3b ? "3루" : "1루") + " 쪽)" + (byHands ? " · 손목 기준 추정" : "");
                 break;
             case 2:
                 title = "늦음";
                 color = 0xFF6FB3FF;
                 late++;
                 l1 = pitchTxt + String.format(Locale.US, " · %.2f초 늦었어요", Math.abs(dt));
-                l2 = "밀어친 파울 (" + (pull3b ? "1루" : "3루") + " 쪽)";
+                l2 = "밀어친 파울 (" + (pull3b ? "1루" : "3루") + " 쪽)" + (byHands ? " · 손목 기준 추정" : "");
                 break;
             case 3:
                 title = "헛스윙";
