@@ -1,0 +1,66 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 버전은 VERSION 파일 하나에서: 1.0.2 -> versionCode 10002 (build.sh와 같은 규칙)
+def vName = rootProject.file('VERSION').text.trim()
+def vp = vName.tokenize('.').collect { it as int }
+def vCode = vp[0] * 10000 + vp[1] * 100 + vp[2]
+
+// build.sh(aapt)는 매니페스트의 package 속성이 필요하고, 새 Gradle은 그걸 허용하지 않아서
+// Gradle용으로 package만 뺀 사본을 만들어 써요.
+def gradleManifest = file("$buildDir/gradle-manifest/AndroidManifest.xml")
+gradleManifest.parentFile.mkdirs()
+gradleManifest.text = file('AndroidManifest.xml').text.replaceFirst(/\s+package="[^"]*"/, '')
+
+android {
+    namespace 'com.w2.pitch'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.w2.pitch'
+        minSdk 26
+        targetSdk 33
+        versionCode vCode
+        versionName vName
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile gradleManifest
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+            assets.srcDirs = ['assets']
+        }
+    }
+
+    // 서명: 키 파일과 비밀번호는 저장소에 없어요. GitHub Secrets에 넣으면 워크플로가 환경변수로 넘겨줘요.
+    def ks = System.getenv('W2_KEYSTORE')
+    signingConfigs {
+        if (ks) {
+            release {
+                storeFile file(ks)
+                storePassword System.getenv('W2_KEYSTORE_PASS')
+                keyAlias 'w2pitch'
+                keyPassword System.getenv('W2_KEYSTORE_PASS')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (ks) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
