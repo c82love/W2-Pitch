@@ -188,8 +188,9 @@ final class PitcherFigure {
         float depth;
         int kind; // 0 limb, 1 torso, 2 head, 3 ball, 4 glove, 5 hand
         int a, b;
-        float thick;
+        float thick, thickB;
         int color;
+        boolean sock;
     }
 
     /**
@@ -220,14 +221,15 @@ final class PitcherFigure {
         c.drawOval(ax - 0.55f * ppm, ay - 0.10f * ppm, ax + 0.55f * ppm, ay + 0.10f * ppm, fill);
 
         List<Part> parts = new ArrayList<Part>();
-        limb(parts, w, HIP_T, KNEE_T, 0.11f, PANTS);
-        limb(parts, w, KNEE_T, FOOT_T, 0.09f, PANTS);
-        limb(parts, w, HIP_G, KNEE_G, 0.11f, PANTS);
-        limb(parts, w, KNEE_G, FOOT_G, 0.09f, PANTS);
-        limb(parts, w, SH_T, ELB_T, 0.075f, shirt);
-        limb(parts, w, ELB_T, HAND_T, 0.06f, SKIN);
-        limb(parts, w, SH_G, ELB_G, 0.075f, shirt);
-        limb(parts, w, ELB_G, HAND_G, 0.06f, SKIN);
+        // 1.1.2: tapered limbs: thigh, calf (with the sock), upper arm (sleeve), forearm
+        limb(parts, w, HIP_T, KNEE_T, 0.19f, 0.125f, PANTS, false);
+        limb(parts, w, KNEE_T, FOOT_T, 0.125f, 0.08f, PANTS, true);
+        limb(parts, w, HIP_G, KNEE_G, 0.19f, 0.125f, PANTS, false);
+        limb(parts, w, KNEE_G, FOOT_G, 0.125f, 0.08f, PANTS, true);
+        limb(parts, w, SH_T, ELB_T, 0.115f, 0.088f, shirt, false);
+        limb(parts, w, ELB_T, HAND_T, 0.082f, 0.06f, SKIN, false);
+        limb(parts, w, SH_G, ELB_G, 0.115f, 0.088f, shirt, false);
+        limb(parts, w, ELB_G, HAND_G, 0.082f, 0.06f, SKIN, false);
         Part torso = new Part();
         torso.kind = 1;
         torso.depth = (w[SH_T][2] + w[SH_G][2] + w[HIP_T][2] + w[HIP_G][2]) / 4f;
@@ -239,12 +241,12 @@ final class PitcherFigure {
         Part glove = new Part();
         glove.kind = 4;
         glove.a = HAND_G;
-        glove.depth = w[HAND_G][2] - 0.01f;
+        glove.depth = Math.min(w[HAND_G][2], w[ELB_G][2]) - 0.02f;
         parts.add(glove);
         Part hand = new Part();
         hand.kind = 5;
         hand.a = HAND_T;
-        hand.depth = w[HAND_T][2] - 0.01f;
+        hand.depth = Math.min(w[HAND_T][2], w[ELB_T][2]) - 0.02f;
         parts.add(hand);
         // farthest first
         Collections.sort(parts, new Comparator<Part>() {
@@ -256,7 +258,14 @@ final class PitcherFigure {
         for (Part p : parts) {
             switch (p.kind) {
                 case 0:
-                    capsule(c, s[p.a], s[p.b], p.thick * s[p.a][2], p.color);
+                    taper(c, s[p.a], s[p.b], p.thick * s[p.a][2] / 2f, p.thickB * s[p.b][2] / 2f, p.color);
+                    if (p.sock) {
+                        // the sock from the lower calf down, in the shirt colour
+                        float[] m = {s[p.a][0] + (s[p.b][0] - s[p.a][0]) * 0.68f, s[p.a][1] + (s[p.b][1] - s[p.a][1]) * 0.68f,
+                                s[p.a][2] + (s[p.b][2] - s[p.a][2]) * 0.68f};
+                        float rm = (p.thick + (p.thickB - p.thick) * 0.68f) * m[2] / 2f;
+                        taper(c, m, s[p.b], rm * 1.02f, p.thickB * s[p.b][2] / 2f * 1.02f, shade(shirt, 0.8f));
+                    }
                     break;
                 case 1:
                     drawTorso(c, s);
@@ -268,9 +277,7 @@ final class PitcherFigure {
                     drawGlove(c, s[HAND_G]);
                     break;
                 case 5:
-                    fill.setShader(null);
-                    fill.setColor(SKIN);
-                    c.drawCircle(s[HAND_T][0], s[HAND_T][1], 0.05f * s[HAND_T][2], fill);
+                    ball(c, s[HAND_T][0], s[HAND_T][1], 0.048f * s[HAND_T][2], SKIN);
                     if (ballInHand) {
                         fill.setColor(0xFFFFFFFF);
                         c.drawCircle(s[HAND_T][0], s[HAND_T][1] - 0.02f * s[HAND_T][2], Math.max(2f, 0.04f * s[HAND_T][2]), fill);
@@ -285,90 +292,199 @@ final class PitcherFigure {
         foot(c, s[FOOT_G]);
     }
 
-    private static void limb(List<Part> parts, float[][] w, int a, int b, float thick, int color) {
+    private static void limb(List<Part> parts, float[][] w, int a, int b, float thick, float thickB, int color, boolean sock) {
         Part p = new Part();
         p.kind = 0;
         p.a = a;
         p.b = b;
         p.thick = thick;
+        p.thickB = thickB;
         p.color = color;
+        p.sock = sock;
         p.depth = (w[a][2] + w[b][2]) / 2f;
         parts.add(p);
     }
 
-    private void capsule(Canvas c, float[] a, float[] b, float width, int color) {
-        width = Math.max(2f, width);
-        line.setStyle(Paint.Style.STROKE);
-        line.setStrokeCap(Paint.Cap.ROUND);
-        line.setShader(null);
-        line.setColor(shade(color, 0.62f));
-        line.setStrokeWidth(width);
-        c.drawLine(a[0], a[1], b[0], b[1], line);
-        line.setColor(color);
-        line.setStrokeWidth(width * 0.72f);
-        float o = -width * 0.10f;
-        c.drawLine(a[0] + o, a[1] + o, b[0] + o, b[1] + o, line);
-        line.setColor(shade(color, 1.25f));
-        line.setStrokeWidth(width * 0.26f);
-        float o2 = -width * 0.22f;
-        c.drawLine(a[0] + o2, a[1] + o2, b[0] + o2, b[1] + o2, line);
+    /**
+     * A rounded limb that gets thinner from a (radius ra) to b (radius rb), shaded across like a
+     * cylinder lit from the upper left.
+     */
+    private void taper(Canvas c, float[] a, float[] b, float ra, float rb, int color) {
+        ra = Math.max(1.2f, ra);
+        rb = Math.max(1.2f, rb);
+        float dx = b[0] - a[0], dy = b[1] - a[1], d = (float) Math.sqrt(dx * dx + dy * dy);
+        float nx, ny;
+        if (d < 0.5f) {
+            nx = 1;
+            ny = 0;
+        } else {
+            nx = -dy / d;
+            ny = dx / d;
+        }
+        // the lit side faces up and left
+        if (nx + ny > 0) {
+            nx = -nx;
+            ny = -ny;
+        }
+        float r = Math.max(ra, rb), mx = (a[0] + b[0]) / 2f, my = (a[1] + b[1]) / 2f;
+        fill.setShader(new LinearGradient(mx + nx * r, my + ny * r, mx - nx * r, my - ny * r,
+                new int[]{shade(color, 1.22f), shade(color, 1.05f), color, shade(color, 0.62f)},
+                new float[]{0f, 0.3f, 0.6f, 1f}, Shader.TileMode.CLAMP));
+        fill.setStyle(Paint.Style.FILL);
+        if (d >= 0.5f) {
+            Path p = new Path();
+            p.moveTo(a[0] + nx * ra, a[1] + ny * ra);
+            p.lineTo(b[0] + nx * rb, b[1] + ny * rb);
+            p.lineTo(b[0] - nx * rb, b[1] - ny * rb);
+            p.lineTo(a[0] - nx * ra, a[1] - ny * ra);
+            p.close();
+            c.drawPath(p, fill);
+        }
+        c.drawCircle(a[0], a[1], ra, fill);
+        c.drawCircle(b[0], b[1], rb, fill);
+        fill.setShader(null);
+    }
+
+    /** a shaded round thing (hand, joint) */
+    private void ball(Canvas c, float x, float y, float r, int color) {
+        r = Math.max(1.5f, r);
+        fill.setShader(new RadialGradient(x - r * 0.35f, y - r * 0.4f, r * 1.4f,
+                new int[]{shade(color, 1.2f), color, shade(color, 0.6f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r, fill);
+        fill.setShader(null);
     }
 
     private void drawTorso(Canvas c, float[][] s) {
+        float sc = (s[SH_T][2] + s[SH_G][2]) / 2f;
+        // shoulder points pushed out a little (the shoulder joints sit inside the body)
+        float sx = s[SH_G][0] - s[SH_T][0], sy = s[SH_G][1] - s[SH_T][1];
+        float sl = Math.max(1f, (float) Math.sqrt(sx * sx + sy * sy));
+        float ux = sx / sl, uy = sy / sl;
+        float out = 0.05f * sc;
+        float tX = s[SH_T][0] - ux * out, tY = s[SH_T][1] - uy * out;
+        float gX = s[SH_G][0] + ux * out, gY = s[SH_G][1] + uy * out;
+        // the belt is a little above the hip joints
+        float bT0 = s[SH_T][0] + (s[HIP_T][0] - s[SH_T][0]) * 0.86f, bT1 = s[SH_T][1] + (s[HIP_T][1] - s[SH_T][1]) * 0.86f;
+        float bG0 = s[SH_G][0] + (s[HIP_G][0] - s[SH_G][0]) * 0.86f, bG1 = s[SH_G][1] + (s[HIP_G][1] - s[SH_G][1]) * 0.86f;
+        // waist: a bit narrower than the shoulders
+        float wT0 = s[SH_T][0] + (s[HIP_T][0] - s[SH_T][0]) * 0.6f + ux * 0.02f * sc, wT1 = s[SH_T][1] + (s[HIP_T][1] - s[SH_T][1]) * 0.6f;
+        float wG0 = s[SH_G][0] + (s[HIP_G][0] - s[SH_G][0]) * 0.6f - ux * 0.02f * sc, wG1 = s[SH_G][1] + (s[HIP_G][1] - s[SH_G][1]) * 0.6f;
+        float top = 0.045f * sc;
         Path p = new Path();
-        float pad = 0.06f * s[SH_T][2];
-        p.moveTo(s[SH_T][0], s[SH_T][1] - pad * 0.3f);
-        p.lineTo(s[SH_G][0], s[SH_G][1] - pad * 0.3f);
-        p.lineTo(s[HIP_G][0], s[HIP_G][1]);
-        p.lineTo(s[HIP_T][0], s[HIP_T][1]);
+        p.moveTo(tX, tY + top * 0.3f);
+        p.quadTo(tX + (s[SH_T][0] - tX) * 0.2f, tY - top, s[SH_T][0] + ux * 0.06f * sc, s[SH_T][1] + uy * 0.06f * sc - top);
+        p.quadTo((s[SH_T][0] + s[SH_G][0]) / 2f, (s[SH_T][1] + s[SH_G][1]) / 2f - top * 0.6f,
+                s[SH_G][0] - ux * 0.06f * sc, s[SH_G][1] - uy * 0.06f * sc - top);
+        p.quadTo(gX + (s[SH_G][0] - gX) * 0.2f, gY - top, gX, gY + top * 0.3f);
+        p.quadTo(gX, (gY + wG1) / 2f, wG0, wG1);
+        p.quadTo(bG0 + ux * 0.01f * sc, (wG1 + bG1) / 2f, bG0, bG1);
+        p.lineTo(bT0, bT1);
+        p.quadTo(bT0 - ux * 0.01f * sc, (wT1 + bT1) / 2f, wT0, wT1);
+        p.quadTo(tX, (tY + wT1) / 2f, tX, tY + top * 0.3f);
         p.close();
-        float x0 = Math.min(Math.min(s[SH_T][0], s[SH_G][0]), Math.min(s[HIP_T][0], s[HIP_G][0]));
-        float x1 = Math.max(Math.max(s[SH_T][0], s[SH_G][0]), Math.max(s[HIP_T][0], s[HIP_G][0]));
+        float x0 = Math.min(tX, gX), x1 = Math.max(tX, gX);
         fill.setShader(new LinearGradient(x0, 0, Math.max(x0 + 1, x1), 0,
-                new int[]{shade(shirt, 1.2f), shirt, shade(shirt, 0.6f)}, null, Shader.TileMode.CLAMP));
+                new int[]{shade(shirt, 1.25f), shade(shirt, 1.05f), shirt, shade(shirt, 0.6f)}, new float[]{0f, 0.3f, 0.65f, 1f},
+                Shader.TileMode.CLAMP));
         c.drawPath(p, fill);
+        // pants from the belt down over the hips
+        Path h = new Path();
+        float hp = 0.085f * sc;
+        h.moveTo(bT0 - ux * 0.005f * sc, bT1);
+        h.lineTo(bG0 + ux * 0.005f * sc, bG1);
+        h.quadTo(s[HIP_G][0] + ux * hp * 0.4f, (bG1 + s[HIP_G][1]) / 2f, s[HIP_G][0] + ux * hp * 0.2f, s[HIP_G][1] + hp * 0.5f);
+        h.lineTo(s[HIP_T][0] - ux * hp * 0.2f, s[HIP_T][1] + hp * 0.5f);
+        h.quadTo(s[HIP_T][0] - ux * hp * 0.4f, (bT1 + s[HIP_T][1]) / 2f, bT0 - ux * 0.005f * sc, bT1);
+        h.close();
+        fill.setShader(new LinearGradient(x0, 0, Math.max(x0 + 1, x1), 0,
+                new int[]{shade(PANTS, 1.1f), PANTS, shade(PANTS, 0.7f)}, null, Shader.TileMode.CLAMP));
+        c.drawPath(h, fill);
         fill.setShader(null);
-        // round the shoulders and the belt
+        // the belt
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeCap(Paint.Cap.ROUND);
         line.setShader(null);
-        line.setColor(shirt);
-        line.setStrokeWidth(pad * 2f);
-        c.drawLine(s[SH_T][0], s[SH_T][1], s[SH_G][0], s[SH_G][1], line);
-        line.setColor(0xFF2A2F37);
-        line.setStrokeWidth(Math.max(2f, 0.035f * s[HIP_T][2]));
-        c.drawLine(s[HIP_T][0], s[HIP_T][1], s[HIP_G][0], s[HIP_G][1], line);
+        line.setColor(0xFF22262C);
+        line.setStrokeWidth(Math.max(2f, 0.035f * sc));
+        c.drawLine(bT0, bT1, bG0, bG1, line);
+        // a soft line down the middle of the shirt (the buttons), no number or logo
+        line.setColor(shade(shirt, 0.8f));
+        line.setStrokeWidth(Math.max(1f, 0.008f * sc));
+        float nx = (s[SH_T][0] + s[SH_G][0]) / 2f, ny = (s[SH_T][1] + s[SH_G][1]) / 2f;
+        c.drawLine(nx, ny + 0.04f * sc, (bT0 + bG0) / 2f, (bT1 + bG1) / 2f, line);
     }
 
     private void drawHead(Canvas c, float[][] s, float[][] w) {
         float r = 0.115f * s[HEAD][2];
         float x = s[HEAD][0], y = s[HEAD][1];
-        // neck
+        // neck: from the middle of the shoulders up under the jaw
         float nx = (s[SH_T][0] + s[SH_G][0]) / 2f, ny = (s[SH_T][1] + s[SH_G][1]) / 2f;
-        capsule(c, new float[]{nx, ny, 0}, new float[]{x, y + r * 0.6f, 0}, r * 0.8f, SKIN);
-        fill.setShader(new RadialGradient(x - r * 0.35f, y - r * 0.35f, r * 1.4f,
-                new int[]{shade(SKIN, 1.18f), SKIN, shade(SKIN, 0.62f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-        c.drawCircle(x, y, r, fill);
+        taper(c, new float[]{nx, ny - r * 0.2f, 0}, new float[]{x, y + r * 0.75f, 0}, r * 0.52f, r * 0.42f, shade(SKIN, 0.9f));
+        // ears
         fill.setShader(null);
-        // cap in the shirt colour (no face, no name, no logo)
-        fill.setColor(shade(shirt, 0.85f));
-        c.drawArc(x - r * 1.02f, y - r * 1.05f, x + r * 1.02f, y + r * 0.6f, 180, 180, true, fill);
-        fill.setColor(shade(shirt, 0.6f));
-        c.drawOval(x - r * 0.9f, y - r * 0.32f, x + r * 0.9f, y + r * 0.02f, fill);
+        fill.setColor(shade(SKIN, 0.8f));
+        c.drawOval(x - r * 1.02f, y - r * 0.05f, x - r * 0.8f, y + r * 0.35f, fill);
+        c.drawOval(x + r * 0.8f, y - r * 0.05f, x + r * 1.02f, y + r * 0.35f, fill);
+        // head: a little taller than wide, the jaw narrower
+        Path hd = new Path();
+        hd.moveTo(x - r * 0.88f, y - r * 0.2f);
+        hd.quadTo(x - r * 0.95f, y + r * 0.7f, x, y + r * 1.08f);
+        hd.quadTo(x + r * 0.95f, y + r * 0.7f, x + r * 0.88f, y - r * 0.2f);
+        hd.quadTo(x + r * 0.9f, y - r * 1.05f, x, y - r * 1.05f);
+        hd.quadTo(x - r * 0.9f, y - r * 1.05f, x - r * 0.88f, y - r * 0.2f);
+        hd.close();
+        fill.setShader(new RadialGradient(x - r * 0.3f, y - r * 0.1f, r * 1.5f,
+                new int[]{shade(SKIN, 1.15f), SKIN, shade(SKIN, 0.6f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(hd, fill);
+        // the shade of the brim on the face
+        fill.setShader(new LinearGradient(0, y - r * 0.25f, 0, y + r * 0.25f, 0x66000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(x - r, y - r * 0.25f, x + r, y + r * 0.25f, fill);
+        fill.setShader(null);
+        // cap in the shirt colour (no face, no name, no logo): the crown, then the brim toward us
+        int cap = shade(shirt, 0.8f);
+        fill.setShader(new RadialGradient(x - r * 0.35f, y - r * 0.8f, r * 1.6f,
+                new int[]{shade(cap, 1.25f), cap, shade(cap, 0.55f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawArc(x - r * 0.98f, y - r * 1.12f, x + r * 0.98f, y + r * 0.42f, 180, 180, true, fill);
+        fill.setShader(null);
+        fill.setColor(shade(cap, 0.5f));
+        c.drawOval(x - r * 0.95f, y - r * 0.4f, x + r * 0.95f, y - r * 0.02f, fill);
+        fill.setColor(shade(cap, 0.75f));
+        c.drawOval(x - r * 0.9f, y - r * 0.4f, x + r * 0.9f, y - r * 0.12f, fill);
+        // the button on top
+        fill.setColor(shade(cap, 1.2f));
+        c.drawCircle(x, y - r * 1.1f, Math.max(1f, r * 0.08f), fill);
     }
 
     private void drawGlove(Canvas c, float[] h) {
         float r = 0.10f * h[2];
-        fill.setShader(new RadialGradient(h[0] - r * 0.3f, h[1] - r * 0.3f, r * 1.4f,
-                new int[]{shade(GLOVE, 1.3f), GLOVE, shade(GLOVE, 0.55f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-        c.drawOval(h[0] - r, h[1] - r * 1.1f, h[0] + r, h[1] + r * 0.9f, fill);
+        // the mitt: a rounded shape a little taller than wide, with a darker pocket and lacing
+        Path g = new Path();
+        g.moveTo(h[0] - r * 0.85f, h[1] + r * 0.7f);
+        g.quadTo(h[0] - r * 1.15f, h[1] - r * 0.4f, h[0] - r * 0.6f, h[1] - r * 1.05f);
+        g.quadTo(h[0], h[1] - r * 1.35f, h[0] + r * 0.6f, h[1] - r * 1.05f);
+        g.quadTo(h[0] + r * 1.15f, h[1] - r * 0.4f, h[0] + r * 0.85f, h[1] + r * 0.7f);
+        g.quadTo(h[0], h[1] + r * 1.05f, h[0] - r * 0.85f, h[1] + r * 0.7f);
+        g.close();
+        fill.setShader(new RadialGradient(h[0] - r * 0.3f, h[1] - r * 0.4f, r * 1.5f,
+                new int[]{shade(GLOVE, 1.35f), GLOVE, shade(GLOVE, 0.55f)}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(g, fill);
         fill.setShader(null);
+        fill.setColor(shade(GLOVE, 0.7f));
+        c.drawOval(h[0] - r * 0.45f, h[1] - r * 0.5f, h[0] + r * 0.45f, h[1] + r * 0.35f, fill);
+        line.setStyle(Paint.Style.STROKE);
+        line.setShader(null);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        line.setColor(shade(GLOVE, 0.45f));
+        line.setStrokeWidth(Math.max(1f, r * 0.07f));
+        for (int i = -1; i <= 1; i++) c.drawLine(h[0] + i * r * 0.35f, h[1] - r * 1.1f, h[0] + i * r * 0.3f, h[1] - r * 0.6f, line);
     }
 
     private void foot(Canvas c, float[] f) {
         float r = 0.07f * f[2];
+        fill.setShader(new LinearGradient(0, f[1] - r * 0.8f, 0, f[1] + r * 0.5f, shade(SHOE, 2.2f), SHOE, Shader.TileMode.CLAMP));
+        c.drawOval(f[0] - r * 1.25f, f[1] - r * 0.8f, f[0] + r * 1.25f, f[1] + r * 0.5f, fill);
         fill.setShader(null);
-        fill.setColor(SHOE);
-        c.drawOval(f[0] - r * 1.3f, f[1] - r * 0.7f, f[0] + r * 1.3f, f[1] + r * 0.5f, fill);
+        fill.setColor(0xFFE9ECEF);
+        c.drawOval(f[0] - r * 1.15f, f[1] + r * 0.15f, f[0] + r * 1.15f, f[1] + r * 0.5f, fill);
     }
 }

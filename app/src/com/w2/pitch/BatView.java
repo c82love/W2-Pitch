@@ -54,6 +54,8 @@ final class BatView extends View implements PitcherFigure.Projector {
     private float W, H, cx, f, hy;
 
     static final float CZ = 5.0f, CH = 1.55f;
+    /** 1.1.2: the 3D pitcher is drawn this many times bigger around his feet, so he reads on a TV */
+    static final float BOOST = 2.6f;
 
     BatView(Context c) {
         super(c);
@@ -84,8 +86,9 @@ final class BatView extends View implements PitcherFigure.Projector {
         }
         cx = W / 2f;
         // fit the plate area on any screen shape
-        f = Math.min(2.0f * H, 2.6f * W);
-        hy = 0.30f * H;
+        // 1.1.2: a little wider view and a lower horizon, so the bigger pitcher fits under the top line
+        f = Math.min(1.7f * H, 2.2f * W);
+        hy = 0.42f * H;
         long now = System.nanoTime();
         if (!videoPitcher) drawField(c);
         else drawVideoGround(c);
@@ -100,7 +103,7 @@ final class BatView extends View implements PitcherFigure.Projector {
             if (windStart != 0) k = (now - windStart) / 1e9f / PitcherFigure.WINDUP;
             if (k > 1.6f) k = 0; // back to the set position
             boolean inHand = pitch == null || tRelease == 0 || now < tRelease;
-            figure.draw(c, this, Math.min(1f, k), 1.4f, inHand && windStart != 0 && k < PitcherFigure.RELEASE_AT, hand);
+            figure.draw(c, this, Math.min(1f, k), BOOST, inHand && windStart != 0 && k < PitcherFigure.RELEASE_AT, hand);
         }
 
         // the ball
@@ -118,11 +121,11 @@ final class BatView extends View implements PitcherFigure.Projector {
                 float[] rp = figure.releasePoint();
                 float[] rs = new float[3];
                 pr.project(rp[0], rp[1], rp[2], rs);
-                // the figure is drawn 1.4 times bigger around his feet
+                // the figure is drawn BOOST times bigger around his feet
                 float[] feet = new float[3];
                 pr.project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, feet);
-                hx = feet[0] + (rs[0] - feet[0]) * 1.4f;
-                hyy = feet[1] + (rs[1] - feet[1]) * 1.4f;
+                hx = feet[0] + (rs[0] - feet[0]) * BOOST;
+                hyy = feet[1] + (rs[1] - feet[1]) * BOOST;
             }
             project(pitch.rx, pitch.ry, BatPitch.D, o2);
             float blend = (1 - Math.min(1, ss)) * (1 - Math.min(1, ss));
