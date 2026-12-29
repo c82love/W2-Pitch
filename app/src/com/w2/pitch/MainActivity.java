@@ -434,17 +434,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         homeMode = prefs.getInt("homeMode", 0);
         final boolean bat = homeMode == 1;
 
-        // title and version on one line (tap the version for the credits)
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setGravity(Gravity.BOTTOM);
-        TextView title = Ui.text(this, "W2-Pitch", land ? 24 : 26, Ui.YELLOW, true);
+        // 1.2.1: a big title in the middle, the version under it (tap the version for the credits)
+        LinearLayout titleRow = Ui.vbox(this);
+        titleRow.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView title = Ui.text(this, "W2-Pitch", land ? 34 : 42, Ui.YELLOW, true);
         title.setSingleLine(true);
         title.setTypeface(Ui.heavy());
         title.setIncludeFontPadding(false);
-        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        title.setGravity(Gravity.CENTER);
+        title.setShadowLayer(Ui.dp(10), 0, Ui.dp(2), 0xCC000000);
+        titleRow.addView(title, new LinearLayout.LayoutParams(-2, -2));
         versionView = Ui.text(this, versionLine(), 11, Ui.SUB, false);
         versionView.setPaintFlags(versionView.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         versionView.setSingleLine(true);
+        versionView.setGravity(Gravity.CENTER);
+        versionView.setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), Ui.dp(2));
         versionView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -546,7 +550,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 if (k > 0) p.leftMargin = Ui.dp(land ? 8 : 10);
                 r.addView(ts.get(i + k), p);
             }
-            LinearLayout.LayoutParams rp = land ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(-1, Ui.dp(108));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, Ui.dp(land ? 104 : 108));
             if (i > 0) rp.topMargin = Ui.dp(land ? 8 : 10);
             grid.addView(r, rp);
         }
@@ -579,33 +583,45 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             });
         }
 
+        // 1.2.1: everything sits in the middle of the screen, over a faint ballpark
         LinearLayout body = new LinearLayout(this);
         if (land) {
             body.setOrientation(LinearLayout.HORIZONTAL);
-            body.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(12));
+            body.setGravity(Gravity.CENTER_VERTICAL);
+            body.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
             LinearLayout left = Ui.vbox(this);
-            left.addView(titleRow);
-            left.addView(tabs, Ui.lpTop(-1, -2, 8));
-            left.addView(info, Ui.lpTop(-1, -2, 8));
             left.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            left.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
+            left.addView(tabs, Ui.lpTop(-1, -2, 10));
+            left.addView(info, Ui.lpTop(-1, -2, 8));
+            left.addView(go, Ui.lpTop(-1, goH, 8));
             if (rec != null) left.addView(rec);
-            left.addView(go, Ui.lpTop(-1, goH, 4));
-            body.addView(left, new LinearLayout.LayoutParams(Ui.dp(220), -1));
+            left.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            body.addView(left, new LinearLayout.LayoutParams(Ui.dp(240), -1));
+            LinearLayout gl = Ui.vbox(this);
+            gl.setGravity(Gravity.CENTER_VERTICAL);
+            gl.addView(grid, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(0, -1, 1);
-            gp.leftMargin = Ui.dp(14);
-            body.addView(grid, gp);
+            gp.leftMargin = Ui.dp(16);
+            body.addView(gl, gp);
         } else {
             body.setOrientation(LinearLayout.VERTICAL);
-            body.setPadding(Ui.dp(16), Ui.dp(14), Ui.dp(16), Ui.dp(14));
-            body.addView(titleRow);
-            body.addView(tabs, Ui.lpTop(-1, -2, 10));
+            body.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(12));
+            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            body.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
+            body.addView(tabs, Ui.lpTop(-1, -2, 16));
             body.addView(info, Ui.lpTop(-1, -2, 10));
             body.addView(grid, Ui.lpTop(-1, -2, 10));
-            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            body.addView(go, Ui.lpTop(-1, goH, 12));
             if (rec != null) body.addView(rec);
-            body.addView(go, Ui.lpTop(-1, goH, 4));
+            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         }
-        setScreen(body);
+        FrameLayout page = new FrameLayout(this);
+        page.setBackground(new HomeBg());
+        int screenW = getResources().getDisplayMetrics().widthPixels - insetL - insetR;
+        int w = Math.min(screenW, Ui.dp(land ? 800 : 540));
+        page.addView(body, new FrameLayout.LayoutParams(w, -1, Gravity.CENTER_HORIZONTAL));
+                setScreen(page);
     }
 
     /** A dark sheet with a title and a close button, used for the small choices on the home screen. */
@@ -979,9 +995,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hp.leftMargin = Ui.dp(10);
         head.addView(help, hp);
 
-        View grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
+        LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
         ScrollView gs = new ScrollView(this);
         gs.addView(grid, new ScrollView.LayoutParams(-1, -2));
+        Ui.fillGrid(gs, grid);
 
         LinearLayout next = Ui.longButton(this, fromLive ? "저장하고 판정으로" : "다음: 존 맞추기", land, new View.OnClickListener() {
             @Override

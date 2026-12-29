@@ -313,6 +313,8 @@ final class Ui {
     /** One setting: a small label and a row of equally wide buttons under it, edge to edge. */
     static LinearLayout cell(Context c, String label, View... buttons) {
         LinearLayout v = vbox(c);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setTag(CELL);
         TextView t = text(c, label, 12, SUB, false);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -320,12 +322,79 @@ final class Ui {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < buttons.length; i++) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(H), 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
             if (i > 0) p.leftMargin = dp(5);
             r.addView(buttons[i], p);
         }
         v.addView(r, lpTop(-1, dp(H), 4));
         return v;
+    }
+
+    static final String CELL = "w2cell";
+
+    /**
+     * 1.2.1: settings grid fills the screen. When the cells leave empty space below, each cell becomes
+     * a card, its buttons grow a little (at most 16dp), and the rest is shared evenly between the rows,
+     * so the long button at the bottom no longer sits under a blank area. When the cells do not fit,
+     * nothing changes and the list scrolls as before.
+     */
+    static void fillGrid(final android.widget.ScrollView sv, final LinearLayout grid) {
+        sv.setFillViewport(true);
+        final int[] last = {-1, -1};
+        sv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int avail = sv.getHeight() - sv.getPaddingTop() - sv.getPaddingBottom();
+                final int w = sv.getWidth() - sv.getPaddingLeft() - sv.getPaddingRight();
+                if (avail <= 0 || w <= 0 || (avail == last[0] && w == last[1])) return;
+                last[0] = avail;
+                last[1] = w;
+                sv.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        styleCells(grid, dp(H), false);
+                        grid.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                        int rows = Math.max(1, grid.getChildCount());
+                        int extra = avail - grid.getMeasuredHeight();
+                        if (extra > rows * dp(22)) {
+                            int left = extra - rows * dp(14);
+                            int grow = Math.max(0, Math.min(dp(16), left / rows));
+                            styleCells(grid, dp(H) + grow, true);
+                        }
+                        grid.requestLayout();
+                    }
+                });
+            }
+        });
+    }
+
+    private static void styleCells(LinearLayout grid, int buttonH, boolean card) {
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View row = grid.getChildAt(i);
+            if (!(row instanceof LinearLayout)) continue;
+            LinearLayout rl = (LinearLayout) row;
+            for (int k = 0; k < rl.getChildCount(); k++) {
+                View cv = rl.getChildAt(k);
+                if (!CELL.equals(cv.getTag()) || !(cv instanceof LinearLayout)) continue;
+                LinearLayout cl = (LinearLayout) cv;
+                if (card) {
+                    cl.setBackground(round(PANEL, LINE, 14, 1));
+                    cl.setPadding(dp(8), dp(7), dp(8), dp(7));
+                } else {
+                    cl.setBackground(null);
+                    cl.setPadding(0, 0, 0, 0);
+                }
+                if (cl.getChildCount() > 1) {
+                    View br = cl.getChildAt(1);
+                    android.view.ViewGroup.LayoutParams lp = br.getLayoutParams();
+                    if (lp != null && lp.height != buttonH) {
+                        lp.height = buttonH;
+                        br.setLayoutParams(lp);
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -346,10 +415,12 @@ final class Ui {
                 row = new LinearLayout(c);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setBaselineAligned(false);
-                g.addView(row, lpTop(-1, -2, g.getChildCount() == 0 ? 0 : gapDp));
+                LinearLayout.LayoutParams rlp = lpTop(-1, -2, g.getChildCount() == 0 ? 0 : gapDp);
+                rlp.weight = 1; // 1.2.1: when the grid gets more room than it needs, rows share it
+                g.addView(row, rlp);
                 used = 0;
             }
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, w ? cols : 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, w ? cols : 1);
             p.leftMargin = used == 0 ? 0 : dp(10);
             row.addView(cells.get(i), p);
             used += w ? cols : 1;

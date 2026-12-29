@@ -173,6 +173,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         loadPrefs();
+        applyOrientation();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
@@ -265,6 +266,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     protected void onResume() {
         super.onResume();
         resumed = true;
+        applyOrientation();
         hideBars();
         if (needsCamera()) startCamera();
         updateGuideSensor();
@@ -352,6 +354,21 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             case S_AUX: showAux(); break;
             default: showSetup();
         }
+    }
+
+    /**
+     * 1.2.1: batting follows the home screen's 화면 방향 (자동 회전 / 가로 고정 / 세로 고정). Before, this
+     * screen always went by the phone's own rotation setting, so with the home set to 가로 고정 and the
+     * phone's rotation lock on, batting came up standing.
+     */
+    private void applyOrientation() {
+        int o;
+        switch (prefs.getInt("orient", 0)) {
+            case 1: o = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE; break;
+            case 2: o = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT; break;
+            default: o = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER; break;
+        }
+        if (getRequestedOrientation() != o) setRequestedOrientation(o);
     }
 
     private boolean landscape() {
@@ -797,9 +814,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         hp.leftMargin = Ui.dp(10);
         head.addView(help, hp);
 
-        View grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
+        LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
         ScrollView gs = new ScrollView(this);
         gs.addView(grid, new ScrollView.LayoutParams(-1, -2));
+        Ui.fillGrid(gs, grid);
         LinearLayout next = Ui.longButton(this, "다음: 옆 카메라 맞추기", land, click(new Runnable() {
             public void run() {
                 showSide();
