@@ -2027,7 +2027,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private View buildZonePanel() {
         LinearLayout p = Ui.vbox(this);
-        p.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(14));
+        p.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(8));
         p.addView(Ui.text(this, "팁: 확대는 2배쯤이 좋아요. 존 위로 화면의 절반쯤 여유를 두면 머리 위로 오는 높은 공도 찍혀요.", 11, Ui.SUB2, false));
         autoZoneBox = Ui.vbox(this);
         autoZoneStatus = Ui.text(this, "", 11, Ui.SUB, false);
@@ -2052,6 +2052,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 setPlateShow(!prefs.getBoolean("plate_show", true));
             }
         });
+        Ui.fit(plateB);
         plateB.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (plateOn ? "켬" : "끔"));
         Button resetB = Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
@@ -2064,8 +2065,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 overlay.invalidate();
             }
         });
-        p.addView(Ui.row(this, 6, plateB, resetB), Ui.lpTop(-1, Ui.dp(Ui.H), 10));
-        p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        p.addView(Ui.row(this, 6, plateB, resetB), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         return p;
     }
 

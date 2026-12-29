@@ -1148,7 +1148,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         SwingMath.Result mm = SwingMath.measure(main), mo = SwingMath.measure(other);
         String times = String.format(Locale.US, "스윙 시간(시작→맞는 순간): %s %.2f초 · 방금 %.2f초",
                 compareRef ? "기준" : "최고", mm.swingTime, mo.swingTime);
-        right.addView(hint(land() && overlayMode ? "시작과 맞는 순간을 맞춰 같이 재생해요. " + times
+        right.addView(hint(land() && overlayMode ? times
                 : "두 스윙의 시작과 맞는 순간을 맞춰서 같이 재생해요. 스윙이 더 빠르거나 느려도 같은 단계끼리 보여요. "
                 + "몸 크기는 어깨~엉덩이 길이로 맞췄어요. " + times), Ui.lpTop(-1, -2, 8));
         if (compareRef) {
@@ -1156,8 +1156,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
             right.addView(hint("AI 영상은 손이나 배트 움직임이 어색할 때가 있어요. 값이 이상하면 직접 찍은 스윙을 기준으로 써 보세요." + flip), Ui.lpTop(-1, -2, 6));
         }
         if (land() && overlayMode) {
-            right.addView(metricsTitled(compareRef ? "기준 영상" : "최고 스윙", main), Ui.lpTop(-1, -2, 8));
-            right.addView(metricsTitled("방금 스윙", other), Ui.lpTop(-1, -2, 8));
+            right.addView(metricsTitled(compareRef ? "기준 영상" : "최고 스윙", main), Ui.lpTop(-1, -2, 4));
+            right.addView(metricsTitled("방금 스윙", other), Ui.lpTop(-1, -2, 4));
         }
         return frame(title, left, right, true);
     }
