@@ -415,17 +415,25 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     // ---------------------------------------------------------------- start screen (1.2.0: home with 투구 | 타격 tabs)
 
-    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (포수 앞)"};
-    private static final String[] CAM_SHORT = {"투수 뒤", "바닥"};
+    // 1.2.4: a third spot, behind the catcher and above his head, looking at the pitcher (test).
+    // It only picks settings for the same judging (zone, entry side, no entry band); nothing in
+    // the judging itself changes, and the two old spots keep exactly what they had.
+    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (포수 앞)", "포수 뒤 (머리 위) · 시험"};
+    private static final String[] CAM_SHORT = {"투수 뒤", "바닥", "포수 뒤"};
+    private static final String CAM_OVER = "catcher";
+    private static final String OVER_SAFETY = "시험용이에요. 폰은 포수 머리보다 충분히 높게(손을 뻗어도 안 닿게), 포수보다 조금 뒤에 단단히 고정해 주세요. "
+            + "공이나 배트가 닿지 않는 곳이어야 해요. 이 자리는 공 높이를 잘 못 봐서, 바닥 보조 카메라와 같이 쓰는 걸 권해요. "
+            + "포수 얼굴이 안 보여서 자동 존은 안 될 수 있어요. 존은 손으로 맞춰 주세요.";
     private int homeMode;
 
     private int camIndex() {
-        return "floor".equals(cam) ? 1 : 0;
+        return "floor".equals(cam) ? 1 : CAM_OVER.equals(cam) ? 2 : 0;
     }
 
     private void setCam(int i) {
-        cam = i == 1 ? "floor" : "pitcher";
+        cam = i == 1 ? "floor" : i == 2 ? CAM_OVER : "pitcher";
         prefs.edit().putString("cam", cam).apply();
+        if (i == 2) Toast.makeText(this, "시험용 자리예요. 폰은 포수 머리보다 충분히 높게, 조금 뒤에 단단히 고정해 주세요.", Toast.LENGTH_LONG).show();
         loadZone();
         applyOptions();
     }
@@ -666,8 +674,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         final android.app.Dialog[] holder = new android.app.Dialog[1];
         LinearLayout cards = new LinearLayout(this);
         cards.setBaselineAligned(false);
-        String[] desc = {"투수 뒤에서 존을 봐요", "바닥에서 포수를 크게 찍어요"};
-        for (int i = 0; i < 2; i++) {
+        String[] desc = {"투수 뒤에서 존을 봐요", "바닥에서 포수를 크게 찍어요", "포수 머리 위에서 투수 쪽을 봐요"};
+        LinearLayout cards3 = new LinearLayout(this);
+        cards3.setBaselineAligned(false);
+        for (int i = 0; i < 3; i++) {
             final int k = i;
             boolean on = camIndex() == i;
             LinearLayout cc = Ui.vbox(this);
@@ -686,11 +696,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     showPitchStart();
                 }
             });
+            if (i == 2) {
+                cards3.addView(cc, new LinearLayout.LayoutParams(-1, -2));
+                continue;
+            }
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
             if (i > 0) p.leftMargin = Ui.dp(8);
             cards.addView(cc, p);
         }
         c.addView(cards, Ui.lpTop(-1, -2, 6));
+        c.addView(cards3, Ui.lpTop(-1, -2, 8));
+        if (CAM_OVER.equals(cam)) c.addView(Ui.text(this, OVER_SAFETY, 12, Ui.YELLOW, false), Ui.lpTop(-1, -2, 8));
         final boolean haveZone = zone != null;
         Button last = Ui.primary(this, haveZone ? "지난 존으로 바로 시작" : "지난 존 없음", new View.OnClickListener() {
             @Override
@@ -1074,7 +1090,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void showSettingsHelp() {
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("설정 설명")
-                .setMessage("판정 강도: 엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.\n"
+                .setMessage("카메라 위치 '포수 뒤 (머리 위)'는 시험용이에요. " + OVER_SAFETY + "\n\n판정 강도: 엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.\n"
                         + "투구 시작: 버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.\n"
                         + "보조 카메라: 옆에 세운 다른 폰이 본 공 높이를 판정에 써요(시험).\n"
                         + "공 색·무시할 색: 누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.\n"
@@ -2212,7 +2228,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** Entry band depth for this camera spot: part of the shown picture from the pitcher's edge (0..1). */
     private float gateDepthPref() {
-        return prefs.getFloat("gate_" + cam, "pitcher".equals(cam) ? 0.35f : 0.15f);
+        return prefs.getFloat("gate_" + cam, "pitcher".equals(cam) ? 0.35f : CAM_OVER.equals(cam) ? 0f : 0.15f);
     }
 
     /** The band is set on the screen, from the picture's edge on the pitcher's side: turn it into the camera picture. */
@@ -2805,7 +2821,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     public int entrySide() {
-        return prefs.getInt("entry_" + cam, "floor".equals(cam) ? 1 : 0);
+        return prefs.getInt("entry_" + cam, "floor".equals(cam) || CAM_OVER.equals(cam) ? 1 : 0);
     }
 
     private void saveIgnoreColors() {
@@ -4909,6 +4925,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             p0 = 0.454f; q0 = 0.477f; p1 = 0.547f; q1 = 0.662f;
         } else if ("side".equals(cam)) {
             p0 = 0.44f; q0 = 0.34f; p1 = 0.56f; q1 = 0.72f;
+        } else if (CAM_OVER.equals(cam)) {
+            p0 = 0.42f; q0 = 0.52f; p1 = 0.58f; q1 = 0.78f;
         } else {
             p0 = 0.409f; q0 = 0.431f; p1 = 0.591f; q1 = 0.821f;
         }
