@@ -13,6 +13,7 @@ import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Sensor;
@@ -173,6 +174,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         loadPrefs();
         applyOrientation();
         voice = new Voice(this);
@@ -262,6 +264,26 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if ("side".equals(open)) showSide();
         else if ("qr".equals(open)) showRemoteQr();
         else if ("aux".equals(open)) askAuxTarget();
+        Shot.run(this, this::runShot);
+    }
+
+    /** test build only (screen check): opens one screen by name */
+    private void runShot(String n) {
+        switch (n) {
+            case "setup_basic": setTab = 0; showSetup(); break;
+            case "setup_adv": setTab = 1; showSetup(); break;
+            case "setup_voice": setTab = 2; showSetup(); break;
+            case "setup_help": setTab = 0; showSetup(); showSetupHelp(); break;
+            case "qr": showRemoteQr(); break;
+            case "pitcher": showPitcher(); break;
+            case "side": showSide(); break;
+            case "placement": showPlacement(); break;
+            case "play": showPlay(); break;
+            case "summary": showSummary(); break;
+            case "aux": askAuxTarget(); break;
+            case "calibrate": askCalibrate(); break;
+            default: break;
+        }
     }
 
     @Override
@@ -1490,6 +1512,19 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         setB.setBackground(Ui.ripple(Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
         setB.setTextSize(13);
         setB.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
+        // 1.3.0 플레이트 보이기: a home plate drawn on the picture, only to help place the phone (judging unchanged)
+        final boolean plateOn = prefs.getBoolean("plate_show", true);
+        Button plateB = Ui.choice(this, "플레이트", plateOn, click(new Runnable() {
+            public void run() {
+                prefs.edit().putBoolean("plate_show", !plateOn).apply();
+                showSide();
+            }
+        }));
+        plateB.setContentDescription(plateOn ? "플레이트 보이기 켜짐" : "플레이트 보이기 꺼짐");
+        plateB.setPadding(Ui.dp(12), 0, Ui.dp(12), 0);
+        LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H));
+        pbp.rightMargin = Ui.dp(8);
+        top.addView(plateB, pbp);
         top.addView(setB, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
         f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
@@ -1599,6 +1634,39 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             return camera.offY + q * camera.dispH;
         }
 
+        /**
+         * 1.3.0 플레이트 보이기: the home plate as this phone sees it from across the plate. Its flat front
+         * edge (pitcher side) stands on the line, the point goes toward the catcher, on the floor about
+         * three quarters of the zone height below the knees. Only a drawing to place the phone by.
+         */
+        private void drawPlate(Canvas c, Paint p) {
+            float zh = Math.max(Ui.dp(40), (zBot - zTop) * camera.dispH);
+            float len = 0.72f * zh;            // 43 cm along the pitch line, about 0.72 of a knee-to-chest zone
+            float th = 0.10f * zh;             // seen from about chest height: thin
+            float gy = sy(zBot) + 0.75f * zh;  // the floor
+            float dir = pitcherLeft ? 1 : -1;  // from the front edge toward the catcher
+            float x0 = sx(plateX);
+            Path pl = new Path();
+            pl.moveTo(x0, gy - th);
+            pl.lineTo(x0 + dir * len * 0.5f, gy - th);
+            pl.lineTo(x0 + dir * len, gy);
+            pl.lineTo(x0 + dir * len * 0.5f, gy + th);
+            pl.lineTo(x0, gy + th);
+            pl.close();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x40E8EDF3);
+            c.drawPath(pl, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Ui.dp(2));
+            p.setColor(0xFFE8EDF3);
+            c.drawPath(pl, p);
+            tp.setTextAlign(Paint.Align.CENTER);
+            tp.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
+            c.drawText("홈플레이트를 여기에 맞춰요", x0 + dir * len * 0.5f, gy + th + Ui.dp(16), tp);
+            tp.clearShadowLayer();
+            tp.setTextAlign(Paint.Align.LEFT);
+        }
+
         /** shoulders, elbows and wrists as thin light lines, wrists as dots */
         private void drawArms(Canvas c, Paint p, boolean small) {
             PoseHelper ph = pose;
@@ -1639,6 +1707,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     c.drawLine(sx(mid), sy(0.3f), sx(mid), sy(0.7f), p);
                 }
             } else {
+                if (!small && screen == S_SIDE && prefs.getBoolean("plate_show", true)) drawPlate(c, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(lw);
                 p.setColor(lineColor());
                 c.drawLine(sx(plateX), sy(0), sx(plateX), sy(1), p);
                 // zone height beside the line

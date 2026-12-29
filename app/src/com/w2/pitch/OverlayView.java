@@ -75,6 +75,11 @@ final class OverlayView extends View {
     float guideY = Float.NaN;
     /** Side camera: also mark where the plate should sit across the picture. */
     boolean guideSide;
+    /**
+     * 1.3.0 플레이트 보이기 on the zone screen: -1 off, else the camera spot (0 behind the pitcher, 1 on the
+     * floor in front of the catcher, 2 above the catcher's head). Only a drawing to place the phone by.
+     */
+    int plateCam = -1;
     /** Glove height check: 0 off, 1 picture locked (taking shots), 2 moving the yellow line on a still picture. */
     int calMode;
     float calLineY = Float.NaN;
@@ -249,6 +254,7 @@ final class OverlayView extends View {
         RectF z = host.zoneOnView();
         if (z != null) drawZone(c, z);
         if (mode == MODE_ZONE && calMode == 0) drawGuide(c);
+        if (mode == MODE_ZONE && calMode == 0 && plateCam >= 0 && z != null) drawPlate(c, z);
         float[] cl = mode == MODE_ZONE || calMode != 0 ? host.calLinesOnView() : null;
         if (cl != null && z != null) drawCalLines(c, z, cl);
         if (calMode == 2 && !Float.isNaN(calLineY)) drawCalEdit(c);
@@ -312,6 +318,65 @@ final class OverlayView extends View {
             c.drawLine(x1, Ui.dp(110), x1, h - Ui.dp(80), guide);
             tag(c, "홈플레이트는 이 사이 가운데, 앞뒤 1m씩 보이게", x0, Ui.dp(128), 0xFF4FD1E8);
         }
+    }
+
+    /**
+     * The home plate as each camera spot sees it, placed from the zone box (the zone stands on the plate):
+     * behind the pitcher: far away, so a thin shape under the knees, the flat front edge toward the
+     * camera and the point away; above the catcher's head: just under the zone, seen from above, the
+     * point toward the camera; on the floor: right in front of the phone, at the bottom, point toward
+     * the camera. Rough on purpose: it helps put the phone in the same place each time.
+     */
+    private void drawPlate(Canvas c, RectF z) {
+        float zh = z.height(), cx = z.centerX();
+        float w, top, bot;
+        boolean pointDown;
+        if (plateCam == 0) {
+            w = z.width();
+            top = z.bottom + 0.62f * zh;
+            bot = z.bottom + 0.74f * zh;
+            pointDown = false;
+        } else if (plateCam == 2) {
+            w = 0.85f * z.width();
+            top = z.bottom + 0.13f * zh;
+            bot = z.bottom + 0.66f * zh;
+            pointDown = true;
+        } else {
+            w = 1.3f * z.width();
+            top = z.bottom + 0.10f * zh;
+            bot = z.bottom + 0.30f * zh;
+            pointDown = true;
+        }
+        float maxB = getHeight() - Ui.dp(6);
+        if (bot > maxB) {
+            float d = bot - maxB;
+            top -= d;
+            bot -= d;
+        }
+        float l = cx - w / 2, r = cx + w / 2, mid = (top + bot) / 2;
+        android.graphics.Path pl = new android.graphics.Path();
+        if (pointDown) {
+            pl.moveTo(l, top);
+            pl.lineTo(r, top);
+            pl.lineTo(r, mid);
+            pl.lineTo(cx, bot);
+            pl.lineTo(l, mid);
+        } else {
+            pl.moveTo(l, bot);
+            pl.lineTo(r, bot);
+            pl.lineTo(r, mid);
+            pl.lineTo(cx, top);
+            pl.lineTo(l, mid);
+        }
+        pl.close();
+        fill.setColor(0x40E8EDF3);
+        c.drawPath(pl, fill);
+        stroke.setColor(0xFFE8EDF3);
+        stroke.setStrokeWidth(Ui.dp(2));
+        c.drawPath(pl, stroke);
+        float ty = bot + Ui.dp(16);
+        if (ty > getHeight() - Ui.dp(4)) ty = top - Ui.dp(8);
+        tag(c, "홈플레이트를 여기에 맞춰요", cx - Ui.dp(70), ty, Ui.TEXT);
     }
 
     /** Saved glove heights: where the top and bottom of the zone are at the catch spot. */

@@ -434,9 +434,13 @@ final class Ui {
             // 1.2.3: MATCH_PARENT like the cells. A fixed 1px filler made LinearLayout take the row's
             // height from the filler only (its "not all children fill the parent" rule), so a row with
             // an empty place (감지 확인 모드, the row of 3 lying down, 화면 180도) was squashed and cut off.
+            // 1.3.0: a Space, not a View. A plain View with MATCH_PARENT takes the whole height it is offered
+            // (the grid offers all of the screen), so the row with an empty place grew to the full screen and
+            // the other rows were squashed until their buttons were cut (고급 탭: 화면 180도 row). A Space
+            // measures 0 there and still counts as "fills the parent", so the row takes its cells' height.
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
             p.leftMargin = dp(10);
-            row.addView(new View(c), p);
+            row.addView(new android.widget.Space(c), p);
         }
     }
 

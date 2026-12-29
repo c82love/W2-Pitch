@@ -173,6 +173,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         game = Game.load(prefs);
         game.save(prefs);
         cam = prefs.getString("cam", "pitcher");
@@ -260,8 +261,48 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ((DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(displayListener, ui);
 
         showStart();
-        updater.checkOnce();
+        if (Shot.name(this) == null) updater.checkOnce();
         handleLink(getIntent());
+        Shot.run(this, this::runShot);
+    }
+
+    /** test build only (screen check): opens one screen by name */
+    private void runShot(String n) {
+        if (n.startsWith("bat:")) {
+            startActivity(Shot.forward(this, BatActivity.class, n.substring(4)));
+            return;
+        }
+        if (n.startsWith("swing:")) {
+            startActivity(Shot.forward(this, SwingActivity.class, n.substring(6)));
+            return;
+        }
+        switch (n) {
+            case "home_pitch": prefs.edit().putInt("homeMode", 0).commit(); showStart(); break;
+            case "home_bat": prefs.edit().putInt("homeMode", 1).commit(); showStart(); break;
+            case "pitch_start": showPitchStart(); break;
+            case "remote_choice": showRemoteChoice(); break;
+            case "set_basic": setTab = 0; showSettings(false); break;
+            case "set_adv": setTab = 1; showSettings(false); break;
+            case "set_voice": setTab = 2; showSettings(false); break;
+            case "set_help": setTab = 0; showSettings(false); showSettingsHelp(); break;
+            case "stats_pitch": statsTab = 0; showStats(); break;
+            case "stats_bat": statsTab = 1; showStats(); break;
+            case "zone_pitcher": case "zone_floor": case "zone_catcher":
+                prefs.edit().putString("cam", n.substring(5)).commit();
+                cam = n.substring(5);
+                loadZone();
+                openCamScreen(SCR_ZONE);
+                break;
+            case "zone_tools":
+                zonePanelOpen = true;
+                openCamScreen(SCR_ZONE);
+                break;
+            case "live": openCamScreen(SCR_LIVE); break;
+            case "options": showOptionsDialog(); break;
+            case "remote": showRemoteDialog(); break;
+            case "viewer_addr": askViewerAddress(true); break;
+            default: break;
+        }
     }
 
     @Override
@@ -585,6 +626,30 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         go.setCompoundDrawablePadding(Ui.dp(8));
         Ui.centerIcon(go);
         int goH = Ui.dp(land ? 56 : 60);
+        // 1.3.0: batting has two ways to practise: the swing alone (front diagonal phone, no TV) and the TV batting
+        View goView = go;
+        if (bat) {
+            go.setText("TV 타격 연습");
+            go.setTextSize(land ? 15 : 16);
+            go.setCompoundDrawables(null, null, null, null);
+            Button sw = Ui.primary(this, "스윙 연습", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startActivity(new Intent(MainActivity.this, SwingActivity.class));
+                }
+            });
+            sw.setTextSize(land ? 15 : 16);
+            sw.setCompoundDrawables(new Icon(Icon.BAT, Ui.DARK_TEXT, 18), null, null, null);
+            sw.setCompoundDrawablePadding(Ui.dp(6));
+            Ui.centerIcon(sw);
+            LinearLayout two = new LinearLayout(this);
+            two.setOrientation(LinearLayout.HORIZONTAL);
+            two.addView(sw, new LinearLayout.LayoutParams(0, -1, 1));
+            LinearLayout.LayoutParams gp2 = new LinearLayout.LayoutParams(0, -1, 1);
+            gp2.leftMargin = Ui.dp(land ? 8 : 10);
+            two.addView(go, gp2);
+            goView = two;
+        }
 
         // small line for test recordings, only when there are some
         TextView rec = null;
@@ -612,7 +677,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             left.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
             left.addView(tabs, Ui.lpTop(-1, -2, 10));
             left.addView(info, Ui.lpTop(-1, -2, 8));
-            left.addView(go, Ui.lpTop(-1, goH, 8));
+            left.addView(goView, Ui.lpTop(-1, goH, 8));
             if (rec != null) left.addView(rec);
             left.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
             body.addView(left, new LinearLayout.LayoutParams(Ui.dp(240), -1));
@@ -630,7 +695,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             body.addView(tabs, Ui.lpTop(-1, -2, 16));
             body.addView(info, Ui.lpTop(-1, -2, 10));
             body.addView(grid, Ui.lpTop(-1, -2, 10));
-            body.addView(go, Ui.lpTop(-1, goH, 12));
+            body.addView(goView, Ui.lpTop(-1, goH, 12));
             if (rec != null) body.addView(rec);
             body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -1912,6 +1977,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 : "두 손가락으로 확대 · 사각형을 끌어 홈플레이트 위로 · 노란 점으로 크기");
         zoneDone.setText(sampleMode >= 0 ? "취소하고 설정으로" : auxMode ? "보조 카메라 시작" : "연습 시작");
         overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
+        applyPlateGuide();
+        if (auxMode) overlay.plateCam = -1; // the side camera has its own guide lines
         updateGuideSensor();
         applyCalUi();
         updateNav();
@@ -1970,6 +2037,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
+        // 1.3.0 플레이트 보이기: a home plate drawn where it shows from this camera spot (only a drawing)
+        final boolean plateOn = prefs.getBoolean("plate_show", true);
+        p.addView(Ui.cell(this, "플레이트 보이기 (폰 자리 맞추기용)",
+                Ui.choice(this, "켬", plateOn, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        setPlateShow(true);
+                    }
+                }),
+                Ui.choice(this, "끔", !plateOn, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        setPlateShow(false);
+                    }
+                })), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 10));
         p.addView(Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
@@ -1983,6 +2065,26 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
         return p;
+    }
+
+    private void setPlateShow(boolean on) {
+        prefs.edit().putBoolean("plate_show", on).apply();
+        applyPlateGuide();
+        if (panelScroll != null && screen == SCR_ZONE) {
+            int y = panelScroll.getScrollY();
+            panelScroll.removeAllViews();
+            View pz = buildZonePanel();
+            panelScroll.addView(pz, new ScrollView.LayoutParams(-1, -2));
+            Ui.tidy(pz);
+            panelScroll.post(() -> panelScroll.scrollTo(0, y));
+        }
+    }
+
+    /** the zone screen's home plate drawing: on or off, and for which camera spot */
+    private void applyPlateGuide() {
+        if (overlay == null) return;
+        overlay.plateCam = prefs.getBoolean("plate_show", true) ? camIndex() : -1;
+        overlay.invalidate();
     }
 
     private Button nudge(String label, final int dx, final int dy, final int ds) {

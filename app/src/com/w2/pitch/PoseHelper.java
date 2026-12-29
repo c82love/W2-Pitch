@@ -27,11 +27,20 @@ final class PoseHelper {
         void onHands(long t, float p, float q);
     }
 
+    /** 1.3.0 swing practice: the whole body (SwingMath's 13 points), every frame the detector finishes. */
+    interface BodyListener {
+        /** body = 26 numbers (p, q of 13 points in the upright picture, 0..1, NaN = not seen); aspect = width / height */
+        void onBody(long t, float[] body, float aspect);
+    }
+
     private final PoseDetector detector;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
     private byte[] nv21;
     private HandsListener listener;
+    private BodyListener bodyListener;
+    /** 1.3.0: the 13 body points of the newest frame (see BodyListener) */
+    final float[] body = new float[26];
 
     /** l shoulder, l elbow, l wrist, r shoulder, r elbow, r wrist as (p, q); NaN = not seen */
     final float[] arms = new float[12];
@@ -49,6 +58,10 @@ final class PoseHelper {
 
     void setListener(HandsListener l) {
         listener = l;
+    }
+
+    void setBodyListener(BodyListener l) {
+        bodyListener = l;
     }
 
     /** Camera thread. Copies the brightness of the frame when the detector is free; skips it otherwise. */
@@ -103,6 +116,20 @@ final class PoseHelper {
                 arms[i * 2] = pt.x / uw;
                 arms[i * 2 + 1] = pt.y / uh;
             }
+        }
+        if (bodyListener != null) {
+            for (int i = 0; i < SwingMath.JOINTS; i++) {
+                PoseLandmark lm = pose.getPoseLandmark(SwingMath.LANDMARK[i]);
+                if (lm == null || lm.getInFrameLikelihood() < 0.5f) {
+                    body[i * 2] = Float.NaN;
+                    body[i * 2 + 1] = Float.NaN;
+                } else {
+                    PointF pt = lm.getPosition();
+                    body[i * 2] = pt.x / uw;
+                    body[i * 2 + 1] = pt.y / uh;
+                }
+            }
+            bodyListener.onBody(t, body.clone(), uw / uh);
         }
         float sp = 0, sq = 0;
         int n = 0;

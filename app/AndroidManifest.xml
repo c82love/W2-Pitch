@@ -43,6 +43,13 @@
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
 
+        <!-- 1.3.0 swing practice: its own screen, the TV batting and pitching screens are not changed -->
+        <activity
+            android:name=".SwingActivity"
+            android:exported="false"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
         <provider
             android:name=".ApkProvider"
             android:authorities="com.w2.pitch.apk"
