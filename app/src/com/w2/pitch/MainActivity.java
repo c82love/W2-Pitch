@@ -338,6 +338,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "set_adv": setTab = 1; showSettings(false); break;
             case "set_voice": setTab = 2; showSettings(false); break;
             case "set_help": setTab = 0; showSettings(false); showSettingsHelp(); break;
+            case "hs_check": setTab = 1; showSettings(false); showHighSpeedCheck(); break;
             case "stats_pitch": shotSampleRecords(); statsTab = 0; showStats(); break;
             case "stats_bat": shotSampleRecords(); statsTab = 1; showStats(); break;
             case "stats_swing": shotSampleRecords(); statsTab = 2; showStats(); break;
@@ -1091,6 +1092,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     setJudgeCross(i == 1);
                 }
             }));
+            Button hsCheck = Ui.secondary(this, "고속 확인", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showHighSpeedCheck();
+                }
+            });
+            hsCheck.setContentDescription("고속 지원 확인");
             cells.add(optCell("카메라 속도", new String[]{"보통", "120fps"}, new Opt() {
                 public int get() {
                     return hs120 ? 1 : 0;
@@ -1099,7 +1107,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 public void set(int i) {
                     setHighSpeed(i == 1);
                 }
-            }));
+            }, hsCheck));
             cells.add(optCell("존 자동 그리기", new String[]{"끔", "켬"}, new Opt() {
                 public int get() {
                     return autoZone ? 1 : 0;
@@ -1247,23 +1255,55 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void showSettingsHelp() {
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("설정 설명")
-                .setMessage("카메라 위치 '포수 뒤 (머리 위)': " + OVER_SAFETY + "\n\n판정 강도: 엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.\n"
-                        + "투구 시작: 버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.\n"
-                        + "보조 카메라: 옆에 세운 다른 폰이 본 공 높이를 판정에 써요.\n"
-                        + "공 색·무시할 색: 누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.\n"
-                        + "미트 높이: 포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.\n\n"
-                        + "입구 띠: 켜면 초록 띠에서 나타난 것만 공으로 봐요.\n"
-                        + "지켜보는 범위: 존 주변(기본) 또는 화면 전체. 화면 전체는 사람이 움직이면 헛판정이 늘 수 있어요.\n"
-                        + "판정 위치: 잡은 곳(바닥 구도에 맞아요) 또는 네모를 지날 때.\n"
-                        + "카메라 속도: 120fps는 이 폰이 못 하면 알아서 보통으로 돌아와요.\n"
-                        + "존 자동 그리기: 포수 얼굴 위치로 존을 먼저 그려요.\n"
-                        + "화면 180도: 폰을 거꾸로 붙였을 때 켜요.\n"
-                        + "공 들어오는 쪽: 이쪽에서 존까지 날아온 공만 판정해요.\n"
-                        + "음성: 판정 단어와 효과음마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.")
-                .setPositiveButton("닫기", null)
+        // 1.3.5: each item's name on its own line (highlighted), what it does on the line below
+        Ui.helpDialog(this, "설정 설명", null,
+                "#기본", "",
+                "카메라 위치 '포수 뒤 (머리 위)'", OVER_SAFETY,
+                "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
+                "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
+                "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요.",
+                "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
+                "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
+                "#고급", "",
+                "입구 띠", "켜면 초록 띠에서 나타난 것만 공으로 봐요.",
+                "지켜보는 범위", "존 주변(기본) 또는 화면 전체. 화면 전체는 사람이 움직이면 헛판정이 늘 수 있어요.",
+                "판정 위치", "잡은 곳(바닥 구도에 맞아요) 또는 네모를 지날 때.",
+                "카메라 속도", "120fps는 이 폰이 못 하면 알아서 보통으로 돌아와요. '고속 확인'을 누르면 이 폰이 앱에 열어 주는 빠른 모드와, 120fps를 어떤 방법으로 요청했고 무엇이 거절됐는지 보여요.",
+                "존 자동 그리기", "포수 얼굴 위치로 존을 먼저 그려요.",
+                "화면 180도", "폰을 거꾸로 붙였을 때 켜요.",
+                "공 들어오는 쪽", "이쪽에서 존까지 날아온 공만 판정해요.",
+                "#음성", "",
+                "판정 단어 · 효과음", "하나마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.");
+    }
+
+    /** 1.3.5: what fast camera modes this phone gives the app, and how the 120fps request went. */
+    private void showHighSpeedCheck() {
+        String now = fpsInfo();
+        String log = camera == null ? "" : camera.highSpeedLog();
+        if (!hs120) log = "카메라 속도가 '보통'이라 120fps를 요청하지 않았어요." + (log.length() > 0 ? "\n" + log : "");
+        else if (log.length() == 0) log = isCamScreen() ? "아직 결과가 없어요. 몇 초 뒤 다시 눌러 보세요." : "카메라 화면(존 맞추기·판정)을 한 번 연 뒤에 보여요.";
+        final String report = CameraController.highSpeedReport(this);
+        final String all = "W2-Pitch " + updater.currentVersion() + " 고속 지원 확인\n\n[지금]\n" + now + "\n\n[120fps 요청 결과]\n" + log + "\n\n[이 폰이 앱에 알려 준 카메라 속도]\n" + report;
+        android.app.AlertDialog d = Ui.helpBuilder(this, "고속 지원 확인", null,
+                "지금", now,
+                "120fps 요청 결과", log,
+                "이 폰이 앱에 알려 준 카메라 속도", report,
+                "읽는 법", "'고속(슬로모션) 모드: 있음'이고 1280×720에 120이 있으면 앱도 120fps를 쓸 수 있어요. "
+                        + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Pitch에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
+                        + "이 화면을 캡처해서 보내 주시면 원인을 같이 볼 수 있어요.")
+                .setNeutralButton("글자 복사", null)
                 .show();
+        Button copy = d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+        if (copy != null) {
+            copy.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("W2-Pitch 고속 지원 확인", all));
+                    Toast.makeText(MainActivity.this, "복사했어요", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
     }
 
     /** 공 색 잡기 / 무시할 색 추가: the camera picture opens for a moment, a tap on the screen picks it. */
@@ -3539,7 +3579,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         chipWhat = what;
         chipColor = color;
-        String f = fps > 0 ? "   " + Math.round(fps) + "fps" : "";
+        // 1.3.5: the frames that really arrive; with 120 asked for, whether that mode is on
+        String f = fps <= 0 ? "" : !hs120 ? "   " + Math.round(fps) + "fps"
+                : (hsLive ? "   120모드 · 실제 " : "   120 안 됨 · 실제 ") + Math.round(fps) + "fps";
         if (remote != null && remote.viewerConnected()) f += "   다른 폰 연결됨";
         if (auxOn && !auxMode && remote != null) f += remote.auxConnected() ? "   옆 카메라 연결됨" : "   옆 카메라 없음";
         chip.setText(what + f);

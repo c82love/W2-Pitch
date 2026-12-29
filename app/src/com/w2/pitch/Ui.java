@@ -591,4 +591,51 @@ final class Ui {
         l.setOrientation(LinearLayout.VERTICAL);
         return l;
     }
+
+    // ---------------------------------------------------------------- 1.3.5: help windows
+
+    /**
+     * The items of a help window, one under another: each item's title on its own line (bold,
+     * sky blue), what it means on the line below, and a thin line between items. pairs = title,
+     * text, title, text, ... A title that starts with "#" is a group heading (yellow) with its own
+     * text (may be empty); an empty title is a plain paragraph.
+     */
+    static LinearLayout helpList(Context c, String... pairs) {
+        LinearLayout box = vbox(c);
+        boolean first = true;
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            String t = pairs[i], body = pairs[i + 1];
+            boolean group = t.startsWith("#");
+            if (!first && !group) {
+                View line = new View(c);
+                line.setBackgroundColor(LINE);
+                box.addView(line, lpTop(-1, Math.max(1, dp(1)), 10));
+            }
+            if (t.length() > 0) {
+                TextView tt = text(c, group ? t.substring(1).trim() : t, group ? 16 : 15, group ? YELLOW : SEL, true);
+                box.addView(tt, lpTop(-1, -2, first ? 0 : group ? 22 : 10));
+            }
+            if (body.length() > 0) box.addView(text(c, body, 14, TEXT, false), lpTop(-1, -2, t.length() > 0 ? 4 : first ? 0 : 10));
+            first = false;
+        }
+        return box;
+    }
+
+    /** A dark help window holding helpList (and anything put above it), scrolling when long. */
+    static android.app.AlertDialog helpDialog(android.app.Activity a, String title, View top, String... pairs) {
+        return helpBuilder(a, title, top, pairs).show();
+    }
+
+    static android.app.AlertDialog.Builder helpBuilder(android.app.Activity a, String title, View top, String... pairs) {
+        LinearLayout box = vbox(a);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        if (top != null) box.addView(top, lpTop(-1, -2, 0));
+        box.addView(helpList(a, pairs), lpTop(-1, -2, top == null ? 0 : 14));
+        android.widget.ScrollView sv = new android.widget.ScrollView(a);
+        sv.addView(box);
+        return new android.app.AlertDialog.Builder(a, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("닫기", null);
+    }
 }

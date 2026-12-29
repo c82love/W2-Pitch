@@ -889,19 +889,24 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private void showSetupHelp() {
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("설정 설명")
-                .setMessage("진행 방식: 개수는 정한 공 수만큼, 타석 대결은 볼카운트로 타석을 겨뤄요.\n"
-                        + "투수 모습: 3D 투수나 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.\n"
-                        + "보조 카메라: 포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.\n"
-                        + "TV 지연: TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.\n\n"
-                        + "구종 고르기: 섞기, 정한 순서, 리모컨으로 고르기.\n"
-                        + "손목 보기: 손목 위치로 스윙 시작을 더 정확히 봐요.\n"
-                        + "배트 보기: 배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.\n"
-                        + "화면 180도: 폰을 거꾸로 세웠을 때 켜요.\n\n"
-                        + "폰은 홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.\n\n음성: 판정 단어와 효과음마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.")
-                .setPositiveButton("닫기", null)
-                .show();
+        // 1.3.5: each item's name on its own line (highlighted), what it does on the line below
+        Ui.helpDialog(this, "설정 설명", null,
+                "#기본", "",
+                "진행 방식", "개수는 정한 공 수만큼, 타석 대결은 볼카운트로 타석을 겨뤄요.",
+                "투수 모습", "3D 투수나 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.",
+                "보조 카메라", "포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.",
+                "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
+                "#고급", "",
+                "구종 고르기", "섞기, 정한 순서, 리모컨으로 고르기.",
+                "손목 보기", "손목 위치로 스윙 시작을 더 정확히 봐요.",
+                "사람 인식", "새 엔진은 사람 모양(윤곽)까지 알아서 옷 색을 배트로 착각하는 일이 줄어요. 폰이 느리면 알아서 가벼운 쪽으로 바꿔요. 이상하면 예전 엔진으로 돌릴 수 있어요.",
+                "배트 보기", "배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.",
+                "화면 180도", "폰을 거꾸로 세웠을 때 켜요.",
+                "#폰 자리", "",
+                "옆 카메라", "홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요.",
+                "TV로 보기 · 리모컨", "홈 화면에 있어요.",
+                "#음성", "",
+                "판정 단어 · 효과음", "하나마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.");
     }
 
     private View orderButton() {
@@ -2310,16 +2315,17 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         box.addView(new Placement(this, pitcherLeft, rhb, sideSeesChest()), new LinearLayout.LayoutParams(-1, -2));
         String now = "지금: " + (rhb ? "우타" : "좌타") + " · 공 오는 쪽 " + (pitcherLeft ? "왼쪽" : "오른쪽") + " → 폰에 타자 "
                 + (sideSeesChest() ? "가슴이 보여요." : "등이 보여요.");
-        TextView tx = Ui.text(this, now + "\n타자는 몸이 폰 쪽, 얼굴은 TV 쪽이에요. 타자 자리를 바꾸면 '타자' 버튼, 폰을 홈플레이트 반대편으로 옮기면 '공 오는 쪽' 버튼을 눌러요.", 13, Ui.TEXT, false);
-        box.addView(tx, Ui.lpTop(-1, -2, 10));
-        // 1.3.3: how a swing is recognized and judged, in plain words
-        TextView how = Ui.text(this, "어떻게 알아보나요 (인식 기준)\n"
-                + "· 배트: '배트 색'으로 잡은 색이 타자 상자 근처에 보이면 배트로 봐요. 다른 곳의 같은 색은 안 봐요.\n"
-                + "· 손목: 타자 상자 안에 선 사람의 손목만 봐요. 배트가 안 보이면 손목으로 대신 어림해요.\n"
-                + "· 스윙: 배트 끝(또는 손)이 홈플레이트 줄을 지나간 순간을 스윙으로 봐요.\n"
-                + "· 판정: 그 순간이 TV 공이 플레이트에 온 때와 0.035초 안이면 정타, 0.11초 안이면 빠름·늦음, 더 어긋나거나 높이가 14cm 넘게 어긋나면 헛스윙이에요.\n"
-                + "· 화면 아래 글씨가 지금 무엇이 안 보이는지 알려 줘요.", 13, Ui.SUB, false);
-        box.addView(how, Ui.lpTop(-1, -2, 12));
+        // 1.3.5: the words below the drawing as items: name on its own line, meaning under it
+        box.addView(Ui.helpList(this,
+                "지금 배치", now,
+                "바꾸는 법", "타자는 몸이 폰 쪽, 얼굴은 TV 쪽이에요. 타자 자리를 바꾸면 '타자' 버튼, 폰을 홈플레이트 반대편으로 옮기면 '공 오는 쪽' 버튼을 눌러요.",
+                "#어떻게 알아보나요 (인식 기준)", "",
+                "배트", "'배트 색'으로 잡은 색이 타자 상자 근처에 보이면 배트로 봐요. 다른 곳의 같은 색은 안 봐요.",
+                "손목", "타자 상자 안에 선 사람의 손목만 봐요. 배트가 안 보이면 손목으로 대신 어림해요.",
+                "스윙", "배트 끝(또는 손)이 홈플레이트 줄을 지나간 순간을 스윙으로 봐요.",
+                "판정", "그 순간이 TV 공이 플레이트에 온 때와 0.035초 안이면 정타, 0.11초 안이면 빠름·늦음, 더 어긋나거나 높이가 14cm 넘게 어긋나면 헛스윙이에요.",
+                "화면 아래 글씨", "지금 무엇이 안 보이는지 알려 줘요."), Ui.lpTop(-1, -2, 12));
+        box.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), Ui.dp(8));
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)

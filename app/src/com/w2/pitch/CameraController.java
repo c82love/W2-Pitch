@@ -106,6 +106,15 @@ final class CameraController {
     private volatile boolean hsActive, hsFailed;
     private Size hsSize, normalAnalysis, normalPreview;
     private Range<Integer> hsRange;
+    /**
+     * 1.3.5: every way to ask for 120 frames this phone lists (picture size + fps range), best
+     * first; when one is refused the next is tried, and what happened to each is kept for the screen.
+     */
+    private final List<Size> hsPlanSize = new ArrayList<Size>();
+    private final List<Range<Integer>> hsPlanRange = new ArrayList<Range<Integer>>();
+    private int hsTry;
+    private final List<String> hsLog = new ArrayList<String>();
+    private volatile String hsOkNote;
     private GlReader glReader;
     private int sensorOrientation = 90;
     private Range<Integer> fpsRange;
@@ -408,23 +417,76 @@ final class CameraController {
         });
     }
 
-    /** 120 frames a second, fixed (not "up to"), at the smallest picture that has it, at least 1280 wide. */
+    /**
+     * 1.3.5: all the ways this phone lists for 120 frames: 1280x720 first, then other pictures at
+     * least 640 wide (smaller first); for each, a fixed 120 first, then an "up to 120" range.
+     */
     private void pickHighSpeed(StreamConfigurationMap map) {
+        hsPlanSize.clear();
+        hsPlanRange.clear();
         hsSize = null;
         hsRange = null;
         Size[] sizes = map.getHighSpeedVideoSizes();
         if (sizes == null) return;
-        for (Size sz : sizes) {
-            if (sz.getWidth() < 1280 || sz.getWidth() > 1920) continue;
-            Range<Integer>[] rs = map.getHighSpeedVideoFpsRangesFor(sz);
+        List<Size> order = new ArrayList<Size>();
+        for (Size sz : sizes) if (sz.getWidth() >= 640 && sz.getWidth() <= 1920) order.add(sz);
+        java.util.Collections.sort(order, new java.util.Comparator<Size>() {
+            public int compare(Size x, Size y) {
+                boolean hx = x.getWidth() == 1280 && x.getHeight() == 720, hy = y.getWidth() == 1280 && y.getHeight() == 720;
+                if (hx != hy) return hx ? -1 : 1;
+                return Long.compare((long) x.getWidth() * x.getHeight(), (long) y.getWidth() * y.getHeight());
+            }
+        });
+        for (Size sz : order) {
+            Range<Integer>[] rs;
+            try {
+                rs = map.getHighSpeedVideoFpsRangesFor(sz);
+            } catch (Throwable e) {
+                continue;
+            }
             if (rs == null) continue;
-            for (Range<Integer> r : rs) {
-                if (r.getUpper() != 120 || r.getLower() != 120) continue;
-                if (hsSize == null || (long) sz.getWidth() * sz.getHeight() < (long) hsSize.getWidth() * hsSize.getHeight()) {
-                    hsSize = sz;
-                    hsRange = r;
+            for (int pass = 0; pass < 2; pass++) {
+                for (Range<Integer> r : rs) {
+                    if (r.getUpper() != 120) continue;
+                    boolean fixed = r.getLower() == 120;
+                    if (fixed != (pass == 0)) continue;
+                    hsPlanSize.add(sz);
+                    hsPlanRange.add(r);
+                    break;
                 }
             }
+        }
+        if (hsPlanSize.size() > 6) {
+            hsPlanSize.subList(6, hsPlanSize.size()).clear();
+            hsPlanRange.subList(6, hsPlanRange.size()).clear();
+        }
+        if (hsTry >= hsPlanSize.size()) hsTry = 0;
+        if (!hsPlanSize.isEmpty()) {
+            hsSize = hsPlanSize.get(hsTry);
+            hsRange = hsPlanRange.get(hsTry);
+        }
+    }
+
+    private String planName() {
+        if (hsSize == null || hsRange == null) return "";
+        return hsSize.getWidth() + "×" + hsSize.getHeight() + " "
+                + (hsRange.getLower().equals(hsRange.getUpper()) ? hsRange.getUpper() + "fps 고정" : hsRange.getLower() + "~" + hsRange.getUpper() + "fps");
+    }
+
+    /** 1.3.5: what happened to each way of asking for 120 frames since the mode was turned on, one per line */
+    String highSpeedLog() {
+        synchronized (hsLog) {
+            StringBuilder b = new StringBuilder();
+            for (String l : hsLog) b.append(l).append('\n');
+            if (hsOkNote != null) b.append(hsOkNote).append('\n');
+            return b.toString().trim();
+        }
+    }
+
+    private void logTry(String line) {
+        synchronized (hsLog) {
+            hsLog.add(line);
+            while (hsLog.size() > 8) hsLog.remove(0);
         }
     }
 
@@ -444,6 +506,11 @@ final class CameraController {
     void setHighSpeed(boolean on) {
         wantHighSpeed = on;
         hsFailed = false;
+        hsTry = 0;
+        hsOkNote = null;
+        synchronized (hsLog) {
+            hsLog.clear();
+        }
     }
 
     boolean highSpeedActive() {
@@ -456,13 +523,40 @@ final class CameraController {
     }
 
     /** The fast mode did not work: back to the normal camera, and tell the screen. Camera thread. */
-    private void highSpeedFailed(final String why) {
+    private void highSpeedFailed(final String why0) {
         if (!hsActive) return;
-        hsFailed = true;
+        logTry(planName() + ": " + why0);
         if (glReader != null) {
             glReader.release();
             glReader = null;
         }
+        // 1.3.5: another size or fps range this phone lists, before giving up
+        if (hsTry + 1 < hsPlanSize.size()) {
+            hsTry++;
+            hsSize = hsPlanSize.get(hsTry);
+            hsRange = hsPlanRange.get(hsTry);
+            useHighSpeedSizes(true);
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    updateTransform();
+                }
+            });
+            CameraCaptureSession s = session;
+            session = null;
+            curPreview = null;
+            curReader = null;
+            try {
+                if (s != null) s.close();
+            } catch (Exception ignored) {
+            }
+            if (device != null) createSession();
+            return;
+        }
+        hsFailed = true;
+        int n = hsPlanSize.size();
+        final String why = (n > 1 ? "120fps 방법 " + n + "가지를 모두 거절했어요" : why0)
+                + " · 보통 최대 " + normalMaxFps() + "fps";
         useHighSpeedSizes(false);
         main.post(new Runnable() {
             @Override
@@ -517,18 +611,18 @@ final class CameraController {
                     if (h != null) h.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            if (hsActive && glReader == g && g != null && g.frames < 30) highSpeedFailed("120프레임 화면이 오지 않았어요");
+                            if (hsActive && glReader == g && g != null && g.frames < 30) highSpeedFailed("화면이 오지 않음 (" + g.frames + "장)");
                         }
                     }, 2500);
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+                    highSpeedFailed("카메라 준비(세션)를 거절");
                 }
             }, bg);
         } catch (Throwable e) {
-            highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")");
         }
     }
 
@@ -619,7 +713,8 @@ final class CameraController {
         curReader = readerSurface;
         if (hsActive) {
             try {
-                CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                boolean fixed = hsRange.getLower().equals(hsRange.getUpper());
+                CaptureRequest.Builder b = device.createCaptureRequest(fixed ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
                 b.addTarget(previewSurface);
                 b.addTarget(readerSurface);
                 b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
@@ -631,7 +726,7 @@ final class CameraController {
                         (android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession) session;
                 hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), null, bg);
             } catch (Throwable e) {
-                highSpeedFailed("이 폰이 120프레임 실시간 화면을 거절했어요");
+                highSpeedFailed("화면 요청을 거절 (" + shortErr(e) + ")");
             }
             return;
         }
@@ -647,7 +742,12 @@ final class CameraController {
             if (crop != null) b.set(CaptureRequest.SCALER_CROP_REGION, crop);
             session.setRepeatingRequest(b.build(), null, bg);
         } catch (Exception e) {
-            if (!triedFallback) {
+            if (!triedFallback && fpsRange != null && fpsRange.getUpper() > 60 && pickFps(allFps, 60) != null) {
+                // 1.3.5: a 120 range refused in the normal mode: try the best one up to 60 first
+                if (wantHighSpeed) logTry("보통 모드 " + rangeName(fpsRange) + "fps: 거절 (" + shortErr(e) + ")");
+                fpsRange = pickFps(allFps, 60);
+                startRepeating(previewSurface, readerSurface);
+            } else if (!triedFallback) {
                 // some phones refuse the fast setting: go back to the normal speed
                 triedFallback = true;
                 fpsRange = null;
@@ -910,6 +1010,9 @@ final class CameraController {
         if (dt >= 1_000_000_000L) {
             final float fps = fpsFrames * 1e9f / dt;
             final int target = hsActive ? 120 : fpsRange == null ? 30 : fpsRange.getUpper();
+            if (hsActive && hsOkNote == null && fps > 50) hsOkNote = planName() + ": 됨 (실제 " + Math.round(fps) + "fps)";
+            if (!hsActive && wantHighSpeed && hsFailed && hsOkNote == null)
+                hsOkNote = "보통 모드 " + (fpsRange == null || triedFallback ? "기본" : rangeName(fpsRange)) + "fps로 받는 중: 실제 " + Math.round(fps) + "fps";
             fpsWindowStart = ts;
             fpsFrames = 0;
             main.post(new Runnable() {
@@ -997,5 +1100,81 @@ final class CameraController {
         offX = (vw - dispW) / 2f;
         offY = (vh - dispH) / 2f;
         listener.onMapChanged();
+    }
+
+    private static String rangeName(Range<Integer> r) {
+        return r.getLower().equals(r.getUpper()) ? String.valueOf(r.getUpper()) : r.getLower() + "~" + r.getUpper();
+    }
+
+    private static String shortErr(Throwable e) {
+        String m = e.getMessage();
+        String n = e.getClass().getSimpleName();
+        if (m == null) return n;
+        m = m.replace('\n', ' ');
+        return n + ": " + (m.length() > 60 ? m.substring(0, 60) + "…" : m);
+    }
+
+    /**
+     * 1.3.5: in plain words, what fast modes this phone opens to apps like this one (every back
+     * camera): the slow-motion ("high-speed") sizes and frame rates, the normal frame rates, and how
+     * fast the picture the app reads can come at the usual sizes. For a screenshot to send.
+     */
+    static String highSpeedReport(Context c) {
+        StringBuilder b = new StringBuilder();
+        b.append("이 폰: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+                .append(" · 안드로이드 ").append(android.os.Build.VERSION.RELEASE).append('\n');
+        try {
+            CameraManager cm = (CameraManager) c.getSystemService(Context.CAMERA_SERVICE);
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+                Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
+                if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                b.append("\n[뒤 카메라 ").append(id).append("]");
+                Integer lv = ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+                String lvs = lv == null ? "?" : lv == 3 ? "LEVEL_3" : lv == 1 ? "FULL" : lv == 0 ? "LIMITED" : lv == 2 ? "LEGACY" : lv == 4 ? "EXTERNAL" : String.valueOf(lv);
+                b.append(" 지원 수준 ").append(lvs);
+                b.append('\n');
+                StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                boolean hs = false;
+                if (caps != null) for (int k : caps) if (k == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO) hs = true;
+                b.append("• 고속(슬로모션) 모드: ").append(hs ? "있음" : "다른 앱에는 안 열어 줌").append('\n');
+                if (hs && map != null) {
+                    Size[] hz = map.getHighSpeedVideoSizes();
+                    if (hz != null) for (Size sz : hz) {
+                        StringBuilder rl = new StringBuilder();
+                        Range<Integer>[] rs = map.getHighSpeedVideoFpsRangesFor(sz);
+                        if (rs != null) for (Range<Integer> r : rs) {
+                            if (rl.length() > 0) rl.append(", ");
+                            rl.append(r.getLower().equals(r.getUpper()) ? r.getUpper() + " 고정" : r.getLower() + "~" + r.getUpper());
+                        }
+                        b.append("   ").append(sz.getWidth()).append('×').append(sz.getHeight()).append(": ").append(rl).append('\n');
+                    }
+                }
+                Range<Integer>[] ae = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                StringBuilder al = new StringBuilder();
+                if (ae != null) for (Range<Integer> r : ae) {
+                    if (al.length() > 0) al.append(", ");
+                    al.append(r.getLower().equals(r.getUpper()) ? String.valueOf(r.getUpper()) : r.getLower() + "~" + r.getUpper());
+                }
+                b.append("• 보통 모드 속도(fps): ").append(al.length() == 0 ? "정보 없음" : al).append('\n');
+                if (map != null) {
+                    StringBuilder yl = new StringBuilder();
+                    for (Size sz : new Size[]{new Size(640, 480), new Size(1280, 720), new Size(1920, 1080)}) {
+                        try {
+                            long d = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, sz);
+                            if (d <= 0) continue;
+                            if (yl.length() > 0) yl.append(", ");
+                            yl.append(sz.getWidth()).append('×').append(sz.getHeight()).append(' ').append(Math.round(1e9 / d)).append("fps");
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    b.append("• 앱이 읽는 화면 최대: ").append(yl.length() == 0 ? "정보 없음" : yl).append('\n');
+                }
+            }
+        } catch (Throwable e) {
+            b.append("\n카메라 정보를 읽지 못했어요 (").append(shortErr(e)).append(")\n");
+        }
+        return b.toString().trim();
     }
 }

@@ -11,7 +11,7 @@ adb shell settings put system accelerometer_rotation 0
 adb shell settings put secure immersive_mode_confirmations confirmed
 sleep 3
 
-SHOTS="home_pitch home_bat pitch_start remote_choice set_basic set_adv set_voice set_help stats_pitch stats_bat
+SHOTS="home_pitch home_bat pitch_start remote_choice set_basic set_adv set_voice set_help hs_check stats_pitch stats_bat
 zone_pitcher zone_floor zone_catcher zone_tools live options remote viewer_addr
 bat:setup_basic bat:setup_adv bat:setup_voice bat:setup_help bat:qr bat:pitcher bat:side bat:placement bat:play bat:summary bat:aux bat:calibrate
 swing:place swing:cam swing:replay swing:compare swing:compare_over swing:compare_ref swing:list swing:ref swing:ref_done swing:help"
