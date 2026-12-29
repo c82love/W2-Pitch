@@ -266,6 +266,59 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Shot.run(this, this::runShot);
     }
 
+    /** test build only (screen check): a few made-up records so the record screens show their rows */
+    private void shotSampleRecords() {
+        if (prefs.getBoolean("shotSamples", false)) return;
+        prefs.edit().putBoolean("shotSamples", true).commit();
+        try {
+            for (int g = 0; g < 2; g++) {
+                for (int i = 0; i < 6; i++) {
+                    Game.Pitch p = new Game.Pitch();
+                    p.strike = i % 3 != 0;
+                    p.nx = 0.2f + 0.1f * i;
+                    p.ny = 0.5f;
+                    game.add(p);
+                }
+                if (g == 0) game.newGame();
+            }
+            game.save(prefs);
+            for (int i = 0; i < 2; i++) {
+                BatLog.Session x = new BatLog.Session();
+                x.when = System.currentTimeMillis() - (2 - i) * 600_000L;
+                x.thrown = 10 + i * 5;
+                x.hits = 3 + i;
+                x.early = 2;
+                x.late = 2;
+                x.misses = 3;
+                BatLog.add(prefs, x);
+            }
+            List<String> lines = swingLines();
+            for (int k = 0; k < 2; k++) {
+                SwingMath.Swing sw = new SwingMath.Swing();
+                int n = 20;
+                sw.t = new float[n];
+                sw.p = new float[n][];
+                sw.tip = new float[n][];
+                for (int f = 0; f < n; f++) {
+                    sw.t[f] = f / 30f;
+                    sw.p[f] = new float[SwingMath.JOINTS * 2];
+                    for (int c = 0; c < sw.p[f].length; c++) sw.p[f][c] = 0.3f + 0.02f * c + (c % 2 == 0 ? 0.01f * f * f / 20f : 0);
+                    sw.tip[f] = new float[]{Float.NaN, Float.NaN};
+                }
+                sw.start = 4;
+                sw.contact = 14;
+                sw.end = 19;
+                sw.autoStart = 4;
+                sw.autoContact = 14;
+                sw.fps = 30;
+                sw.when = System.currentTimeMillis() - (2 - k) * 300_000L;
+                lines.add(SwingMath.toLine(sw));
+            }
+            writeSwingLines(lines);
+        } catch (Exception ignored) {
+        }
+    }
+
     /** test build only (screen check): opens one screen by name */
     private void runShot(String n) {
         if (n.startsWith("bat:")) {
@@ -285,8 +338,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "set_adv": setTab = 1; showSettings(false); break;
             case "set_voice": setTab = 2; showSettings(false); break;
             case "set_help": setTab = 0; showSettings(false); showSettingsHelp(); break;
-            case "stats_pitch": statsTab = 0; showStats(); break;
-            case "stats_bat": statsTab = 1; showStats(); break;
+            case "stats_pitch": shotSampleRecords(); statsTab = 0; showStats(); break;
+            case "stats_bat": shotSampleRecords(); statsTab = 1; showStats(); break;
+            case "stats_swing": shotSampleRecords(); statsTab = 2; showStats(); break;
             case "zone_pitcher": case "zone_floor": case "zone_catcher":
                 prefs.edit().putString("cam", n.substring(5)).commit();
                 cam = n.substring(5);
