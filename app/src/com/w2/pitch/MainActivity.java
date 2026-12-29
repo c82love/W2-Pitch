@@ -1099,6 +1099,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             });
             hsCheck.setContentDescription("고속 지원 확인");
+            // two short lines in the narrow cell, not "고속 확/인"
+            hsCheck.setText("고속\n확인");
+            hsCheck.setSingleLine(false);
+            hsCheck.setMaxLines(2);
+            hsCheck.setTextSize(12);
+            hsCheck.setLineSpacing(0, 1f);
             cells.add(optCell("카메라 속도", new String[]{"보통", "120fps"}, new Opt() {
                 public int get() {
                     return hs120 ? 1 : 0;
