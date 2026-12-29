@@ -49,6 +49,8 @@ final class Voice {
     /** longest recording, and the biggest file taken from the phone */
     static final int MAX_REC_MS = 5000;
     static final long MAX_FILE = 4L * 1024 * 1024;
+    /** 1.3.0: longest sound taken from the phone, and the most of any sound that is played */
+    static final int MAX_PLAY_MS = 8000;
 
     private final Context ctx;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -186,6 +188,17 @@ final class Voice {
                 mp.prepare();
                 mp.start();
                 wordPlayer = mp;
+                final MediaPlayer started = mp;
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        // 1.3.0: a long file stops after 8 seconds and the next word goes on
+                        if (g == gen && wordPlayer == started) {
+                            releaseWordPlayer();
+                            step(g, i + 1);
+                        }
+                    }
+                }, MAX_PLAY_MS);
                 return;
             } catch (Exception e) {
                 // a broken file: the phone's voice says the word instead
@@ -249,6 +262,19 @@ final class Voice {
                 mp.prepare();
                 mp.start();
                 fxPlayer = mp;
+                final MediaPlayer started = mp;
+                ui.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (fxPlayer == started) {
+                            try {
+                                started.release();
+                            } catch (RuntimeException ignored) {
+                            }
+                            fxPlayer = null;
+                        }
+                    }
+                }, MAX_PLAY_MS);
                 return true;
             } catch (Exception e) {
                 // fall back to the app's own sound below
@@ -378,9 +404,14 @@ final class Voice {
                 out.close();
                 in.close();
             }
-            if (!playable(tmp)) {
+            int ms = durationMs(tmp);
+            if (ms <= 0) {
                 tmp.delete();
                 return "이 폰에서 재생할 수 없는 파일이에요 (mp3, m4a, wav, ogg를 써 주세요)";
+            }
+            if (ms > MAX_PLAY_MS) {
+                tmp.delete();
+                return "8초보다 짧은 소리 파일만 넣을 수 있어요 (이 파일은 " + Math.round(ms / 1000f) + "초)";
             }
             File f = file(key);
             f.delete();
@@ -394,13 +425,18 @@ final class Voice {
     }
 
     private static boolean playable(File f) {
+        return durationMs(f) > 0;
+    }
+
+    /** length of a sound file in ms, 0 when the phone can't play it */
+    private static int durationMs(File f) {
         MediaPlayer mp = new MediaPlayer();
         try {
             mp.setDataSource(f.getPath());
             mp.prepare();
-            return mp.getDuration() > 0;
+            return Math.max(0, mp.getDuration());
         } catch (Exception e) {
-            return false;
+            return 0;
         } finally {
             mp.release();
         }

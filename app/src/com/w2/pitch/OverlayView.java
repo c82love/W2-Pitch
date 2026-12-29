@@ -374,9 +374,12 @@ final class OverlayView extends View {
         stroke.setColor(0xFFE8EDF3);
         stroke.setStrokeWidth(Ui.dp(2));
         c.drawPath(pl, stroke);
-        float ty = bot + Ui.dp(16);
-        if (ty > getHeight() - Ui.dp(4)) ty = top - Ui.dp(8);
-        tag(c, "홈플레이트를 여기에 맞춰요", cx - Ui.dp(70), ty, Ui.TEXT);
+        // a short name beside the plate (the zone already has its own labels above it)
+        RectF pb = new RectF();
+        pl.computeBounds(pb, true);
+        float tx = pb.right + Ui.dp(6);
+        if (tx > getWidth() - Ui.dp(70)) tx = pb.left - Ui.dp(66);
+        tag(c, "플레이트", tx, pb.centerY() + Ui.dp(4), Ui.TEXT);
     }
 
     /** Saved glove heights: where the top and bottom of the zone are at the catch spot. */

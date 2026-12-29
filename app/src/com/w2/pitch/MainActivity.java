@@ -1357,10 +1357,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
         String ratio = total > 0 ? Math.round(strikes * 100f / total) + "%" : "-";
         LinearLayout cards = Ui.vbox(this);
-        cards.addView(Ui.row(this, 10, statCard("던진 공", String.valueOf(total), Ui.TEXT),
-                statCard("스트라이크 비율", ratio, Ui.YELLOW)));
-        cards.addView(Ui.row(this, 10, statCard("삼진", String.valueOf(k), Ui.RED),
-                statCard("볼넷", String.valueOf(bb), Ui.GREEN)), Ui.lpTop(-1, -2, 10));
+        // 1.3.0: the four numbers in one row (two rows of two made the page longer than the screen)
+        cards.addView(Ui.row(this, 8, statCard("던진 공", String.valueOf(total), Ui.TEXT),
+                statCard("스트 비율", ratio, Ui.YELLOW), statCard("삼진", String.valueOf(k), Ui.RED),
+                statCard("볼넷", String.valueOf(bb), Ui.GREEN)));
         cards.addView(Ui.text(this, "타석 결과", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         TextView res = Ui.text(this, "", 13, Ui.TEXT, false);
         res.setLineSpacing(Ui.dp(4), 1f);
@@ -1421,18 +1421,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
         body.addView(header);
         if (land) {
+            // 1.3.0: lying down, the buttons go under the numbers (left) so the page fits the screen
+            cards.addView(buttons, Ui.lpTop(-1, -2, 14));
+            cards.addView(clear, Ui.lpTop(-1, -2, 2));
             LinearLayout mid = new LinearLayout(this);
             mid.addView(cards, new LinearLayout.LayoutParams(0, -2, 1));
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(Ui.dp(320), -2);
-            cp.leftMargin = Ui.dp(20);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(Ui.dp(300), -2);
+            cp.leftMargin = Ui.dp(16);
             mid.addView(chartBox, cp);
-            body.addView(mid, Ui.lpTop(-1, -2, 14));
+            body.addView(mid, Ui.lpTop(-1, -2, 12));
         } else {
-            body.addView(cards, Ui.lpTop(-1, -2, 16));
-            body.addView(chartBox, Ui.lpTop(-1, -2, 16));
+            body.addView(cards, Ui.lpTop(-1, -2, 12));
+            body.addView(chartBox, Ui.lpTop(-1, -2, 12));
+            body.addView(buttons, Ui.lpTop(-1, -2, 12));
+            body.addView(clear, Ui.lpTop(-1, -2, 2));
         }
-        body.addView(buttons, Ui.lpTop(-1, -2, 16));
-        body.addView(clear, Ui.lpTop(-1, -2, 4));
         setScreen(scroll(body, false));
     }
 
@@ -1467,10 +1470,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private View statCard(String label, String value, int color) {
         LinearLayout c = Ui.vbox(this);
-        c.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
+        c.setPadding(Ui.dp(10), Ui.dp(10), Ui.dp(8), Ui.dp(10));
         c.setBackground(Ui.round(Ui.PANEL, 0, 14, 0));
-        c.addView(Ui.text(this, label, 12, Ui.SUB, false));
-        TextView v = Ui.text(this, value, 28, color, true);
+        TextView lt = Ui.text(this, label, 12, Ui.SUB, false);
+        lt.setSingleLine(true);
+        c.addView(lt);
+        TextView v = Ui.text(this, value, 24, color, true);
+        v.setSingleLine(true);
         v.setIncludeFontPadding(false);
         c.addView(v, Ui.lpTop(-2, -2, 4));
         return c;
@@ -2037,23 +2043,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
-        // 1.3.0 플레이트 보이기: a home plate drawn where it shows from this camera spot (only a drawing)
+        // 1.3.0 플레이트 보이기: a home plate drawn where it shows from this camera spot (only a drawing).
+        // One toggle button beside 처음 위치로, so the panel fits without scrolling.
         final boolean plateOn = prefs.getBoolean("plate_show", true);
-        p.addView(Ui.cell(this, "플레이트 보이기 (폰 자리 맞추기용)",
-                Ui.choice(this, "켬", plateOn, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        setPlateShow(true);
-                    }
-                }),
-                Ui.choice(this, "끔", !plateOn, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        setPlateShow(false);
-                    }
-                })), Ui.lpTop(-1, -2, 12));
-        p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 10));
-        p.addView(Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
+        Button plateB = Ui.choice(this, plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔", plateOn, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPlateShow(!prefs.getBoolean("plate_show", true));
+            }
+        });
+        plateB.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (plateOn ? "켬" : "끔"));
+        Button resetB = Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 zone = null;
@@ -2063,7 +2063,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 ensureZone();
                 overlay.invalidate();
             }
-        }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
+        });
+        p.addView(Ui.row(this, 6, plateB, resetB), Ui.lpTop(-1, Ui.dp(Ui.H), 10));
+        p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         return p;
     }
 
@@ -2549,6 +2551,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             });
             bs[i].setTextSize(13);
+            Ui.fit(bs[i]); // 1.3.0: "120fps", "다시 맞추기" in a narrow column: two lines / smaller, not "다시…"
         }
         p.addView(Ui.row(this, 6, bs), Ui.lpTop(-1, Ui.dp(Ui.H), 4));
         if (hint != null) p.addView(Ui.text(this, hint, 11, Ui.SUB, false), Ui.lpTop(-1, -2, 3));
@@ -3051,7 +3054,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         pitchBig.setIncludeFontPadding(false);
         pr.addView(pitchBig, new LinearLayout.LayoutParams(-2, -2));
         totalsText = Ui.text(this, "", 12, Ui.SUB2, false);
-        totalsText.setSingleLine(true);
+        totalsText.setSingleLine(false); // 1.3.0: lying down the board is narrow, so up to two lines
+        totalsText.setMaxLines(2);
         totalsText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1);
         tlp.leftMargin = Ui.dp(10);

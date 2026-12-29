@@ -64,7 +64,7 @@ final class VoicePanel {
         }
         box.addView(Ui.grid(a, 2, top, null, 8));
 
-        TextView hint = Ui.text(a, "단어마다 내 목소리로 녹음하거나 소리 파일을 넣을 수 있어요. 넣은 소리는 이 폰 안에만 저장돼요. "
+        TextView hint = Ui.text(a, "단어마다 내 목소리로 녹음하거나 소리 파일을 넣을 수 있어요. 넣은 소리는 이 폰 안에만 저장돼요. 파일은 mp3·m4a·wav·ogg, 8초·4MB까지예요. "
                 + "아무것도 안 넣으면 폰 목소리가 읽어요.", 12, Ui.SUB, false);
         box.addView(hint, Ui.lpTop(-1, -2, 10));
 

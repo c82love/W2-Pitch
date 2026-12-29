@@ -501,14 +501,15 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private LinearLayout topBar(String title) {
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
-        top.addView(Ui.roundIcon(this, Icon.HOME, "홈으로", v -> finish()), new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)));
+        int ib = land() ? 44 : 48; // 1.3.0: lying down the bar is a little lower so the page fits
+        top.setPadding(Ui.dp(8), Ui.dp(land() ? 2 : 6), Ui.dp(8), Ui.dp(land() ? 2 : 6));
+        top.addView(Ui.roundIcon(this, Icon.HOME, "홈으로", v -> finish()), new LinearLayout.LayoutParams(Ui.dp(ib), Ui.dp(ib)));
         TextView tt = Ui.text(this, title, 16, Ui.TEXT, true);
         tt.setSingleLine(true);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
         tp.leftMargin = Ui.dp(10);
         top.addView(tt, tp);
-        top.addView(Ui.roundIcon(this, Icon.INFO, "스윙 연습 설명", v -> showHelp()), new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)));
+        top.addView(Ui.roundIcon(this, Icon.INFO, "스윙 연습 설명", v -> showHelp()), new LinearLayout.LayoutParams(Ui.dp(ib), Ui.dp(ib)));
         return top;
     }
 
@@ -532,6 +533,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return c;
     }
 
+    /** tag of the main buttons that go under the left column when lying down */
+    private static final String MAIN = "w2main";
+
+    private static View main(View v) {
+        v.setTag(MAIN);
+        return v;
+    }
+
     /** screen body: portrait = one column; landscape = left and right columns */
     private View frame(String title, View left, View right, boolean scrollRight) {
         LinearLayout outer = Ui.vbox(this);
@@ -541,6 +550,20 @@ public class SwingActivity extends Activity implements CameraController.Listener
         body.setPadding(Ui.dp(12), 0, Ui.dp(12), Ui.dp(10));
         if (land()) {
             body.setOrientation(LinearLayout.HORIZONTAL);
+            // 1.3.0: lying down, the main buttons at the end of the right column go under the left
+            // column instead, so the right column fits the screen without scrolling
+            if (right instanceof LinearLayout && left instanceof LinearLayout) {
+                LinearLayout rl = (LinearLayout) right;
+                int k = rl.getChildCount();
+                while (k > 0 && MAIN.equals(rl.getChildAt(k - 1).getTag())) k--;
+                java.util.List<View> moved = new java.util.ArrayList<>();
+                while (rl.getChildCount() > k) {
+                    View m = rl.getChildAt(k);
+                    rl.removeViewAt(k);
+                    moved.add(m);
+                }
+                for (View m : moved) ((LinearLayout) left).addView(m, m.getLayoutParams()); // same size and gap as before
+            }
             body.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
             View r = right;
             if (scrollRight) {
@@ -549,7 +572,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 sv.addView(right);
                 r = sv;
             }
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Ui.dp(320), -1);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Ui.dp(340), -1);
             rp.leftMargin = Ui.dp(12);
             body.addView(r, rp);
         } else {
@@ -590,7 +613,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             save();
             show(S_PLACE);
         }), Ui.lpTop(-1, -2, 8));
-        right.addView(Ui.longButton(this, "다음: 카메라 보기", false, v -> show(S_CAM)), Ui.lpTop(-1, -2, 12));
+        right.addView(main(Ui.longButton(this, "다음: 카메라 보기", false, v -> show(S_CAM))), Ui.lpTop(-1, -2, 12));
         return frame("스윙 연습: 폰 놓기", left, right, true);
     }
 
@@ -706,7 +729,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         LinearLayout bar = Ui.vbox(this);
         bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
         bar.setPadding(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(8));
-        bar.addView(Ui.text(this, "점선 사람 안에 서서 준비 자세로 1초 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 오늘 한 스윙 " + today.size() + "번.",
+        bar.addView(Ui.text(this, "회색 사람 그림에 몸을 맞춰 서서 준비 자세로 1초 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 오늘 한 스윙 " + today.size() + "번.",
                 12, Ui.TEXT, false));
         Button colorB = Ui.secondary(this, tracker.hasColor() ? "배트 색 다시 잡기" : "배트 색 잡기", v -> {
             pickColorNext = true;
@@ -752,20 +775,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float ox = camera.offX, oy = camera.offY, w = camera.dispW, h = camera.dispH;
             float unit = 0.5f * h, cx = ox + w / 2, top = oy + 0.10f * h;
             float sg = rhb ? 1 : -1;
-            // guide person (dashed)
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Ui.dp(3));
-            p.setColor(0xAA9AA6B5);
-            p.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
-            for (int[] b : SwingMath.BONES) {
-                float[] a = GUIDE[b[0]], d = GUIDE[b[1]];
-                c.drawLine(cx + (a[0] - 1) * unit * sg, top + (a[1] - .35f) * unit, cx + (d[0] - 1) * unit * sg, top + (d[1] - .35f) * unit, p);
-            }
-            float hx = cx + (GUIDE[0][0] - 1) * unit * sg, hy = top + (GUIDE[0][1] - .35f) * unit;
-            c.drawCircle(hx, hy, .07f * unit, p);
-            float bx = cx + (GUIDE[5][0] - 1) * unit * sg, byy = top + (GUIDE[5][1] - .35f) * unit;
-            c.drawLine(bx, byy, bx - .15f * unit * sg, byy - .55f * unit, p);
-            p.setPathEffect(null);
+            // guide person: the same see-through batter as TV batting (BatterFigure), squeezed
+            // sideways a little because the phone looks from the front diagonal (about 45 degrees).
+            // Chest toward the phone, hands and bat toward the catcher side.
+            float floorY = top + (1.85f - .35f) * unit, H = 1.5f * unit;
+            int sv = c.save();
+            c.scale(0.78f, 1f, cx, floorY);
+            BatterFigure.draw(c, cx, floorY, H, rhb ? -1 : 1, true, 130);
+            c.restoreToCount(sv);
             // home plate on the floor in front of the feet, as seen from the front diagonal
             if (plateOn) {
                 float pcx = 1 - sg * .02f, pcy = 1.98f, wx = .30f, dy = .07f;
@@ -948,7 +965,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         left.addView(Ui.text(this, "파랑: 배트 끝(준비) · 노랑: 맞는 구간 · 빨강: 마무리 · 초록: 손 · 노란 점선: 처음 머리 자리", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
         LinearLayout right = Ui.vbox(this);
-        right.addView(metrics(s, !land()));
+        right.addView(metrics(s, true));
         right.addView(adjust(s), Ui.lpTop(-1, -2, 6));
         Button star = Ui.secondary(this, isBest(s) ? "⭐ 최고 스윙이에요" : "⭐ 최고 스윙으로 저장", v -> {
             if (s.ref) return;
@@ -963,7 +980,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         r.addView(star, Ui.weight(1, 0));
         r.addView(cmp, Ui.weight(1, 6));
         if (!s.ref) right.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
-        right.addView(Ui.longButton(this, "다시 스윙하기", false, v -> show(S_CAM)), Ui.lpTop(-1, -2, 8));
+        right.addView(main(Ui.longButton(this, "다시 스윙하기", false, v -> show(S_CAM))), Ui.lpTop(-1, -2, 8));
         return frame("느린 다시보기", left, right, true);
     }
 
@@ -1131,7 +1148,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         SwingMath.Result mm = SwingMath.measure(main), mo = SwingMath.measure(other);
         String times = String.format(Locale.US, "스윙 시간(시작→맞는 순간): %s %.2f초 · 방금 %.2f초",
                 compareRef ? "기준" : "최고", mm.swingTime, mo.swingTime);
-        right.addView(hint("두 스윙의 시작과 맞는 순간을 맞춰서 같이 재생해요. 스윙이 더 빠르거나 느려도 같은 단계끼리 보여요. "
+        right.addView(hint(land() && overlayMode ? "시작과 맞는 순간을 맞춰 같이 재생해요. " + times
+                : "두 스윙의 시작과 맞는 순간을 맞춰서 같이 재생해요. 스윙이 더 빠르거나 느려도 같은 단계끼리 보여요. "
                 + "몸 크기는 어깨~엉덩이 길이로 맞췄어요. " + times), Ui.lpTop(-1, -2, 8));
         if (compareRef) {
             String flip = ref.rhb != rhb ? " 영상 속 타자가 " + (ref.rhb ? "우타" : "좌타") + "라서 좌우를 뒤집었어요." : "";
@@ -1190,8 +1208,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
             b.setTextSize(12);
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
             b.setAllCaps(false);
+            b.setSingleLine(false); // 1.3.0: two or three lines, not cut with "…"
+            b.setMaxLines(3);
+            b.setLineSpacing(0, 1.05f);
             b.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(12), Ui.dp(6));
-            list.addView(b, Ui.lpTop(-1, Ui.dp(60), 6));
+            list.addView(b, Ui.lpTop(-1, -2, 6));
+            b.setMinHeight(Ui.dp(60));
         }
         if (today.isEmpty()) list.addView(Ui.text(this, "오늘은 아직 스윙이 없어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         if (best != null && !today.isEmpty() && !containsBest()) {
@@ -1253,7 +1275,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
             right.addView(req);
             right.addView(hint("영상은 이 폰 안에만 두고, 앱이나 인터넷으로 올라가지 않아요. 뽑은 뼈대만 이 앱 안에 저장해요."), Ui.lpTop(-1, -2, 8));
-            right.addView(Ui.longButton(this, "폰에서 영상 고르기", false, v -> pickVideo()), Ui.lpTop(-1, -2, 10));
+            right.addView(main(Ui.longButton(this, "폰에서 영상 고르기", false, v -> pickVideo())), Ui.lpTop(-1, -2, 10));
         } else {
             startPlayback(ref);
             FrameLayout box = new FrameLayout(this);
@@ -1296,8 +1318,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
             hand.addView(Ui.text(this, angle, 12, ac, false), Ui.lpTop(-1, -2, 4));
             right.addView(hand);
             right.addView(adjust(ref), Ui.lpTop(-1, -2, 6));
-            right.addView(hint("손이 가장 빨라지는 때를 맞는 순간으로, 거기서 거꾸로 가며 손이 멈춰 있던 마지막 때를 시작으로 잡아요. "
-                    + "앞의 기다리는 시간과 편집으로 끊긴 부분은 빼요."), Ui.lpTop(-1, -2, 6));
+            if (!land()) // lying down there is no room; the same words are in the ⓘ help
+                right.addView(hint("손이 가장 빨라지는 때를 맞는 순간으로, 거기서 거꾸로 가며 손이 멈춰 있던 마지막 때를 시작으로 잡아요. "
+                        + "앞의 기다리는 시간과 편집으로 끊긴 부분은 빼요."), Ui.lpTop(-1, -2, 6));
             LinearLayout r = new LinearLayout(this);
             r.addView(Ui.secondary(this, "다른 영상으로", v -> pickVideo()), Ui.weight(1, 0));
             r.addView(Ui.secondary(this, "지우기", v -> {
@@ -1306,11 +1329,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 extractMsg = null;
                 show(S_REF);
             }), Ui.weight(1, 6));
-            right.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
-            right.addView(Ui.longButton(this, "기준 영상과 비교", false, v -> {
+            right.addView(main(r), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            right.addView(main(Ui.longButton(this, "기준 영상과 비교", false, v -> {
                 compareRef = true;
                 show(S_COMPARE);
-            }), Ui.lpTop(-1, -2, 8));
+            })), Ui.lpTop(-1, -2, 8));
         }
         return frame("기준 영상", left, right, true);
     }

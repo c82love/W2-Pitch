@@ -246,8 +246,10 @@ final class Ui {
         }
         if (v instanceof Button) {
             Button b = (Button) v;
-            b.setSingleLine(true);
-            b.setMaxLines(1);
+            if (b.getMaxLines() < 2) { // 1.3.0: a settings button made two-line by fit() stays two-line
+                b.setSingleLine(true);
+                b.setMaxLines(1);
+            }
             b.setEllipsize(android.text.TextUtils.TruncateAt.END);
             if (b.getMinHeight() < dp(H)) {
                 b.setMinHeight(dp(H));
@@ -324,6 +326,7 @@ final class Ui {
         for (int i = 0; i < buttons.length; i++) {
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
             if (i > 0) p.leftMargin = dp(5);
+            if (buttons[i] instanceof TextView) fit((TextView) buttons[i]);
             r.addView(buttons[i], p);
         }
         v.addView(r, lpTop(-1, dp(H), 4));
@@ -331,6 +334,25 @@ final class Ui {
     }
 
     static final String CELL = "w2cell";
+
+    /**
+     * 1.3.0: a button whose words don't fit (3 buttons in a narrow cell, lying down: "투수 뒤",
+     * "120프레임 (시험)") goes to two lines and then a smaller size (down to 10sp) instead of "투수…".
+     */
+    static void fit(TextView b) {
+        float sp = b.getTextSize() / b.getResources().getDisplayMetrics().scaledDensity;
+        int max = Math.max(11, Math.round(sp));
+        b.setSingleLine(false);
+        b.setMaxLines(2);
+        b.setLineSpacing(0, 0.92f);
+        b.setPadding(dp(3), 0, dp(3), 0);
+        try {
+            TextView.class.getMethod("setAutoSizeTextTypeUniformWithConfiguration", int.class, int.class, int.class, int.class)
+                    .invoke(b, 10, max, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        } catch (Exception ignored) {
+            // older phones: the words just wrap to two lines
+        }
+    }
 
     /**
      * 1.2.1: settings grid fills the screen. When the cells leave empty space below, each cell becomes
