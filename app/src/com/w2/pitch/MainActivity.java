@@ -809,8 +809,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             int w = Math.min(getResources().getDisplayMetrics().widthPixels - Ui.dp(24), Ui.dp(460));
             d.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
             // 1.3.3: sit low on the screen so the title and version at the top stay visible
-            d.getWindow().setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            boolean wide = getResources().getDisplayMetrics().widthPixels > getResources().getDisplayMetrics().heightPixels;
+            d.getWindow().setGravity(Gravity.BOTTOM | (wide ? Gravity.END : Gravity.CENTER_HORIZONTAL));
             d.getWindow().getAttributes().y = Ui.dp(12);
+            if (wide) d.getWindow().getAttributes().x = Ui.dp(16);
         }
         return d;
     }
@@ -1645,6 +1647,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             f.delete();
             return;
         }
+        File dir = f.getParentFile();
+        if (dir != null) dir.mkdirs();
         try (java.io.OutputStreamWriter w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), "UTF-8")) {
             for (String l : lines) w.write(l + "\n");
         } catch (Exception ignored) {

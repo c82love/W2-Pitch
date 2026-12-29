@@ -361,10 +361,20 @@ final class OverlayView extends View {
             ys[i] = horizon + camH * F / depth;
         }
         // keep it on the picture and under the zone
-        float top = Float.MAX_VALUE, bot = -Float.MAX_VALUE;
-        for (float y : ys) {
-            top = Math.min(top, y);
-            bot = Math.max(bot, y);
+        float top = Float.MAX_VALUE, bot = -Float.MAX_VALUE, left = Float.MAX_VALUE, right = -Float.MAX_VALUE;
+        for (int i = 0; i < 5; i++) {
+            top = Math.min(top, ys[i]);
+            bot = Math.max(bot, ys[i]);
+            left = Math.min(left, xs[i]);
+            right = Math.max(right, xs[i]);
+        }
+        // from far away (behind the pitcher) the plate is almost a line: open it up a little so the
+        // five-sided shape can still be seen (the width and where it sits stay true)
+        float minH = 0.28f * (right - left);
+        if (bot - top < minH && bot > top) {
+            float k = minH / (bot - top);
+            for (int i = 0; i < 5; i++) ys[i] = top + (ys[i] - top) * k;
+            bot = top + minH;
         }
         float minTop = z.bottom + Ui.dp(4), maxB = getHeight() - Ui.dp(6);
         if (top < minTop) {
