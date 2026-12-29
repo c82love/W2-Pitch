@@ -47,6 +47,10 @@ final class GlReader {
     private FloatBuffer quad;
     private volatile boolean closed;
     volatile long frames;
+    /** 1.3.7: called after each frame was handed on (the video decoder then sends the next) */
+    volatile Runnable onDone;
+    /** 1.3.7: time one frame takes here (reading it + the ball finder), smoothed, in ms */
+    volatile float workMs;
     /**
      * 1.3.6: the phone's fast mode takes one picture of each kind only (one for the screen, one for
      * a video recorder). Two screen pictures were refused ("must have different type"), so the camera
@@ -202,6 +206,7 @@ final class GlReader {
 
     private void frame() {
         if (closed || st == null) return;
+        long t0 = System.nanoTime();
         try {
             st.updateTexImage();
             st.getTransformMatrix(mat);
@@ -225,6 +230,10 @@ final class GlReader {
         } catch (Throwable ignored) {
             // a bad frame is skipped; the camera side notices if no frames come at all
         }
+        float ms = (System.nanoTime() - t0) / 1e6f;
+        workMs = workMs == 0 ? ms : workMs * 0.95f + ms * 0.05f;
+        Runnable d = onDone;
+        if (d != null) d.run();
     }
 
     /** the same camera picture on the app's camera view */

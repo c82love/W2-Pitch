@@ -14,6 +14,8 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
@@ -120,6 +122,43 @@ final class CameraController {
     private final List<String> hsLog = new ArrayList<String>();
     private volatile String hsOkNote;
     private GlReader glReader;
+    /**
+     * 1.3.7: two roads for the fast mode. The screen kind of picture got only a quarter of the frames
+     * on the S25+ (120 asked, 30 arrived), so the video recorder road (CodecPipe) comes first; the
+     * 1.3.6 screen road stays as the last try.
+     */
+    static final int M_CODEC = 0, M_GL = 1;
+    private final List<Integer> hsPlanMethod = new ArrayList<Integer>();
+    private int hsMethod = M_CODEC;
+    private CodecPipe codec;
+    /** screen check only: the normal camera through the video recorder road */
+    static volatile boolean debugCodec;
+    // 1.3.7: frames the camera made (from its own reports) and frames the app looked at
+    private long camWinStart;
+    private int camFrames;
+    private volatile float camFps, procFps;
+    private long lastProcTs;
+    private int lostWin;
+    private volatile int lostPerSec;
+    private volatile long lostTotal;
+    private final CameraCaptureSession.CaptureCallback camCount = new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult res) {
+            Long ts = res.get(CaptureResult.SENSOR_TIMESTAMP);
+            if (ts == null) return;
+            if (camWinStart == 0 || ts < camWinStart) {
+                camWinStart = ts;
+                camFrames = 0;
+            }
+            camFrames++;
+            long dt = ts - camWinStart;
+            if (dt >= 1_000_000_000L) {
+                camFps = camFrames * 1e9f / dt;
+                camWinStart = ts;
+                camFrames = 0;
+            }
+        }
+    };
     private int sensorOrientation = 90;
     private Range<Integer> fpsRange;
     private boolean triedFallback;
@@ -283,6 +322,8 @@ final class CameraController {
         final HandlerThread t = thread;
         final GlReader g = glReader;
         glReader = null;
+        if (codec != null) codec.release();
+        codec = null;
         session = null;
         device = null;
         reader = null;
@@ -461,21 +502,35 @@ final class CameraController {
                 }
             }
         }
-        if (hsPlanSize.size() > 8) {
-            hsPlanSize.subList(8, hsPlanSize.size()).clear();
-            hsPlanRange.subList(8, hsPlanRange.size()).clear();
+        // 1.3.7: the video recorder road for the best few first, then the 1.3.6 screen road
+        List<Size> bs = new ArrayList<Size>(hsPlanSize);
+        List<Range<Integer>> br = new ArrayList<Range<Integer>>(hsPlanRange);
+        hsPlanSize.clear();
+        hsPlanRange.clear();
+        hsPlanMethod.clear();
+        for (int i = 0; i < bs.size() && i < 5; i++) {
+            hsPlanSize.add(bs.get(i));
+            hsPlanRange.add(br.get(i));
+            hsPlanMethod.add(M_CODEC);
+        }
+        for (int i = 0; i < bs.size() && i < 3; i++) {
+            hsPlanSize.add(bs.get(i));
+            hsPlanRange.add(br.get(i));
+            hsPlanMethod.add(M_GL);
         }
         if (hsTry >= hsPlanSize.size()) hsTry = 0;
         if (!hsPlanSize.isEmpty()) {
             hsSize = hsPlanSize.get(hsTry);
             hsRange = hsPlanRange.get(hsTry);
+            hsMethod = hsPlanMethod.get(hsTry);
         }
     }
 
     private String planName() {
         if (hsSize == null || hsRange == null) return "";
         return hsSize.getWidth() + "×" + hsSize.getHeight() + " "
-                + (hsRange.getLower().equals(hsRange.getUpper()) ? hsRange.getUpper() + "fps 고정" : hsRange.getLower() + "~" + hsRange.getUpper() + "fps");
+                + (hsRange.getLower().equals(hsRange.getUpper()) ? hsRange.getUpper() + "fps 고정" : hsRange.getLower() + "~" + hsRange.getUpper() + "fps")
+                + (hsMethod == M_CODEC ? " · 녹화 통로" : " · 화면 통로");
     }
 
     /** 1.3.5: what happened to each way of asking for 120 frames since the mode was turned on, one per line */
@@ -484,6 +539,7 @@ final class CameraController {
             StringBuilder b = new StringBuilder();
             for (String l : hsLog) b.append(l).append('\n');
             if (hsOkNote != null) b.append(hsOkNote).append('\n');
+            if (hsActive || wantHighSpeed) b.append(speedLine()).append('\n');
             return b.toString().trim();
         }
     }
@@ -542,6 +598,11 @@ final class CameraController {
     private void highSpeedFailed(final String why0) {
         if (!hsActive) return;
         logTry(planName() + ": " + why0);
+        hsOkNote = null;
+        if (codec != null) {
+            codec.release();
+            codec = null;
+        }
         if (glReader != null) {
             glReader.release();
             glReader = null;
@@ -551,6 +612,7 @@ final class CameraController {
             hsTry++;
             hsSize = hsPlanSize.get(hsTry);
             hsRange = hsPlanRange.get(hsTry);
+            hsMethod = hsPlanMethod.get(hsTry);
             useHighSpeedSizes(true);
             main.post(new Runnable() {
                 @Override
@@ -593,6 +655,11 @@ final class CameraController {
     }
 
     private void createHighSpeedSession() {
+        resetCounts();
+        if (hsMethod == M_CODEC) {
+            createHighSpeedCodecSession();
+            return;
+        }
         try {
             SurfaceTexture st = tv.getSurfaceTexture();
             if (st == null || device == null) return;
@@ -644,6 +711,118 @@ final class CameraController {
         }
     }
 
+    /**
+     * 1.3.7: the camera's picture for the screen (it may come slower) plus the video recorder's
+     * picture (every frame), which CodecPipe opens again for the ball finder.
+     */
+    private void createHighSpeedCodecSession() {
+        try {
+            SurfaceTexture st = tv.getSurfaceTexture();
+            if (st == null || device == null) return;
+            st.setDefaultBufferSize(hsSize.getWidth(), hsSize.getHeight());
+            final Surface previewSurface = new Surface(st);
+            if (codec != null) codec.release();
+            codec = null;
+            if (glReader != null) glReader.release();
+            glReader = new GlReader(analysisSize.getWidth(), analysisSize.getHeight(), new GlReader.FrameSink() {
+                @Override
+                public void onGlFrame(BallDetector.Plane[] planes, int w, int h, long ts) {
+                    lastFrameTs = ts;
+                    countFps(ts);
+                    listener.onGlFrame(planes, w, h, ts);
+                }
+            });
+            final Surface glSurface = glReader.start(hsSize.getWidth(), hsSize.getHeight());
+            if (glSurface == null) {
+                highSpeedFailed("그래픽 처리를 준비하지 못했어요");
+                return;
+            }
+            final CodecPipe cp = new CodecPipe();
+            codec = cp;
+            glReader.onDone = new Runnable() {
+                @Override
+                public void run() {
+                    cp.frameDone();
+                }
+            };
+            final Handler hb = bg;
+            String[] why = new String[1];
+            final Surface encSurface = cp.start(hsSize.getWidth(), hsSize.getHeight(), hsRange.getUpper(), glSurface, new CodecPipe.Fail() {
+                @Override
+                public void onCodecFail(final String w) {
+                    if (hb != null) hb.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (codec == cp && hsActive) highSpeedFailed(w);
+                        }
+                    });
+                }
+            }, why);
+            if (encSurface == null) {
+                codec = null;
+                highSpeedFailed(why[0] == null ? "영상 압축기 준비 실패" : why[0]);
+                return;
+            }
+            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(previewSurface, encSurface), new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession s) {
+                    if (!running || device == null) {
+                        s.close();
+                        return;
+                    }
+                    session = s;
+                    startRepeating(previewSurface, encSurface);
+                    final GlReader g = glReader;
+                    final Handler h = bg;
+                    if (h != null) h.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (hsActive && codec == cp && glReader == g && g != null && g.frames < 30)
+                                highSpeedFailed("화면이 오지 않음 (압축 " + cp.encoded + "장, 처리 " + g.frames + "장)");
+                        }
+                    }, 3000);
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession s) {
+                    highSpeedFailed("카메라 준비(세션)를 거절");
+                }
+            }, bg);
+        } catch (Throwable e) {
+            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")");
+        }
+    }
+
+    private void resetCounts() {
+        camWinStart = 0;
+        camFrames = 0;
+        camFps = 0;
+        procFps = 0;
+        lastProcTs = 0;
+        lostWin = 0;
+        lostPerSec = 0;
+        lostTotal = 0;
+    }
+
+    /** 1.3.7: frames the camera made, frames the app looked at, frames it missed, time per frame */
+    String speedLine() {
+        StringBuilder b = new StringBuilder();
+        b.append("카메라가 보낸 속도 ").append(camFps > 0 ? Math.round(camFps) + "fps" : "-")
+                .append(" · 앱이 처리한 속도 ").append(procFps > 0 ? Math.round(procFps) + "fps" : "-")
+                .append(" · 놓친 프레임 ").append(lostTotal).append("장");
+        GlReader g = glReader;
+        if (g != null && g.workMs > 0) b.append(" · 한 장 처리 ").append(String.format(java.util.Locale.KOREA, "%.1f", g.workMs)).append("ms");
+        return b.toString();
+    }
+
+    float cameraFps() {
+        return camFps;
+    }
+
+    int lostPerSecond() {
+        return lostPerSec;
+    }
+
     private void createSession() {
         if (hsActive) {
             createHighSpeedSession();
@@ -653,8 +832,36 @@ final class CameraController {
             SurfaceTexture st = tv.getSurfaceTexture();
             if (st == null || device == null) return;
             st.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+            resetCounts();
             Surface ps = null;
-            if (debugGlView) {
+            if (debugCodec) {
+                // screen check only: the camera picture goes through the video recorder road
+                // (squeezed and opened again) before it is drawn, to see that it stands the right way
+                if (glReader != null) glReader.release();
+                if (codec != null) codec.release();
+                glReader = new GlReader(64, 36, new GlReader.FrameSink() {
+                    @Override
+                    public void onGlFrame(BallDetector.Plane[] planes, int w, int h, long ts) {
+                    }
+                });
+                Surface gs = glReader.start(previewSize.getWidth(), previewSize.getHeight(), st);
+                if (gs != null) {
+                    final CodecPipe cp = new CodecPipe();
+                    codec = cp;
+                    glReader.onDone = new Runnable() {
+                        @Override
+                        public void run() {
+                            cp.frameDone();
+                        }
+                    };
+                    ps = cp.start(previewSize.getWidth(), previewSize.getHeight(), 30, gs, new CodecPipe.Fail() {
+                        @Override
+                        public void onCodecFail(String w) {
+                            android.util.Log.w("W2", "codec check: " + w);
+                        }
+                    }, new String[1]);
+                }
+            } else if (debugGlView) {
                 // screen check only: draw the normal camera through the fast mode's graphics path,
                 // to see that its picture stands the right way up (no fast mode on the test phone)
                 if (glReader != null) glReader.release();
@@ -755,13 +962,13 @@ final class CameraController {
                 android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession hs =
                         (android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession) session;
                 try {
-                    hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), null, bg);
+                    hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), camCount, bg);
                 } catch (IllegalArgumentException e) {
                     if (crop == null) throw e;
                     // the zoom (crop) refused in the fast mode: go on without it
                     logTry(planName() + ": 확대 없이 다시 (" + shortErr(e) + ")");
                     b.set(CaptureRequest.SCALER_CROP_REGION, null);
-                    hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), null, bg);
+                    hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), camCount, bg);
                 }
             } catch (Throwable e) {
                 highSpeedFailed("화면 요청을 거절 (" + shortErr(e) + ")");
@@ -778,7 +985,7 @@ final class CameraController {
             if (fpsRange != null && !triedFallback) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
             Rect crop = cropRect();
             if (crop != null) b.set(CaptureRequest.SCALER_CROP_REGION, crop);
-            session.setRepeatingRequest(b.build(), null, bg);
+            session.setRepeatingRequest(b.build(), camCount, bg);
         } catch (Exception e) {
             if (!triedFallback && fpsRange != null && fpsRange.getUpper() > 60 && pickFps(allFps, 60) != null) {
                 // 1.3.5: a 120 range refused in the normal mode: try the best one up to 60 first
@@ -1039,6 +1246,17 @@ final class CameraController {
     private String cameraId;
 
     private void countFps(long ts) {
+        // 1.3.7: a gap longer than the camera's own frame step means frames went by unseen
+        float cf = camFps;
+        if (lastProcTs != 0 && cf > 5 && ts > lastProcTs) {
+            double step = 1e9 / cf;
+            long miss = Math.round((ts - lastProcTs) / step) - 1;
+            if (miss > 0) {
+                lostWin += miss;
+                lostTotal += miss;
+            }
+        }
+        lastProcTs = ts;
         if (fpsWindowStart == 0) {
             fpsWindowStart = ts;
             fpsFrames = 0;
@@ -1048,7 +1266,10 @@ final class CameraController {
         if (dt >= 1_000_000_000L) {
             final float fps = fpsFrames * 1e9f / dt;
             final int target = hsActive ? (hsRange == null ? 120 : hsRange.getUpper()) : fpsRange == null ? 30 : fpsRange.getUpper();
-            if (hsActive && hsOkNote == null && fps > 90) hsOkNote = planName() + ": 됨 (실제 " + Math.round(fps) + "fps)";
+            procFps = fps;
+            lostPerSec = Math.round(lostWin * 1e9f / dt);
+            lostWin = 0;
+            if (hsActive) hsOkNote = planName() + ": 켜짐";
             if (!hsActive && wantHighSpeed && hsFailed && hsOkNote == null)
                 hsOkNote = "보통 모드 " + (fpsRange == null || triedFallback ? "기본" : rangeName(fpsRange)) + "fps로 받는 중: 실제 " + Math.round(fps) + "fps";
             fpsWindowStart = ts;
