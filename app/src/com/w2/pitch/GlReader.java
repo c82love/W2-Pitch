@@ -47,6 +47,15 @@ final class GlReader {
     private FloatBuffer quad;
     private volatile boolean closed;
     volatile long frames;
+    /**
+     * 1.3.6: the phone's fast mode takes one picture of each kind only (one for the screen, one for
+     * a video recorder). Two screen pictures were refused ("must have different type"), so the camera
+     * now gives only this one, and this class also draws it onto the app's camera view.
+     */
+    private SurfaceTexture viewSt;
+    private EGLSurface win = EGL14.EGL_NO_SURFACE;
+    private EGLConfig cfg0;
+    private int progView, aPosV, uTexV, uMatV, viewW, viewH;
 
     GlReader(int outW, int outH, FrameSink sink) {
         this.outW = outW;
@@ -56,6 +65,14 @@ final class GlReader {
 
     /** Sets everything up and returns the surface for the camera, or null if this phone can't. */
     Surface start(final int camW, final int camH) {
+        return start(camW, camH, null);
+    }
+
+    /** As start(), and also shows the picture on view (a camera view's surface), when not null. */
+    Surface start(final int camW, final int camH, SurfaceTexture view) {
+        viewSt = view;
+        viewW = camW;
+        viewH = camH;
         thread = new HandlerThread("w2-gl");
         thread.start();
         gl = new Handler(thread.getLooper());
@@ -91,7 +108,7 @@ final class GlReader {
         int[] ver = new int[2];
         if (!EGL14.eglInitialize(dpy, ver, 0, ver, 1)) throw new RuntimeException("egl init");
         int[] attr = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE};
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT | (viewSt != null ? EGL14.EGL_WINDOW_BIT : 0), EGL14.EGL_NONE};
         EGLConfig[] cfg = new EGLConfig[1];
         int[] n = new int[1];
         if (!EGL14.eglChooseConfig(dpy, attr, 0, cfg, 0, 1, n, 0) || n[0] < 1) throw new RuntimeException("egl config");
@@ -99,6 +116,7 @@ final class GlReader {
         if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) throw new RuntimeException("egl context");
         surf = EGL14.eglCreatePbufferSurface(dpy, cfg[0], new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
         if (!EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) throw new RuntimeException("egl current");
+        cfg0 = cfg[0];
 
         int[] t = new int[1];
         GLES20.glGenTextures(1, t, 0);
@@ -138,6 +156,24 @@ final class GlReader {
         aPos = GLES20.glGetAttribLocation(prog, "aPos");
         uTex = GLES20.glGetUniformLocation(prog, "uTex");
         uMat = GLES20.glGetUniformLocation(prog, "uMat");
+        if (viewSt != null) {
+            // the picture as it is, for the screen (same way up as the camera would give it)
+            String vv = "attribute vec2 aPos; uniform mat4 uMat; varying vec2 vTex;\n"
+                    + "void main(){ vec2 tc = aPos * 0.5 + 0.5; vTex = (uMat * vec4(tc, 0.0, 1.0)).xy; gl_Position = vec4(aPos, 0.0, 1.0); }";
+            String fv = "#extension GL_OES_EGL_image_external : require\nprecision mediump float;\n"
+                    + "varying vec2 vTex; uniform samplerExternalOES uTex;\n"
+                    + "void main(){ gl_FragColor = vec4(texture2D(uTex, vTex).rgb, 1.0); }";
+            progView = link(vv, fv);
+            aPosV = GLES20.glGetAttribLocation(progView, "aPos");
+            uTexV = GLES20.glGetUniformLocation(progView, "uTex");
+            uMatV = GLES20.glGetUniformLocation(progView, "uMat");
+            viewSt.setDefaultBufferSize(viewW, viewH);
+            win = EGL14.eglCreateWindowSurface(dpy, cfg0, viewSt, new int[]{EGL14.EGL_NONE}, 0);
+            if (win == null || win == EGL14.EGL_NO_SURFACE) throw new RuntimeException("egl window");
+            EGL14.eglMakeCurrent(dpy, win, win, ctx);
+            EGL14.eglSwapInterval(dpy, 0); // never wait for the screen: the ball finder comes first
+            EGL14.eglMakeCurrent(dpy, surf, surf, ctx);
+        }
         quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         quad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
 
@@ -185,8 +221,30 @@ final class GlReader {
             pixels.position(0);
             frames++;
             sink.onGlFrame(planes, outW, outH, ts);
+            if (win != EGL14.EGL_NO_SURFACE) drawView(ts);
         } catch (Throwable ignored) {
             // a bad frame is skipped; the camera side notices if no frames come at all
+        }
+    }
+
+    /** the same camera picture on the app's camera view */
+    private void drawView(long ts) {
+        try {
+            if (!EGL14.eglMakeCurrent(dpy, win, win, ctx)) return;
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            GLES20.glViewport(0, 0, viewW, viewH);
+            GLES20.glUseProgram(progView);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+            GLES20.glUniform1i(uTexV, 0);
+            GLES20.glUniformMatrix4fv(uMatV, 1, false, mat, 0);
+            GLES20.glEnableVertexAttribArray(aPosV);
+            GLES20.glVertexAttribPointer(aPosV, 2, GLES20.GL_FLOAT, false, 0, quad);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            android.opengl.EGLExt.eglPresentationTimeANDROID(dpy, win, ts);
+            EGL14.eglSwapBuffers(dpy, win);
+        } finally {
+            EGL14.eglMakeCurrent(dpy, surf, surf, ctx);
         }
     }
 
@@ -219,6 +277,7 @@ final class GlReader {
         gl = null;
         thread = null;
         if (h == null) return;
+        final CountDownLatch gone = new CountDownLatch(1);
         h.post(new Runnable() {
             @Override
             public void run() {
@@ -230,16 +289,27 @@ final class GlReader {
                 try {
                     if (dpy != EGL14.EGL_NO_DISPLAY) {
                         EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                        // let go of the camera view first, so the normal camera can draw on it again
+                        if (win != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, win);
                         if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf);
                         if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx);
                         // no eglTerminate: the screen's own drawing shares the same display
                     }
                 } catch (Throwable ignored) {
                 }
+                win = EGL14.EGL_NO_SURFACE;
                 st = null;
                 surface = null;
                 if (t != null) t.quitSafely();
+                gone.countDown();
             }
         });
+        // the camera view is shared with the normal camera: wait (a little) until it is free again
+        if (viewSt != null && Thread.currentThread() != t) {
+            try {
+                gone.await(1, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+        }
     }
 }

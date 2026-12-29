@@ -191,6 +191,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         orientMode = prefs.getInt("orient", 0);
         auxOn = prefs.getBoolean("auxOn", false);
         hs120 = prefs.getBoolean("hs120", false);
+        hsFps = prefs.getInt("hs_fps", 120) == 240 ? 240 : 120;
         applyOrientation();
         detector.debugOn = debugOn;
         applyOptions();
@@ -329,6 +330,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             startActivity(Shot.forward(this, SwingActivity.class, n.substring(6)));
             return;
         }
+        CameraController.debugGlView = n.equals("live_gl");
         switch (n) {
             case "home_pitch": prefs.edit().putInt("homeMode", 0).commit(); showStart(); break;
             case "home_bat": prefs.edit().putInt("homeMode", 1).commit(); showStart(); break;
@@ -353,6 +355,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 openCamScreen(SCR_ZONE);
                 break;
             case "live": openCamScreen(SCR_LIVE); break;
+            case "live_gl": openCamScreen(SCR_LIVE); break;
             case "options": showOptionsDialog(); break;
             case "remote": showRemoteDialog(); break;
             case "viewer_addr": askViewerAddress(true); break;
@@ -1114,6 +1117,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     setHighSpeed(i == 1);
                 }
             }, hsCheck));
+            cells.add(optCell("고속 속도", new String[]{"120fps", "240fps"}, new Opt() {
+                public int get() {
+                    return hsFps == 240 ? 1 : 0;
+                }
+
+                public void set(int i) {
+                    setHsFps(i == 1 ? 240 : 120);
+                }
+            }));
             cells.add(optCell("존 자동 그리기", new String[]{"끔", "켬"}, new Opt() {
                 public int get() {
                     return autoZone ? 1 : 0;
@@ -1274,7 +1286,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "입구 띠", "켜면 초록 띠에서 나타난 것만 공으로 봐요.",
                 "지켜보는 범위", "존 주변(기본) 또는 화면 전체. 화면 전체는 사람이 움직이면 헛판정이 늘 수 있어요.",
                 "판정 위치", "잡은 곳(바닥 구도에 맞아요) 또는 네모를 지날 때.",
-                "카메라 속도", "120fps는 이 폰이 못 하면 알아서 보통으로 돌아와요. '고속 확인'을 누르면 이 폰이 앱에 열어 주는 빠른 모드와, 120fps를 어떤 방법으로 요청했고 무엇이 거절됐는지 보여요.",
+                "카메라 속도", "120fps는 이 폰이 못 하면 알아서 보통으로 돌아와요. '고속 확인'을 누르면 이 폰이 앱에 열어 주는 빠른 모드와, 고속을 어떤 방법으로 요청했고 무엇이 거절됐는지 보여요.",
+                "고속 속도", "카메라 속도가 120fps(고속)일 때 실제로 몇 fps로 받을지예요. 기본은 120fps예요. 240fps는 공을 더 촘촘히 보지만 화면이 어두워지고 폰이 더 뜨거워질 수 있어요. 240이 안 되면 알아서 120으로 받아요.",
                 "존 자동 그리기", "포수 얼굴 위치로 존을 먼저 그려요.",
                 "화면 180도", "폰을 거꾸로 붙였을 때 켜요.",
                 "공 들어오는 쪽", "이쪽에서 존까지 날아온 공만 판정해요.",
@@ -1286,13 +1299,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void showHighSpeedCheck() {
         String now = fpsInfo();
         String log = camera == null ? "" : camera.highSpeedLog();
-        if (!hs120) log = "카메라 속도가 '보통'이라 120fps를 요청하지 않았어요." + (log.length() > 0 ? "\n" + log : "");
+        if (!hs120) log = "카메라 속도가 '보통'이라 고속을 요청하지 않았어요." + (log.length() > 0 ? "\n" + log : "");
         else if (log.length() == 0) log = isCamScreen() ? "아직 결과가 없어요. 몇 초 뒤 다시 눌러 보세요." : "카메라 화면(존 맞추기·판정)을 한 번 연 뒤에 보여요.";
         final String report = CameraController.highSpeedReport(this);
-        final String all = "W2-Pitch " + updater.currentVersion() + " 고속 지원 확인\n\n[지금]\n" + now + "\n\n[120fps 요청 결과]\n" + log + "\n\n[이 폰이 앱에 알려 준 카메라 속도]\n" + report;
+        final String all = "W2-Pitch " + updater.currentVersion() + " 고속 지원 확인\n\n[지금]\n" + now + "\n\n[고속(" + hsFps + "fps) 요청 결과]\n" + log + "\n\n[이 폰이 앱에 알려 준 카메라 속도]\n" + report;
         android.app.AlertDialog d = Ui.helpBuilder(this, "고속 지원 확인", null,
                 "지금", now,
-                "120fps 요청 결과", log,
+                "고속(" + hsFps + "fps) 요청 결과", log,
                 "이 폰이 앱에 알려 준 카메라 속도", report,
                 "읽는 법", "'고속(슬로모션) 모드: 있음'이고 1280×720에 120이 있으면 앱도 120fps를 쓸 수 있어요. "
                         + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Pitch에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
@@ -2190,6 +2203,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
         camera = new CameraController(this, texture, this);
         camera.flip180 = flip180;
+        camera.setHighSpeedFps(hsFps);
         camera.setHighSpeed(hs120);
         hsLive = hs120;
     }
@@ -2197,6 +2211,22 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- 120-frame mode (0.8.4)
 
     private boolean hs120, hsLive;
+    /** 1.3.6: how fast the fast mode goes, 120 (default) or 240 */
+    private int hsFps = 120;
+
+    private void setHsFps(int f) {
+        if (f == hsFps) return;
+        hsFps = f;
+        prefs.edit().putInt("hs_fps", f).apply();
+        if (camera != null) camera.setHighSpeedFps(f);
+        if (hs120) {
+            // ask again at the new speed
+            hs120 = false;
+            setHighSpeed(true);
+        } else {
+            refreshOptions();
+        }
+    }
 
     /** The 120-frame picture has another shape (16:9), so it keeps its own zone and zoom. */
     private String zoneKey(String what) {
@@ -2217,7 +2247,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         } else {
             loadZone();
         }
-        Toast.makeText(this, on ? "120프레임으로 바꿔요. 화면 모양이 달라서 처음엔 존을 한 번 맞춰야 해요" : "보통 속도로 바꿨어요",
+        Toast.makeText(this, on ? hsFps + "fps 고속으로 바꿔요. 화면 모양이 달라서 처음엔 존을 한 번 맞춰야 해요" : "보통 속도로 바꿨어요",
                 Toast.LENGTH_LONG).show();
         refreshOptions();
     }
@@ -2980,9 +3010,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private String fpsInfo() {
         if (camera == null || camera.normalMaxFps() == 0) return "카메라 속도: 카메라가 켜진 뒤에 보여요";
         int n = camera.normalMaxFps();
-        String s = "지금 " + Math.round(fps) + "fps" + (camera.highSpeedActive() ? " (120프레임 모드)" : "") + " · 보통 최대 " + n + "fps";
-        if (camera.highSpeedOffered()) s += " · 120프레임 모드 있음";
-        else s += " · 이 폰은 120프레임 모드 없음";
+        String s = "지금 " + Math.round(fps) + "fps" + (camera.highSpeedActive() ? " (" + camera.highSpeedFps() + "fps 고속 모드)" : "") + " · 보통 최대 " + n + "fps";
+        if (camera.highSpeedOffered()) s += " · 고속 모드 있음";
+        else s += " · 이 폰은 고속 모드 없음";
         return s;
     }
 
@@ -3587,7 +3617,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         chipColor = color;
         // 1.3.5: the frames that really arrive; with 120 asked for, whether that mode is on
         String f = fps <= 0 ? "" : !hs120 ? "   " + Math.round(fps) + "fps"
-                : (hsLive ? "   120모드 · 실제 " : "   120 안 됨 · 실제 ") + Math.round(fps) + "fps";
+                : (hsLive ? "   " + (camera == null ? hsFps : camera.highSpeedFps()) + "모드 · 실제 " : "   고속 안 됨 · 실제 ") + Math.round(fps) + "fps";
         if (remote != null && remote.viewerConnected()) f += "   다른 폰 연결됨";
         if (auxOn && !auxMode && remote != null) f += remote.auxConnected() ? "   옆 카메라 연결됨" : "   옆 카메라 없음";
         chip.setText(what + f);
