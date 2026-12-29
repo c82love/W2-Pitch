@@ -80,6 +80,8 @@ final class OverlayView extends View {
      * floor in front of the catcher, 2 above the catcher's head). Only a drawing to place the phone by.
      */
     int plateCam = -1;
+    /** 1.3.4: how high the zone's bottom is over the floor (m), which makes the gap to the plate */
+    float plateGapM = 0.4f;
     /** Glove height check: 0 off, 1 picture locked (taking shots), 2 moving the yellow line on a still picture. */
     int calMode;
     float calLineY = Float.NaN;
@@ -329,38 +331,39 @@ final class OverlayView extends View {
      * the same place each time.
      */
     private void drawPlate(Canvas c, RectF z) {
-        // 1.3.3: the same real home plate (a pentagon 43 cm wide and 43 cm long) for every camera
-        // spot, seen through a plain pinhole camera from that spot. The zone is as wide as the plate,
-        // which gives the size; the zone's bottom is taken as about knee height.
+        // 1.3.4: a real home plate (43.2 cm wide edge toward the pitcher, 21.6 cm sides, 30.5 cm
+        // slants) as one plain pinhole camera sees it from each spot. The zone stands right over the
+        // plate's front edge and is as wide as the plate, which gives the size. The zone's bottom is
+        // plateGapM above the floor (the knee), so at that same distance the floor is plateGapM
+        // lower on the picture: that is the gap between the zone and the plate, set with －/＋.
         float pxPerM = z.width() / 0.432f;
-        float zoneM = z.height() / pxPerM;
-        float knee = Math.max(0.3f, Math.min(0.6f, 0.75f * zoneM));
-        float camH, dMid;
+        float gap = Math.max(0f, plateGapM) * pxPerM;
+        float camH, dZone;
         boolean fromPitcher;
         if (plateCam == 0) {          // behind the pitcher, on a tripod
-            camH = 1.4f;
-            dMid = 12f;
+            camH = 1.2f;
+            dZone = 12f;
             fromPitcher = true;
         } else if (plateCam == 2) {   // above the catcher's head
-            camH = 1.5f;
-            dMid = 1.0f;
+            camH = 1.6f;
+            dZone = 1.1f;
             fromPitcher = false;
         } else {                      // on the floor in front of the catcher
             camH = 0.15f;
-            dMid = 0.55f;
+            dZone = 0.9f;
             fromPitcher = false;
         }
-        float F = pxPerM * dMid, cx = z.centerX();
-        float horizon = z.bottom - (camH - knee) * F / dMid;
+        float cx = z.centerX(), front = z.bottom + gap;
+        float horizon = front - camH * pxPerM;
         // plate corners: x across, d from the front edge (pitcher side) toward the point (catcher side)
         float[][] pc = {{-0.216f, 0f}, {0.216f, 0f}, {0.216f, 0.216f}, {0f, 0.432f}, {-0.216f, 0.216f}};
         float[] xs = new float[5], ys = new float[5];
         for (int i = 0; i < 5; i++) {
-            float depth = fromPitcher ? dMid - 0.216f + pc[i][1] : dMid + 0.216f - pc[i][1];
-            xs[i] = cx + pc[i][0] * F / depth;
-            ys[i] = horizon + camH * F / depth;
+            float depth = fromPitcher ? dZone + pc[i][1] : dZone - pc[i][1];
+            float k = dZone / depth;
+            xs[i] = cx + pc[i][0] * pxPerM * k;
+            ys[i] = horizon + camH * pxPerM * k;
         }
-        // keep it on the picture and under the zone
         float top = Float.MAX_VALUE, bot = -Float.MAX_VALUE, left = Float.MAX_VALUE, right = -Float.MAX_VALUE;
         for (int i = 0; i < 5; i++) {
             top = Math.min(top, ys[i]);
@@ -369,27 +372,39 @@ final class OverlayView extends View {
             right = Math.max(right, xs[i]);
         }
         // from far away (behind the pitcher) the plate is almost a line: open it up a little so the
-        // five-sided shape can still be seen (the width and where it sits stay true)
+        // five-sided shape can still be seen (the width and the front edge stay where they are)
         float minH = 0.28f * (right - left);
         if (bot - top < minH && bot > top) {
-            float k = minH / (bot - top);
-            for (int i = 0; i < 5; i++) ys[i] = top + (ys[i] - top) * k;
-            bot = top + minH;
+            float k = minH / (bot - top), at = fromPitcher ? bot : top;
+            for (int i = 0; i < 5; i++) ys[i] = at + (ys[i] - at) * k;
+            if (fromPitcher) top = bot - minH;
+            else bot = top + minH;
         }
-        float minTop = z.bottom + Ui.dp(4), maxB = getHeight() - Ui.dp(6);
-        if (top < minTop) {
-            for (int i = 0; i < 5; i++) ys[i] += minTop - top;
-            bot += minTop - top;
-            top = minTop;
-        }
+        // keep it on the picture: the front edge stays at its gap, only the far part is pressed
+        float maxB = getHeight() - Ui.dp(16);
         if (bot > maxB) {
-            float up = Math.min(bot - maxB, top - minTop);
-            for (int i = 0; i < 5; i++) ys[i] -= up;
-            top -= up;
-            bot -= up;
-            if (bot > maxB && bot > top) {
-                float k = Math.max(0.2f, (maxB - top) / (bot - top));
-                for (int i = 0; i < 5; i++) ys[i] = top + (ys[i] - top) * k;
+            float edge = fromPitcher ? bot : top;
+            if (edge > maxB - Ui.dp(12)) {
+                float up = edge - (maxB - Ui.dp(12));
+                for (int i = 0; i < 5; i++) ys[i] -= up;
+                top -= up;
+                bot -= up;
+                edge -= up;
+            }
+            if (bot > maxB && bot > edge) {
+                float k = (maxB - edge) / (bot - edge);
+                for (int i = 0; i < 5; i++) ys[i] = edge + (ys[i] - edge) * k;
+            }
+        }
+        // the gap: a thin dashed line from the zone down to the plate's front edge
+        float fy = fromPitcher ? Math.max(ys[0], ys[1]) : Math.min(ys[0], ys[1]);
+        if (fy - z.bottom > Ui.dp(8)) {
+            stroke.setColor(0x99E8EDF3);
+            stroke.setStrokeWidth(Ui.dp(1));
+            float dash = Ui.dp(4);
+            for (float yy = z.bottom + dash; yy < fy - dash; yy += dash * 2) {
+                c.drawLine(z.left, yy, z.left, Math.min(yy + dash, fy), stroke);
+                c.drawLine(z.right, yy, z.right, Math.min(yy + dash, fy), stroke);
             }
         }
         android.graphics.Path pl = new android.graphics.Path();

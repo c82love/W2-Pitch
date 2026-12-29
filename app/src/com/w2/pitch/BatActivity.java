@@ -136,6 +136,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     /** 1.1.0: wrist / arm points from on-device pose detection (ML Kit), side camera only */
     private boolean poseOn = true;
     private PoseHelper pose;
+    /** 1.3.4: the person engine the user picked (PoseHelper.PREF) */
+    private volatile int poseWanted = 1;
     private volatile float lastSwingKmh = Float.NaN;
 
     // help camera report (main phone)
@@ -175,6 +177,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         loadPrefs();
         applyOrientation();
@@ -759,6 +762,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 public void pick(int i) {
                     poseOn = i == 0;
                     save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "사람 인식", segB(PoseHelper.ENGINE_NAMES_UI, poseWanted == 1 ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    poseWanted = i == 0 ? 1 : 0;
+                    prefs.edit().putInt(PoseHelper.PREF, poseWanted).apply();
                     showSetup();
                 }
             })));
@@ -1691,6 +1701,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
                     ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
             else s = batWord() + "가 안 보여요 (타자 상자 근처에서 잡은 색이 안 보여요)" + (poseOn && handsFresh() ? " · 손목은 보여요" : "");
+            PoseHelper ph = pose;
+            if (poseOn && ph != null) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
             sideInfo.setText(s);
             sideInfo.setTextColor(tracker.found ? Ui.GREEN : Ui.YELLOW);
             overlay.invalidate();
@@ -2332,8 +2344,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         long t = camToNano(ts, now);
         setAnchor();
         if (poseOn && screen != S_AUX) {
+            if (pose != null && pose.engine() != poseWanted) {
+                pose.close(); // 1.3.4: the user changed the engine
+                pose = null;
+            }
             if (pose == null) {
-                PoseHelper ph = new PoseHelper();
+                PoseHelper ph = new PoseHelper(this);
                 ph.setListener(new PoseHelper.HandsListener() {
                     public void onHands(long t, float p, float q) {
                         BatActivity.this.onHands(t, p, q);
@@ -2342,6 +2358,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 pose = ph;
             }
             pose.offer(image, camera.rot, t);
+            tracker.personCell = pose.personCell;
+            tracker.personAt = pose.personAt;
         }
         boolean took = tracker.process(image, ts);
         if (took) {

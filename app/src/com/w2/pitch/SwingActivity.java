@@ -80,6 +80,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private CameraController camera;
     private LiveOverlay live;
     private PoseHelper pose;
+    /** 1.3.4: the person engine the user picked (PoseHelper.PREF) */
+    private volatile int poseWanted = 1;
     private final BatTracker tracker = new BatTracker();
     private boolean resumed, pickColorNext;
 
@@ -126,6 +128,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         rhb = prefs.getBoolean("bat_rhb", true);
         plateOn = prefs.getBoolean("plate_show", true);
@@ -281,8 +284,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
     @Override
     public void onFrame(Image image) {
         long ts = image.getTimestamp();
+        if (pose != null && pose.engine() != poseWanted) {
+            pose.close(); // 1.3.4: the user changed the engine
+            pose = null;
+        }
         if (pose == null) {
-            PoseHelper ph = new PoseHelper();
+            PoseHelper ph = new PoseHelper(this);
             ph.setBodyListener((t, body, aspect) -> onBody(t, body, aspect));
             pose = ph;
         }
@@ -324,6 +331,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
             ph.gateR = A[1] + 0.35f * sp;
             ph.gateT = A[3] - 0.1f;
             ph.gateB = A[2] + 0.1f;
+            ph.prefL = A[0];
+            ph.prefR = A[1];
+            ph.prefFeet = A[2];
+            ph.prefHead = A[3];
+            tracker.personCell = ph.personCell;
+            tracker.personAt = ph.personAt;
         }
         if (batterOn && ph != null && ph.handsAt != 0 && System.nanoTime() - ph.handsAt < 300_000_000L) {
             cp = ph.handP;
@@ -714,6 +727,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
         right.addView(chips("플레이트 보이기", new String[]{"켬", "끔"}, plateOn ? 0 : 1, i -> {
             plateOn = i == 0;
             save();
+            show(S_PLACE);
+        }), Ui.lpTop(-1, -2, 8));
+        right.addView(chips("사람 인식", PoseHelper.ENGINE_NAMES_UI, PoseHelper.wanted(this) == 1 ? 0 : 1, i -> {
+            poseWanted = i == 0 ? 1 : 0;
+            prefs.edit().putInt(PoseHelper.PREF, poseWanted).apply();
             show(S_PLACE);
         }), Ui.lpTop(-1, -2, 8));
         right.addView(main(Ui.longButton(this, "다음: 카메라 보기", false, v -> show(S_CAM))), Ui.lpTop(-1, -2, 12));
@@ -1302,6 +1320,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     boolean body = b != null && batterOn;
                     String s = b == null ? "사람이 안 보여요" : batterOn ? "타자 보여요" : batterWhy;
                     s += tracker.hasColor() ? (tracker.found ? " · 배트 보여요" : " · 배트 안 보여요") : " · 배트 색 아직 안 잡음";
+                    PoseHelper ph = pose;
+                    if (ph != null) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
                     // 1.3.3: why the last movement was or was not counted as a swing
                     if (batterOn && catcher.note != null && SystemClock.elapsedRealtime() - catcher.noteAtMs < 3000) s += "\n" + catcher.note;
                     camInfo.setText(s);

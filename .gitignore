@@ -9,3 +9,6 @@ keystore*
 # 3D model files stay out of this public repo (the build pulls them from a private repo)
 *.glb
 *.w2m
+
+# 1.3.4: pose models are downloaded at build time
+*.task

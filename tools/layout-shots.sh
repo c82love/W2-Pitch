@@ -26,12 +26,13 @@ for O in 2 1; do
     adb shell am start -W -n $PKG/.MainActivity --es w2shot "$S" --ei w2orient $O > /dev/null 2>&1
     sleep 7
     adb exec-out screencap -p > "shots/$N.png"
-    adb logcat -d -v raw -s W2AUDIT:* AndroidRuntime:E > "shots/$N.log" 2>/dev/null
+    adb logcat -d -v raw -s W2AUDIT:* W2POSE:* AndroidRuntime:E > "shots/$N.log" 2>/dev/null
     P=$(grep -c "| \(OUTSIDE\|TEXT-CUT-HEIGHT\|TEXT-CUT-WIDTH\|TEXT-ELLIPSIS\|BUTTON-SMALL\|CUT-BY-PARENT\|NEEDS-SCROLL\|CRASH\) " "shots/$N.log")
     C=$(grep -c "FATAL EXCEPTION" "shots/$N.log")
     echo "=== $ON $S: 문제 $P, 앱 멈춤 $C" | tee -a shots/summary.txt
     grep "| \(OUTSIDE\|TEXT-CUT-HEIGHT\|TEXT-CUT-WIDTH\|TEXT-ELLIPSIS\|BUTTON-SMALL\|CUT-BY-PARENT\|NEEDS-SCROLL\|CRASH\|SIZE\) " "shots/$N.log" | sed 's/^/    /' | head -40 | tee -a shots/summary.txt
     grep -A6 "FATAL EXCEPTION" "shots/$N.log" | sed 's/^/    /' | head -14 | tee -a shots/summary.txt
+    grep -a "ms/frame\|^start \|new engine failed\|lighter model" "shots/$N.log" | sed 's/^/    사람 인식: /' | head -6 | tee -a shots/summary.txt
     # a small copy of the picture, printed into the log so it can be looked at without downloading
     if command -v convert > /dev/null; then
       convert "shots/$N.png" -resize 400x400 -quality 55 "shots/$N.jpg" 2>/dev/null && {

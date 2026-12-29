@@ -36,6 +36,12 @@ final class BatTracker {
      * (nearU, nearV) counts, so a shirt or a cushion of the same colour elsewhere is left out.
      */
     volatile float nearU = 0.5f, nearV = 0.5f, nearR = -1f;
+    /**
+     * 1.3.4: the cells that are a person (from PoseHelper's mask, nanoTime when made). While it is
+     * fresh, colour on the person (a shirt, trousers) is not taken for the bat.
+     */
+    volatile boolean[] personCell;
+    volatile long personAt;
     volatile float gripU, gripV;
     volatile boolean gripFound;
     /** 32 x 24 average brightness, for the TV lag test */
@@ -172,6 +178,10 @@ final class BatTracker {
                 float ccx = (i % GW + 0.5f) * w / GW - nx, ccy = (i / GW + 0.5f) * h / GH - ny;
                 if (ccx * ccx + ccy * ccy > rr) count[i] = 0;
             }
+        }
+        boolean[] pc = personCell;
+        if (pc != null && personAt != 0 && System.nanoTime() - personAt < 250_000_000L) {
+            for (int i = 0; i < CELLS && i < pc.length; i++) if (pc[i]) count[i] = 0;
         }
         if (wholeBat) {
             wholeBatResult(w, h, ts);

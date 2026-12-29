@@ -1299,7 +1299,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .setTitle("만든 사람·자료")
                 .setMessage("3D 투수 모델: 3D Baseball Kit by Coyotelikes\n"
                         + "투구 동작: CMU Motion Capture Database (124_01)\n"
-                        + "손목 찾기: Google ML Kit 포즈 인식\n\n"
+                        + "사람 인식 (새 엔진): Google MediaPipe Pose Landmarker\n"
+                        + "  Copyright Google LLC, Apache License 2.0\n"
+                        + "  https://www.apache.org/licenses/LICENSE-2.0\n"
+                        + "사람 인식 (예전 엔진): Google ML Kit 포즈 인식\n\n"
                         + "구장·선수 그림은 앱이 직접 그린 거예요. 실제 구단·선수와는 관계없어요.")
                 .setPositiveButton("닫기", null)
                 .show();
@@ -2369,6 +2372,25 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
+        // 1.3.4: the gap between the zone and the plate drawing (the zone's bottom over the floor)
+        p.addView(Ui.text(this, "존과 플레이트 사이 간격 (존 아래 끝 높이)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        plateGapText = Ui.text(this, plateGapCm() + "cm", 15, Ui.TEXT, true);
+        plateGapText.setGravity(Gravity.CENTER);
+        Button gm = Ui.secondary(this, "－", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPlateGap(plateGapCm() - 5);
+            }
+        });
+        gm.setContentDescription("플레이트 간격 줄이기");
+        Button gp = Ui.secondary(this, "＋", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPlateGap(plateGapCm() + 5);
+            }
+        });
+        gp.setContentDescription("플레이트 간격 늘리기");
+        p.addView(Ui.row(this, 6, gm, plateGapText, gp), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         Button resetB = Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2404,7 +2426,22 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void applyPlateGuide() {
         if (overlay == null) return;
         overlay.plateCam = prefs.getBoolean("plate_show", true) ? camIndex() : -1;
+        overlay.plateGapM = plateGapCm() / 100f;
         overlay.invalidate();
+    }
+
+    /** 1.3.4: the gap between the zone and the plate drawing, per camera spot (cm the zone's bottom is over the floor) */
+    private int plateGapCm() {
+        return prefs.getInt("plate_gap_" + camIndex(), 40);
+    }
+
+    private TextView plateGapText;
+
+    private void setPlateGap(int cm) {
+        cm = Math.max(0, Math.min(80, cm));
+        prefs.edit().putInt("plate_gap_" + camIndex(), cm).apply();
+        if (plateGapText != null) plateGapText.setText(cm + "cm");
+        applyPlateGuide();
     }
 
     private Button nudge(String label, final int dx, final int dy, final int ds) {

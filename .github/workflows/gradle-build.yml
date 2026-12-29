@@ -66,6 +66,9 @@ jobs:
           fi
           rm -rf "$D"
 
+      - name: Pose models (MediaPipe, Apache 2.0)
+        run: bash tools/get-pose-models.sh
+
       - name: Build app
         env:
           W2_KEYSTORE_PASS: ${{ secrets.W2_KEYSTORE_PASS }}
