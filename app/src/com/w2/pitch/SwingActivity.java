@@ -931,9 +931,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         int dir;
 
         Guide(float ox, float oy, float w, float h) {
-            float H = 0.70f * h;
+            float H = 0.64f * h;
             cx = ox + w / 2;
-            floorY = oy + 0.80f * h;
+            floorY = oy + 0.74f * h;
             pxPerM = H / VIEW_KID_H;
             horizonY = floorY - VIEW_CAM_H * pxPerM;
             dir = rhb ? -1 : 1; // toward the catcher on the picture

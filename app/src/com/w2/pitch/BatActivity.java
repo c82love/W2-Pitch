@@ -2111,6 +2111,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (f == null) {
             // 1.3.1: goes into the panel beside the picture
             // a fixed number of lines, so the panel (and the picture beside it) does not jump as the advice changes
+            guideTv.setLineSpacing(0, 1f); // 1.3.2: no extra space after the last line, so 2 lines fit their box
             guideTv.setMinLines(land ? 3 : 2);
             guideTv.setMaxLines(land ? 3 : 2);
             guideTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
