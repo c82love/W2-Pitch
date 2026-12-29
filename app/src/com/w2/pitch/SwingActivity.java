@@ -708,32 +708,45 @@ public class SwingActivity extends Activity implements CameraController.Listener
         left.addView(hint("폰은 타자 앞쪽 대각선, 투수 쪽으로 45도 방향 약 3m, 가슴 높이에 가로로 세워요. "
                 + "TV 타격 연습 자리(홈플레이트 건너편 정면)와는 달라요. TV는 없어도 되고, 공 없이 빈 스윙으로 해요."), Ui.lpTop(-1, -2, 6));
         LinearLayout right = Ui.vbox(this);
-        right.addView(chips("타자", new String[]{"우타", "좌타"}, rhb ? 0 : 1, i -> {
+        LinearLayout cHand = chips("타자", new String[]{"우타", "좌타"}, rhb ? 0 : 1, i -> {
             rhb = i == 0;
             save();
             show(S_PLACE);
-        }));
-        right.addView(chips("느린 다시보기", new String[]{"0.25배", "0.5배", "1배"}, speedIdx, i -> {
+        });
+        LinearLayout cSlow = chips("느린 다시보기", new String[]{"0.25배", "0.5배", "1배"}, speedIdx, i -> {
             speedIdx = i;
             save();
             show(S_PLACE);
-        }), Ui.lpTop(-1, -2, 8));
-        right.addView(chips("배트 보기", new String[]{"전체 색", "끝 테이프"}, wholeBat ? 0 : 1, i -> {
+        });
+        LinearLayout cBat = chips("배트 보기", new String[]{"전체 색", "끝 테이프"}, wholeBat ? 0 : 1, i -> {
             wholeBat = i == 0;
             tracker.wholeBat = wholeBat;
             save();
             show(S_PLACE);
-        }), Ui.lpTop(-1, -2, 8));
-        right.addView(chips("플레이트 보이기", new String[]{"켬", "끔"}, plateOn ? 0 : 1, i -> {
+        });
+        LinearLayout cPlate = chips("플레이트 보이기", new String[]{"켬", "끔"}, plateOn ? 0 : 1, i -> {
             plateOn = i == 0;
             save();
             show(S_PLACE);
-        }), Ui.lpTop(-1, -2, 8));
-        right.addView(chips("사람 인식", PoseHelper.ENGINE_NAMES_UI, PoseHelper.wanted(this) == 1 ? 0 : 1, i -> {
+        });
+        // 1.3.4: which person engine (new MediaPipe / old ML Kit), to compare on the phone
+        LinearLayout cEngine = chips("사람 인식", PoseHelper.ENGINE_NAMES_UI, PoseHelper.wanted(this) == 1 ? 0 : 1, i -> {
             poseWanted = i == 0 ? 1 : 0;
             prefs.edit().putInt(PoseHelper.PREF, poseWanted).apply();
             show(S_PLACE);
-        }), Ui.lpTop(-1, -2, 8));
+        });
+        if (land()) {
+            // lying down: two to a row so the column fits without scrolling
+            right.addView(Ui.row(this, 8, cHand, cEngine));
+            right.addView(cSlow, Ui.lpTop(-1, -2, 8));
+            right.addView(Ui.row(this, 8, cBat, cPlate), Ui.lpTop(-1, -2, 8));
+        } else {
+            right.addView(cHand);
+            right.addView(cSlow, Ui.lpTop(-1, -2, 8));
+            right.addView(cBat, Ui.lpTop(-1, -2, 8));
+            right.addView(cPlate, Ui.lpTop(-1, -2, 8));
+            right.addView(cEngine, Ui.lpTop(-1, -2, 8));
+        }
         right.addView(main(Ui.longButton(this, "다음: 카메라 보기", false, v -> show(S_CAM))), Ui.lpTop(-1, -2, 12));
         return frame("스윙 연습: 폰 놓기", left, right, true);
     }
