@@ -431,7 +431,10 @@ final class Ui {
 
     private static void fillRow(Context c, LinearLayout row, int empty) {
         for (int k = 0; k < empty; k++) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 1, 1);
+            // 1.2.3: MATCH_PARENT like the cells. A fixed 1px filler made LinearLayout take the row's
+            // height from the filler only (its "not all children fill the parent" rule), so a row with
+            // an empty place (감지 확인 모드, the row of 3 lying down, 화면 180도) was squashed and cut off.
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
             p.leftMargin = dp(10);
             row.addView(new View(c), p);
         }
@@ -526,22 +529,30 @@ final class Ui {
         return r;
     }
 
+    /** The same colour, partly see-through (alpha 0..255). */
+    static int glass(int color, int alpha) {
+        return (alpha << 24) | (color & 0x00FFFFFF);
+    }
+
     /** A home tile: icon, title and one small line. */
     static LinearLayout tile(Context c, int icon, String title, String sub, boolean accent, View.OnClickListener l) {
         LinearLayout t = vbox(c);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(6), dp(6), dp(6), dp(6));
-        t.setBackground(ripple(round(accent ? CARD_ON : BTN, accent ? YELLOW : BORDER, 16, accent ? 2 : 1)));
+        // 1.2.3: see-through, so the home screen's ballpark shows behind the tiles
+        t.setBackground(ripple(round(accent ? glass(CARD_ON, 0xA6) : glass(BTN, 0x8C), accent ? YELLOW : glass(BORDER, 0xD9), 16, accent ? 2 : 1)));
         android.widget.ImageView iv = new android.widget.ImageView(c);
         iv.setImageDrawable(new Icon(icon, accent ? YELLOW : TEXT, 26));
         t.addView(iv, new LinearLayout.LayoutParams(dp(26), dp(26)));
         TextView tt = text(c, title, 15, TEXT, true);
         tt.setGravity(Gravity.CENTER);
         tt.setSingleLine(true);
+        tt.setShadowLayer(dp(3), 0, dp(1), 0xCC000000);
         t.addView(tt, lpTop(-2, -2, 6));
-        TextView ts = text(c, sub, 11, SUB, false);
+        TextView ts = text(c, sub, 11, SUB2, false);
         ts.setGravity(Gravity.CENTER);
         ts.setMaxLines(2);
+        ts.setShadowLayer(dp(3), 0, dp(1), 0xCC000000);
         t.addView(ts, lpTop(-2, -2, 2));
         t.setClickable(true);
         t.setContentDescription(title);

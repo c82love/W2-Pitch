@@ -70,6 +70,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
+    private Voice voice;
     private FrameLayout root, camBox, page;
     private TextureView camTv, vidTv;
     private SideOverlay overlay;
@@ -174,6 +175,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         loadPrefs();
         applyOrientation();
+        voice = new Voice(this);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
@@ -275,6 +277,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     protected void onPause() {
         resumed = false;
+        if (voice != null && voice.recording()) {
+            voice.stopRecord(false);
+            VoicePanel.refreshAll();
+        }
         stopGuideSensor();
         if (running && !paused) setPaused(true);
         stopCamera();
@@ -286,6 +292,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         if (pose != null) pose.close();
+        if (voice != null) voice.release();
         remote.stop();
         releasePlayer();
         super.onDestroy();
@@ -557,6 +564,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
+        if (VoicePanel.onPermission(this, code, res)) return;
         if (code == 7 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
             if (needsCamera()) camera.start();
         } else if (code == 7) {
@@ -633,6 +641,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         List<View> cells = new ArrayList<View>();
         List<Boolean> wide = new ArrayList<Boolean>();
+        if (setTab != 2) VoicePanel.leave();
         if (setTab == 0) {
             cells.add(Ui.cell(this, "진행 방식", segB(new String[]{"개수", "타석 대결"}, mode, new Pick() {
                 public void pick(int i) {
@@ -704,7 +713,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     }, 400);
                 }
             }))));
-        } else {
+        } else if (setTab == 1) {
             cells.add(Ui.cell(this, "구종 고르기", segB(new String[]{"섞기", "순서", "리모컨"}, pickMode, new Pick() {
                 public void pick(int i) {
                     pickMode = i;
@@ -782,6 +791,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         Button home = Ui.roundIcon(this, Icon.HOME, "홈으로", click(new Runnable() {
             public void run() {
+                VoicePanel.leave();
                 finish();
             }
         }));
@@ -793,7 +803,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         TextView t = Ui.text(this, "타격 연습 설정", land ? 18 : 20, Ui.TEXT, true);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout tabs = Ui.tabs(this, new String[]{"기본", "고급"}, null, setTab, false, land ? 44 : 46, new Ui.IntPick() {
+        LinearLayout tabs = Ui.tabs(this, new String[]{"기본", "고급", "음성"}, null, setTab, false, land ? 44 : 46, new Ui.IntPick() {
             public void pick(int i) {
                 setTab = i;
                 showSetup();
@@ -806,7 +816,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         tp.leftMargin = Ui.dp(10);
         head.addView(t, tp);
         if (land) {
-            LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(Ui.dp(240), -2);
+            LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(Ui.dp(300), -2);
             tbp.leftMargin = Ui.dp(10);
             head.addView(tabs, tbp);
         }
@@ -814,12 +824,19 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         hp.leftMargin = Ui.dp(10);
         head.addView(help, hp);
 
-        LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
-        ScrollView gs = new ScrollView(this);
-        gs.addView(grid, new ScrollView.LayoutParams(-1, -2));
-        Ui.fillGrid(gs, grid);
+        View gs;
+        if (setTab == 2) {
+            gs = VoicePanel.build(this, voice, prefs, land, true);
+        } else {
+            LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
+            ScrollView sv = new ScrollView(this);
+            sv.addView(grid, new ScrollView.LayoutParams(-1, -2));
+            Ui.fillGrid(sv, grid);
+            gs = sv;
+        }
         LinearLayout next = Ui.longButton(this, "다음: 옆 카메라 맞추기", land, click(new Runnable() {
             public void run() {
+                VoicePanel.leave();
                 showSide();
             }
         }));
@@ -846,7 +863,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                         + "손목 보기: 손목 위치로 스윙 시작을 더 정확히 봐요.\n"
                         + "배트 보기: 배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.\n"
                         + "화면 180도: 폰을 거꾸로 세웠을 때 켜요.\n\n"
-                        + "폰은 홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.")
+                        + "폰은 홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.\n\n음성: 판정 단어와 효과음마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.")
                 .setPositiveButton("닫기", null)
                 .show();
     }
@@ -1401,6 +1418,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (VoicePanel.onResult(this, req, res, data)) return;
         if (req != 31 || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri u = data.getData();
         try {
@@ -2562,6 +2580,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batView.cardTitle = null;
         batView.showMark = false;
         showPlay();
+        if (VoicePanel.batVoiceOn(prefs)) voice.say("플레이볼!", "playball"); // 1.2.3
         nextPitch(1500);
     }
 
@@ -2578,6 +2597,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batView.setHit(null, 0);
         if (summary) {
             done = true;
+            if (VoicePanel.batVoiceOn(prefs)) voice.say("경기 끝!", "end"); // 1.2.3
             showSummary();
         }
     }
@@ -2860,6 +2880,46 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         result(res, dt, batH, kmh, why);
     }
 
+    /**
+     * 1.2.3: the bat sound on contact, the crowd on a home run, and the result said out loud
+     * (the user's own sounds from the 음성 tab, or the phone's voice).
+     */
+    private void resultSounds(int res, BatHit bh, boolean strikePitch, String abEnd, int outsBefore) {
+        if (voice == null) return;
+        boolean fx = VoicePanel.fxOn(prefs);
+        if (fx && res <= 2) voice.fx(Voice.FX_BAT);
+        if (fx && bh != null && "홈런".equals(bh.result)) voice.fx(Voice.FX_CROWD);
+        if (!VoicePanel.batVoiceOn(prefs)) return;
+        final List<String> k = new ArrayList<String>();
+        if ("볼넷".equals(abEnd)) k.add("bb");
+        else if ("삼진".equals(abEnd)) k.add("so");
+        else if (bh != null) {
+            String r = bh.result;
+            if ("홈런".equals(r)) k.add("hr");
+            else if ("2루타".equals(r)) k.add("double");
+            else if ("3루타".equals(r)) k.add("triple");
+            else if ("안타".equals(r)) k.add("hit");
+            else if (bh.kind == BatHit.FOUL) k.add("foul");
+            else {
+                if (r.contains("땅볼")) k.add("ground");
+                else if (r.contains("라이너")) k.add("liner");
+                else if (r.contains("뜬공")) k.add("fly");
+                k.add("out");
+            }
+        } else if (res == 3) k.add("swing");
+        else if (res == 1 || res == 2) k.add("foul");
+        else if (res == 4) k.add(strikePitch ? "strike" : "ball");
+        if (mode == 1 && outs > outsBefore && outs % 3 == 0) k.add("change");
+        if (k.isEmpty()) return;
+        final String[] keys = k.toArray(new String[0]);
+        // a moment after the bat sound, so the two do not run into each other
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                if (voice != null) voice.say(null, keys);
+            }
+        }, res <= 2 ? 300 : 0);
+    }
+
     /** 0 정타, 1 빠름, 2 늦음, 3 헛스윙, 4 그냥 보냄 */
     private void result(int res, float dt, float batH, float kmh, String why) {
         judging = false;
@@ -2929,6 +2989,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         // count (at-bat mode)
         String abEnd = null;
+        int outsBefore = outs;
         if (mode == 1) {
             if (bh != null && bh.isHit()) {
                 abHits++;
@@ -2959,6 +3020,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         }
         log.add(new float[]{p.type, p.kmh, res, dt, kmh, p.isStrike() ? 1 : 0});
+        resultSounds(res, bh, p.isStrike(), abEnd, outsBefore);
         lastTitle = title;
         lastLine = l1;
         lastColor = color;

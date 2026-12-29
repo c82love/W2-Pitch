@@ -27,9 +27,9 @@ final class HomeBg extends Drawable {
 
     HomeBg() {
         ColorMatrix m = new ColorMatrix();
-        m.setSaturation(0.55f);
+        m.setSaturation(0.75f);
         pic.setColorFilter(new ColorMatrixColorFilter(m));
-        pic.setAlpha(118);
+        pic.setAlpha(190); // 1.2.3: was 118, too faint behind the buttons
     }
 
     private static Bitmap picture(int w, int h) {
@@ -63,7 +63,7 @@ final class HomeBg extends Drawable {
         }
         // darker at the top (title) and the bottom (start button), lighter in the middle
         veil.setShader(new LinearGradient(0, b.top, 0, b.bottom,
-                new int[]{0xF20E1116, 0xB30E1116, 0xA60E1116, 0xEB0E1116},
+                new int[]{0xE00E1116, 0x800E1116, 0x700E1116, 0xD60E1116},
                 new float[]{0f, 0.35f, 0.7f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(b, veil);
     }

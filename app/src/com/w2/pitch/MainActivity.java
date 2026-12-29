@@ -151,6 +151,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private final java.util.concurrent.atomic.AtomicBoolean dbgPosted = new java.util.concurrent.atomic.AtomicBoolean();
 
     private TextToSpeech tts;
+    private Voice voice;
     private boolean ttsReady;
     private ToneGenerator tone;
 
@@ -230,6 +231,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
 
         tts = new TextToSpeech(this, this);
+        voice = new Voice(this);
         updater = new Updater(this, this);
 
         displayListener = new DisplayManager.DisplayListener() {
@@ -311,6 +313,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     protected void onPause() {
         super.onPause();
         resumed = false;
+        if (voice != null && voice.recording()) {
+            voice.stopRecord(false);
+            VoicePanel.refreshAll();
+        }
         if (calStep > 0) calCancel();
         stopGuideSensor();
         stopCamera();
@@ -324,6 +330,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.removeCallbacks(publish);
         if (viewer != null) viewer.destroy();
         if (tts != null) tts.shutdown();
+        if (voice != null) voice.release();
         if (tone != null) tone.release();
     }
 
@@ -465,6 +472,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     }
                 });
 
+        // 1.2.3: the tab strip is see-through too, so the ballpark shows behind it
+        tabs.setBackground(Ui.round(Ui.glass(Ui.PANEL, 0x99), Ui.glass(Ui.LINE, 0xD9), 16, 1));
+
         // one line on what starts, with 바꾸기
         String infoText;
         if (bat) {
@@ -478,7 +488,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout info = new LinearLayout(this);
         info.setGravity(Gravity.CENTER_VERTICAL);
         info.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(12), Ui.dp(6));
-        info.setBackground(Ui.ripple(Ui.round(Ui.PANEL, Ui.BORDER, 12, 1)));
+        info.setBackground(Ui.ripple(Ui.round(Ui.glass(Ui.PANEL, 0x99), Ui.glass(Ui.BORDER, 0xD9), 12, 1)));
         info.setMinimumHeight(Ui.dp(48));
         TextView it = Ui.text(this, infoText, 13, Ui.TEXT, false);
         it.setMaxLines(2);
@@ -782,6 +792,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
         List<View> cells = new ArrayList<View>();
         List<Boolean> wide = new ArrayList<Boolean>();
+        if (setTab != 2) VoicePanel.leave();
         if (setTab == 0) {
             cells.add(optCell("카메라 위치", CAM_SHORT, new Opt() {
                 public int get() {
@@ -962,6 +973,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Button home = Ui.roundIcon(this, Icon.HOME, "홈으로", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                VoicePanel.leave();
                 showStart();
             }
         });
@@ -974,7 +986,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         TextView t = Ui.text(this, "투구 연습 설정", land ? 18 : 20, Ui.TEXT, true);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout tabs = Ui.tabs(this, new String[]{"기본", "고급"}, null, setTab, false, land ? 44 : 46, new Ui.IntPick() {
+        LinearLayout tabs = Ui.tabs(this, new String[]{"기본", "고급", "음성"}, null, setTab, false, land ? 44 : 46, new Ui.IntPick() {
             public void pick(int i) {
                 setTab = i;
                 showSettings(settingsFromLive);
@@ -987,7 +999,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         tp.leftMargin = Ui.dp(10);
         head.addView(t, tp);
         if (land) {
-            LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(Ui.dp(240), -2);
+            LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(Ui.dp(300), -2);
             tbp.leftMargin = Ui.dp(10);
             head.addView(tabs, tbp);
         }
@@ -995,14 +1007,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hp.leftMargin = Ui.dp(10);
         head.addView(help, hp);
 
-        LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
-        ScrollView gs = new ScrollView(this);
-        gs.addView(grid, new ScrollView.LayoutParams(-1, -2));
-        Ui.fillGrid(gs, grid);
+        View gs;
+        if (setTab == 2) {
+            gs = VoicePanel.build(this, voice, prefs, land, false);
+        } else {
+            LinearLayout grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
+            ScrollView sv = new ScrollView(this);
+            sv.addView(grid, new ScrollView.LayoutParams(-1, -2));
+            Ui.fillGrid(sv, grid);
+            gs = sv;
+        }
 
         LinearLayout next = Ui.longButton(this, fromLive ? "저장하고 판정으로" : "다음: 존 맞추기", land, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                VoicePanel.leave();
                 if (settingsFromLive) {
                     openCamScreen(zone != null ? SCR_LIVE : SCR_ZONE);
                 } else {
@@ -1066,7 +1085,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         + "카메라 속도: 120fps는 시험이에요. 못 하면 알아서 보통으로 돌아와요.\n"
                         + "존 자동 그리기: 포수 얼굴 위치로 존을 먼저 그려요.\n"
                         + "화면 180도: 폰을 거꾸로 붙였을 때 켜요.\n"
-                        + "공 들어오는 쪽: 이쪽에서 존까지 날아온 공만 판정해요.")
+                        + "공 들어오는 쪽: 이쪽에서 존까지 날아온 공만 판정해요.\n"
+                        + "음성: 판정 단어와 효과음마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.")
                 .setPositiveButton("닫기", null)
                 .show();
     }
@@ -1406,10 +1426,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.removeCallbacks(autoZoneRun);
         if (mode == SCR_ZONE && autoZone && sampleMode < 0) ui.postDelayed(autoZoneRun, 1500);
         if (mode == SCR_LIVE) remindGloveHeight();
+        if (mode == SCR_LIVE) playBall();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        VoicePanel.onResult(this, requestCode, resultCode, data);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (VoicePanel.onPermission(this, requestCode, results)) return;
         if (requestCode != REQ_CAMERA) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && pendingCamScreen >= 0) {
             int m = pendingCamScreen;
@@ -2715,6 +2743,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         lastCall = null;
         refreshLive();
         Toast.makeText(this, game.gameNo + "경기를 새로 시작해요", Toast.LENGTH_SHORT).show();
+        if (screen == SCR_LIVE) playBall();
     }
 
     private void setDebug(boolean on) {
@@ -3053,6 +3082,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.nx = nx;
         p.ny = ny;
         Game.Call c = game.add(p);
+        if (voiceOn && voice != null && VoicePanel.fxOn(prefs)) voice.fx(Voice.FX_MITT); // 1.2.3
         lastAddAt = SystemClock.uptimeMillis();
         ui.removeCallbacks(freshBoard);
         ui.postDelayed(freshBoard, AT_BAT_HOLD_MS + 50);
@@ -3144,13 +3174,37 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void speak(Game.Call c) {
-        if (ttsReady && callVoice) {
-            Bundle b = new Bundle();
-            b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
-            tts.speak(c.say, TextToSpeech.QUEUE_FLUSH, b, "call");
-            return;
+        if (callVoice) {
+            // 1.2.3: the user's own sounds for these words, or the phone's voice reading the same line as before
+            if (voice != null && voice.say(c.say, callKeys(c))) return;
+            if (ttsReady) {
+                Bundle b = new Bundle();
+                b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
+                tts.speak(c.say, TextToSpeech.QUEUE_FLUSH, b, "call");
+                return;
+            }
         }
         beep(c.color == Ui.YELLOW || c.color == Ui.RED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_BEEP, 300);
+    }
+
+    /** The words of a call, for the 음성 tab's sounds ("#..." is read by the phone's voice). */
+    private static String[] callKeys(Game.Call c) {
+        if (c.say == null) return null;
+        List<String> k = new ArrayList<String>();
+        if (c.say.startsWith("판정 변경")) k.add("#판정 변경");
+        if (c.text.startsWith("삼진")) {
+            k.add("so");
+            if (c.say.contains("쓰리 아웃")) k.add("change");
+        } else if (c.text.startsWith("볼넷")) k.add("bb");
+        else if (c.text.startsWith("스트라이크")) k.add("strike");
+        else if (c.text.startsWith("볼")) k.add("ball");
+        else return null;
+        return k.toArray(new String[0]);
+    }
+
+    /** 1.2.3: 플레이볼 when judging starts on a game with no pitches yet. */
+    private void playBall() {
+        if (voiceOn && callVoice && voice != null && game.current().isEmpty()) voice.say("플레이볼!", "playball");
     }
 
     private void beep(int toneType, int ms) {
