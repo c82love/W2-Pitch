@@ -1311,7 +1311,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "지금", now,
                 "고속(" + hsFps + "fps) 요청 결과", log,
                 "이 폰이 앱에 알려 준 카메라 속도", report,
-                "읽는 법", "'압축기가 받음'은 녹화 통로로 실제 들어온 장 수, '앱이 처리'는 공 찾기가 본 장 수예요. 둘이 비슷하면 잘 되는 거예요. '카메라 보고'는 카메라가 스스로 알린 숫자라 참고만 해요. "
+                "읽는 법", "'압축기가 받음'은 녹화 통로로 실제 들어온 장 수, '앱이 처리'는 공 찾기가 본 장 수예요. 둘이 비슷하면 잘 되는 거예요. "
                         + "'녹화 통로'는 고속 모드의 모든 장을 영상 압축기를 거쳐 받는 방식이고, '화면 통로'는 화면용 그림을 받는 방식이에요(폰이 화면용은 1/4만 줄 수 있어요). "
                         + "'고속(슬로모션) 모드: 있음'이고 1280×720에 120이 있으면 앱도 120fps를 쓸 수 있어요. "
                         + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Pitch에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
@@ -1943,7 +1943,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         topBar.addView(homeBtn, hbp);
         chip = Ui.text(this, "", 13, Ui.TEXT, false);
         // 1.3.8: the state on the first line, the camera speed on its own smaller line(s) under it
-        chip.setMaxLines(3);
+        // 1.3.9: two lines at most and a fixed height, so a new number never makes the screen lay out again
+        chip.setMaxLines(2);
         chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
         chip.setLineSpacing(0, 0.95f);
         chip.setMinHeight(Ui.dp(48));
@@ -1954,7 +1955,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 if (screen == SCR_ZONE && !auxMode && sampleMode < 0) pickCamOnZone();
             }
         });
-        topBar.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
+        topBar.addView(chip, new LinearLayout.LayoutParams(0, Ui.dp(48), 1));
         startBtn = Ui.primary(this, "투구 시작", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3630,12 +3631,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.3.5: the frames that really arrive; with 120 asked for, whether that mode is on
         // 1.3.7: in the fast mode, what the camera sends and what the app looks at, apart
         String f;
-        if (fps <= 0) f = "";
+        // 1.3.9: the speed line stays, so a camera that sends nothing shows as such
+        String starting = camera != null ? camera.startingNote() : null;
+        if (starting != null) f = starting;
+        else if (fps <= 0) f = isCamScreen() ? "카메라 화면 기다리는 중" : "";
         else if (!hs120) f = Math.round(fps) + "fps";
         else if (hsLive && camera != null) {
             float cf = camera.cameraFps();
             int lost = camera.lostPerSecond();
-            f = camera.highSpeedFps() + "모드 · 받음 " + (cf > 0 ? String.valueOf(Math.round(cf)) : "-") + " · 처리 " + Math.round(fps) + "fps"
+            f = camera.highSpeedFps() + "모드" + (cf > 0 ? " · 받음 " + Math.round(cf) : "") + " · 처리 " + Math.round(fps) + "fps"
                     + (lost > 0 ? " · 놓침 " + lost + "/초" : "");
         } else f = "고속 안 됨 · 처리 " + Math.round(fps) + "fps";
         if (remote != null && remote.viewerConnected()) f += (f.length() > 0 ? " · " : "") + "다른 폰 연결됨";
