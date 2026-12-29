@@ -86,6 +86,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private int countIdx;      // index into COUNTS / ABS
     private int pickMode;      // 0 app mixes, 1 set order, 2 picked on the remote
     private boolean rhb = true, previewKind, showInset = true;
+    private int insL, insR, insB;
     private int pitcherKind;   // 0 3D figure, 1 video
     private int auxKind;       // 0 none, 1 catcher spot, 2 floor
     private int tvLagMs = -1;  // -1 = not measured yet
@@ -211,6 +212,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
                 page.setPadding(in.getSystemWindowInsetLeft(), 0, in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+                insL = in.getSystemWindowInsetLeft();
+                insR = in.getSystemWindowInsetRight();
+                insB = in.getSystemWindowInsetBottom();
                 return in;
             }
         });
@@ -1464,6 +1468,100 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private TextView sideInfo;
 
+    /** 1.3.1: width of the word and button strip beside the camera picture, lying down */
+    private static final int CAM_STRIP = 240;
+
+    private LinearLayout camPanel() {
+        LinearLayout bar = Ui.vbox(this);
+        bar.setBackground(Ui.round(0xE6151A22, Ui.LINE, 14, 1));
+        bar.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(10));
+        bar.setClickable(true);
+        return bar;
+    }
+
+    /** a long hint folded to a few lines; a tap shows all of it (and folds it again) */
+    private TextView foldText(String s) {
+        final TextView t = Ui.text(this, s, 12, Ui.SUB2, false);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setContentDescription(s);
+        return t;
+    }
+
+    private void addHelp(LinearLayout bar, final TextView help, boolean land) {
+        final int folded = land ? 4 : 2;
+        help.setMaxLines(folded);
+        help.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                help.setMaxLines(help.getMaxLines() == folded ? 30 : folded);
+            }
+        });
+        if (land) {
+            // lying down the hint gets the room that is left and scrolls when opened
+            ScrollView sv = new ScrollView(this);
+            sv.addView(help, new ScrollView.LayoutParams(-1, -2));
+            bar.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) sv.getLayoutParams();
+            p.topMargin = Ui.dp(6);
+        } else {
+            bar.addView(help, Ui.lpTop(-1, -2, 6));
+        }
+    }
+
+    /** puts the panel beside (lying down) or under (standing up) the picture and makes the picture fit the rest */
+    private void addCamPanel(final FrameLayout f, final View top, final LinearLayout bar) {
+        boolean land = landscape();
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? Ui.dp(CAM_STRIP) : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
+        bl.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(8));
+        f.addView(bar, bl);
+        final int forScreen = screen;
+        View.OnLayoutChangeListener fit = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l == or - ol && b - t == ob - ot) return;
+                v.post(new Runnable() {
+                    public void run() {
+                        fitCamBox(forScreen, top, bar);
+                    }
+                });
+            }
+        };
+        top.addOnLayoutChangeListener(fit);
+        bar.addOnLayoutChangeListener(fit);
+        // touches on the rest of the page go to the camera picture, moved into the picture's own place
+        f.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                int[] a = new int[2], c = new int[2];
+                v.getLocationOnScreen(a);
+                overlay.getLocationOnScreen(c);
+                MotionEvent me = MotionEvent.obtain(e);
+                me.offsetLocation(a[0] - c[0], a[1] - c[1]);
+                boolean used = overlay.dispatchTouchEvent(me);
+                me.recycle();
+                return used;
+            }
+        });
+    }
+
+    private void fitCamBox(int forScreen, View top, View bar) {
+        if (screen != forScreen) return;
+        boolean land = landscape();
+        int th = top.getHeight();
+        FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) bar.getLayoutParams();
+        if (land && blp.topMargin != th + Ui.dp(8)) {
+            blp.topMargin = th + Ui.dp(8);
+            bar.setLayoutParams(blp);
+        }
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) camBox.getLayoutParams();
+        int l = insL, t = th, r = insR, b = insB;
+        if (land) r += Ui.dp(CAM_STRIP) + Ui.dp(16);
+        else b += bar.getHeight() + Ui.dp(16);
+        if (p.leftMargin != l || p.topMargin != t || p.rightMargin != r || p.bottomMargin != b) {
+            p.setMargins(l, t, r, b);
+            camBox.setLayoutParams(p);
+        }
+    }
+
     private void showSide() {
         screen = S_SIDE;
         if (running) endSession(false);
@@ -1473,18 +1571,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, "폰은 홈플레이트 건너편 2.5~3m에 가로로 두고, 타자는 TV를 보며 옆으로 서요(배치도는 ⓘ). "
+        TextView help = foldText("폰은 홈플레이트 건너편 2.5~3m에 가로로 두고, 타자는 TV를 보며 옆으로 서요(배치도는 ⓘ). "
                         + lineWord() + " 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자를 타자 무릎~가슴 높이에 맞춰요. "
-                        + (wholeBat ? "배트를 화면에서 누르면 색을 잡아요." : "배트 끝 테이프를 화면에서 누르면 색을 잡아요."),
-                12, Ui.TEXT, false);
-        help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
-        help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
-        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        hl.setMargins(Ui.dp(8), Ui.dp(66), Ui.dp(8), 0);
-        f.addView(help, hl);
+                        + (wholeBat ? "배트를 화면에서 누르면 색을 잡아요." : "배트 끝 테이프를 화면에서 누르면 색을 잡아요."));
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(0xB30E1116);
+        top.setBackgroundColor(0xE60E1116);
         top.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
         top.addView(Ui.roundIcon(this, Icon.HOME, "홈으로", click(new Runnable() {
             public void run() {
@@ -1528,18 +1620,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         top.addView(setB, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
         f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
-        sideInfo.setSingleLine(true);
-        sideInfo.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
-        sideInfo.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
-        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-        il.setMargins(0, Ui.dp(land ? 118 : 150), Ui.dp(8), 0);
-        f.addView(sideInfo, il);
-        addGuideText(f, land);
+        sideInfo.setMaxLines(2);
+        addGuideText(null, land);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
-        bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        // 1.3.1: the words and buttons sit beside the picture (strip on the right lying down,
+        // band at the bottom standing up), so the zone box, the plate and the warnings stay clear
+        LinearLayout bar = camPanel();
+        bar.addView(sideInfo, new LinearLayout.LayoutParams(-1, -2));
+        bar.addView(guideTv, Ui.lpTop(-1, -2, 4));
         Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : batWord() + " 색 잡기", click(new Runnable() {
             public void run() {
                 pickColorNext = true;
@@ -1566,26 +1654,23 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         }));
         Button[] all = {colorB, sideB, handB};
-        for (Button b : all) b.setTextSize(12);
+        for (Button b : all) {
+            b.setTextSize(12);
+            Ui.fit(b);
+        }
         startB.setTextSize(17);
-        LinearLayout r1 = new LinearLayout(this);
-        r1.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
-        r1.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
-        for (int i = 0; i < all.length; i++) r1.addView(all[i], Ui.weight(1, i == 0 ? 0 : 6));
-        bar.setBackground(null);
-        bar.setPadding(0, 0, 0, 0);
-        bar.addView(r1);
+        addHelp(bar, help, land);
+        if (land) {
+            bar.addView(colorB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            bar.addView(Ui.row(this, 6, sideB, handB), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        } else {
+            LinearLayout r1 = new LinearLayout(this);
+            for (int i = 0; i < all.length; i++) r1.addView(all[i], Ui.weight(1, i == 0 ? 0 : 6));
+            bar.addView(r1, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        }
         bar.addView(startB, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 8));
-        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? Ui.dp(440) : -1, -2, Gravity.BOTTOM | Gravity.END);
-        bl.setMargins(Ui.dp(12), 0, Ui.dp(12), Ui.dp(12));
-        f.addView(bar, bl);
+        addCamPanel(f, top, bar);
         setPage(f, false);
-        // touches on the empty part of the page go to the camera picture
-        f.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                return overlay.dispatchTouchEvent(e);
-            }
-        });
         ui.removeCallbacks(sideTick);
         ui.post(sideTick);
         updateGuideSensor();
@@ -1977,6 +2062,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         guideTv.setGravity(Gravity.CENTER);
         guideTv.setBackground(Ui.round(0xD90E1116, 0, 10, 0));
         guideTv.setPadding(Ui.dp(10), Ui.dp(5), Ui.dp(10), Ui.dp(5));
+        if (f == null) {
+            // 1.3.1: goes into the panel beside the picture
+            guideTv.setMaxLines(3);
+            guideTv.setGravity(Gravity.START);
+            guideTv.setBackground(null);
+            guideTv.setPadding(0, 0, 0, 0);
+            return;
+        }
         FrameLayout.LayoutParams gl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         gl.setMargins(Ui.dp(12), 0, Ui.dp(12), Ui.dp(land ? 70 : 118));
         f.addView(guideTv, gl);
@@ -3523,24 +3616,15 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, "보조 카메라 · " + (auxKind == 2 ? "바닥" : "포수 자리") + " · " + lineWord() + " 선을 홈플레이트 몸쪽 끝, 파란 선을 바깥쪽 끝에 맞춰요. 영상은 안 보내고 결과만 보내요.",
-                12, Ui.TEXT, false);
-        help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
-        help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
-        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        hl.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), 0);
-        f.addView(help, hl);
+        TextView help = foldText("보조 카메라 · " + (auxKind == 2 ? "바닥" : "포수 자리") + " · " + lineWord() + " 선을 홈플레이트 몸쪽 끝, 파란 선을 바깥쪽 끝에 맞춰요. 영상은 안 보내고 결과만 보내요.");
         auxStatus = Ui.text(this, "", 13, Ui.YELLOW, true);
-        auxStatus.setSingleLine(true);
-        auxStatus.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
-        auxStatus.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
-        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-        sl.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
-        f.addView(auxStatus, sl);
-        addGuideText(f, land);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
-        bar.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        auxStatus.setMaxLines(2);
+        addGuideText(null, land);
+        // 1.3.1: words and buttons beside the picture, as on the side camera screen
+        LinearLayout bar = camPanel();
+        bar.addView(auxStatus, new LinearLayout.LayoutParams(-1, -2));
+        bar.addView(guideTv, Ui.lpTop(-1, -2, 4));
+        addHelp(bar, help, land);
         Button colorB = Ui.secondary(this, tracker.hasColor() ? "색 다시 잡기" : batWord() + " 색 잡기", click(new Runnable() {
             public void run() {
                 pickColorNext = true;
@@ -3578,18 +3662,22 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         }));
         Button[] bs = {colorB, placeB, swapB, flipB, endB};
-        for (int i = 0; i < bs.length; i++) {
-            bs[i].setTextSize(12);
-            bar.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 4));
+        for (Button b : bs) {
+            b.setTextSize(12);
+            Ui.fit(b);
         }
-        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        bl.setMargins(Ui.dp(6), 0, Ui.dp(6), Ui.dp(6));
-        f.addView(bar, bl);
-        f.setOnTouchListener(new View.OnTouchListener() {
-            public boolean onTouch(View v, MotionEvent e) {
-                return overlay.dispatchTouchEvent(e);
-            }
-        });
+        if (land) {
+            bar.addView(Ui.row(this, 6, colorB, placeB), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            bar.addView(Ui.row(this, 6, swapB, flipB), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            bar.addView(endB, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        } else {
+            LinearLayout r1 = new LinearLayout(this);
+            for (int i = 0; i < bs.length; i++) r1.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 4));
+            bar.addView(r1, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        }
+        View topSpace = new View(this); // no top bar here: the picture starts at the top
+        f.addView(topSpace, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
+        addCamPanel(f, topSpace, bar);
         setPage(f, false);
         updateGuideSensor();
         ui.removeCallbacks(auxHello);

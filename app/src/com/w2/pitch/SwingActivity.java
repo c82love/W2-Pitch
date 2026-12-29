@@ -75,6 +75,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private FrameLayout root, camBox, page;
+    private int insL, insR, insB;
     private TextureView camTv;
     private CameraController camera;
     private LiveOverlay live;
@@ -143,6 +144,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         setContentView(root);
         root.setOnApplyWindowInsetsListener((v, in) -> {
             page.setPadding(in.getSystemWindowInsetLeft(), 0, in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            insL = in.getSystemWindowInsetLeft();
+            insR = in.getSystemWindowInsetRight();
+            insB = in.getSystemWindowInsetBottom();
             return in;
         });
         camera = new CameraController(this, camTv, this);
@@ -717,20 +721,30 @@ public class SwingActivity extends Activity implements CameraController.Listener
         boolean land = land();
         FrameLayout f = new FrameLayout(this);
         LinearLayout top = topBar("스윙 기다리는 중");
-        top.setBackgroundColor(0xB30E1116);
+        top.setBackgroundColor(0xE60E1116);
         f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        // 1.3.1: the words and buttons sit beside the camera picture (a strip on the right lying
+        // down, a band at the bottom standing up), and the picture gets smaller to make room,
+        // so nothing covers the gray person or the plate drawing
         camInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
-        camInfo.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
-        camInfo.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
-        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-        il.setMargins(Ui.dp(10), Ui.dp(66), Ui.dp(10), 0);
-        f.addView(camInfo, il);
+        camInfo.setMaxLines(2);
 
         LinearLayout bar = Ui.vbox(this);
-        bar.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
-        bar.setPadding(Ui.dp(8), Ui.dp(8), Ui.dp(8), Ui.dp(8));
-        bar.addView(Ui.text(this, "회색 사람 그림에 몸을 맞춰 서서 준비 자세로 1초 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 오늘 한 스윙 " + today.size() + "번.",
-                12, Ui.TEXT, false));
+        bar.setBackground(Ui.round(0xE6151A22, Ui.LINE, 14, 1));
+        bar.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(10));
+        bar.setClickable(true);
+        bar.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
+        TextView how = Ui.text(this, "회색 사람 그림에 몸을 맞춰 서서 준비 자세로 1초 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 오늘 한 스윙 " + today.size() + "번.",
+                12, Ui.TEXT, false);
+        if (land) {
+            // lying down the words get what room is left and scroll if they need to
+            ScrollView hs = new ScrollView(this);
+            hs.addView(how, new ScrollView.LayoutParams(-1, -2));
+            bar.addView(hs, Ui.lpTop(-1, 0, 4));
+            ((LinearLayout.LayoutParams) hs.getLayoutParams()).weight = 1;
+        } else {
+            bar.addView(how, Ui.lpTop(-1, -2, 4));
+        }
         Button colorB = Ui.secondary(this, tracker.hasColor() ? "배트 색 다시 잡기" : "배트 색 잡기", v -> {
             pickColorNext = true;
             toast(wholeBat ? "화면에서 배트를 눌러 주세요" : "화면에서 배트 끝 테이프를 눌러 주세요");
@@ -742,17 +756,67 @@ public class SwingActivity extends Activity implements CameraController.Listener
         });
         Button listB = Ui.secondary(this, "오늘 스윙 보기", v -> show(S_LIST));
         Button[] bs = {colorB, plateB, listB};
-        LinearLayout r = new LinearLayout(this);
-        for (int i = 0; i < bs.length; i++) {
-            bs[i].setTextSize(12);
-            r.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 6));
+        if (land) {
+            for (int i = 0; i < bs.length; i++) {
+                bs[i].setTextSize(13);
+                bar.addView(bs[i], Ui.lpTop(-1, Ui.dp(Ui.H), i == 0 ? 8 : 6));
+            }
+        } else {
+            LinearLayout r = new LinearLayout(this);
+            for (int i = 0; i < bs.length; i++) {
+                bs[i].setTextSize(12);
+                r.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 6));
+            }
+            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         }
-        bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
-        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? Ui.dp(460) : -1, -2, Gravity.BOTTOM | Gravity.END);
-        bl.setMargins(Ui.dp(12), 0, Ui.dp(12), Ui.dp(12));
+        final int strip = Ui.dp(CAM_STRIP);
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? strip : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
+        bl.setMargins(Ui.dp(8), Ui.dp(land ? 52 : 0), Ui.dp(8), Ui.dp(8));
         f.addView(bar, bl);
-        f.setOnTouchListener((v, e) -> live.dispatchTouchEvent(e));
+        // the picture takes what is left: under the top bar and beside (or above) the strip
+        final LinearLayout topF = top;
+        final LinearLayout barF = bar;
+        View.OnLayoutChangeListener fit = (v, l, t, r2, b2, ol, ot, or2, ob) -> {
+            if (r2 - l == or2 - ol && b2 - t == ob - ot) return;
+            v.post(() -> fitCamBox(topF, barF));
+        };
+        top.addOnLayoutChangeListener(fit);
+        bar.addOnLayoutChangeListener(fit);
+        f.setOnTouchListener((v, e) -> {
+            // the picture no longer fills the screen, so move the touch into the picture's own place
+            int[] a = new int[2], b = new int[2];
+            v.getLocationOnScreen(a);
+            live.getLocationOnScreen(b);
+            MotionEvent me = MotionEvent.obtain(e);
+            me.offsetLocation(a[0] - b[0], a[1] - b[1]);
+            boolean used = live.dispatchTouchEvent(me);
+            me.recycle();
+            return used;
+        });
         return f;
+    }
+
+    /** 1.3.1: width of the word and button strip beside the camera picture, lying down */
+    private static final int CAM_STRIP = 230;
+
+    /** the camera picture sits under the top bar and beside (lying down) or above (standing up) the strip */
+    private void fitCamBox(View top, View bar) {
+        if (screen != S_CAM) return;
+        boolean land = land();
+        int th = top.getHeight();
+        FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) bar.getLayoutParams();
+        if (land && blp.topMargin != th + Ui.dp(6)) {
+            blp.topMargin = th + Ui.dp(6);
+            bar.setLayoutParams(blp);
+        }
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) camBox.getLayoutParams();
+        int l = insL, t = th, r = insR, b = insB;
+        if (land) r += Ui.dp(CAM_STRIP) + Ui.dp(16);
+        else b += bar.getHeight() + Ui.dp(16);
+        if (p.leftMargin != l || p.topMargin != t || p.rightMargin != r || p.bottomMargin != b) {
+            p.setMargins(l, t, r, b);
+            camBox.setLayoutParams(p);
+        }
     }
 
     /** guide person (stance, chest toward the phone), from the mockup: x around 1, feet at 1.85 */
@@ -806,7 +870,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 p.setTextSize(Ui.dp(11));
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
-                c.drawText("홈플레이트를 여기에 맞춰요", cx, top + (pcy + dy * 1.05f - .35f) * unit + Ui.dp(16), p);
+                // 1.3.1: under the plate when there is room, otherwise beside it, never off the picture
+                float ly = top + (pcy + dy * 1.05f - .35f) * unit + Ui.dp(16);
+                if (ly <= oy + h - Ui.dp(4)) {
+                    c.drawText("홈플레이트를 여기에 맞춰요", cx, ly, p);
+                } else {
+                    p.setTextAlign(Paint.Align.LEFT);
+                    c.drawText("← 홈플레이트를 여기에", cx + .24f * unit, top + (pcy - .35f) * unit + Ui.dp(4), p);
+                }
                 p.clearShadowLayer();
             }
             // live stick figure

@@ -446,6 +446,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
+    /** 1.3.1: width of the button strip beside the picture on the zone screen, lying down */
+    private static final int ZONE_STRIP = 220;
+
     private boolean landscape() {
         return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
@@ -669,24 +672,45 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.2.1: everything sits in the middle of the screen, over a faint ballpark
         LinearLayout body = new LinearLayout(this);
         if (land) {
-            body.setOrientation(LinearLayout.HORIZONTAL);
-            body.setGravity(Gravity.CENTER_VERTICAL);
-            body.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
+            // 1.3.1: title line across the top, then two columns that start and end on the same lines:
+            // the tabs, the info line and 연습 시작 on the left, the six tiles stretched to the same height on the right
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(Ui.dp(16), Ui.dp(8), Ui.dp(16), Ui.dp(10));
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.BOTTOM);
+            title.setGravity(Gravity.START | Gravity.BOTTOM);
+            titleRow.removeView(title);
+            titleRow.removeView(versionView);
+            top.addView(title, new LinearLayout.LayoutParams(-2, -2));
+            versionView.setPadding(Ui.dp(10), 0, Ui.dp(8), Ui.dp(4));
+            top.addView(versionView, new LinearLayout.LayoutParams(-2, -2));
+            top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            if (rec != null) {
+                rec.setPadding(Ui.dp(8), 0, 0, Ui.dp(4));
+                top.addView(rec, new LinearLayout.LayoutParams(-2, -2));
+            }
+            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            body.addView(top, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout cols2 = new LinearLayout(this);
+            cols2.setOrientation(LinearLayout.HORIZONTAL);
+            cols2.setBaselineAligned(false);
             LinearLayout left = Ui.vbox(this);
-            left.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
-            left.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
-            left.addView(tabs, Ui.lpTop(-1, -2, 10));
+            left.addView(tabs, new LinearLayout.LayoutParams(-1, -2));
             left.addView(info, Ui.lpTop(-1, -2, 8));
             left.addView(goView, Ui.lpTop(-1, goH, 8));
-            if (rec != null) left.addView(rec);
-            left.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
-            body.addView(left, new LinearLayout.LayoutParams(Ui.dp(240), -1));
-            LinearLayout gl = Ui.vbox(this);
-            gl.setGravity(Gravity.CENTER_VERTICAL);
-            gl.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+            cols2.addView(left, new LinearLayout.LayoutParams(Ui.dp(250), -2));
+            // the tile rows share the height of the left column
+            for (int i = 0; i < grid.getChildCount(); i++) {
+                LinearLayout.LayoutParams rp = (LinearLayout.LayoutParams) grid.getChildAt(i).getLayoutParams();
+                rp.height = 0;
+                rp.weight = 1;
+            }
             LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(0, -1, 1);
-            gp.leftMargin = Ui.dp(16);
-            body.addView(gl, gp);
+            gp.leftMargin = Ui.dp(14);
+            cols2.addView(grid, gp);
+            body.addView(cols2, Ui.lpTop(-1, -2, 8));
+            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             body.setOrientation(LinearLayout.VERTICAL);
             body.setPadding(Ui.dp(16), Ui.dp(12), Ui.dp(16), Ui.dp(12));
@@ -1540,6 +1564,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private boolean liveFromZone;
     private Button homeBtn;
     private LinearLayout zoneBottom;
+    private View zoneSpacer;
+    private Button zoomIn, zoomOut;
 
     private void goHomeFromCam() {
         if (screen == SCR_ZONE && zone != null && !auxMode && sampleMode < 0) {
@@ -1687,25 +1713,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint = Ui.text(this, "두 손가락으로 확대 · 사각형을 끌어 홈플레이트 위로 · 노란 점으로 크기", 11, Ui.SUB2, false);
         zoneHint.setBackground(Ui.round(0xB30E1116, 0, 8, 0));
         zoneHint.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-        zoneHint.setMaxLines(2);
-        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        hlp.topMargin = Ui.dp(64);
-        hlp.leftMargin = hlp.rightMargin = Ui.dp(8);
-        camFrame.addView(zoneHint, hlp);
+        zoneHint.setMaxLines(4);
 
 
         // 0.8.5: how to place the phone (level and height), on the zone screen
         guideText = Ui.text(this, "", 12, Ui.TEXT, true);
         guideText.setBackground(Ui.round(0xB30E1116, 0, 8, 0));
         guideText.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-        guideText.setMaxLines(2);
+        guideText.setMaxLines(3);
         guideText.setVisibility(View.GONE);
-        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        glp.topMargin = Ui.dp(104);
-        glp.leftMargin = glp.rightMargin = Ui.dp(8);
-        camFrame.addView(guideText, glp);
 
-        // 1.2.0: one row "+ | 2.0배 | −" above one long 연습 시작 button
+        // 1.3.1: one row "− | 2.0배 | +" above one long 연습 시작 button
         zoomCol = new LinearLayout(this);
         zoomCol.setOrientation(LinearLayout.HORIZONTAL);
         zoomCol.setGravity(Gravity.CENTER);
@@ -1729,12 +1747,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoomText.setGravity(Gravity.CENTER);
         zoomText.setBackground(Ui.round(0xB30E1116, 0, 8, 0));
         zoomText.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-        zoomText.setMinWidth(Ui.dp(84));
-        zoomCol.addView(zin, new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(48)));
+        zoomText.setMinWidth(Ui.dp(64));
+        zoomOut = zout;
+        zoomIn = zin;
+        zoomCol.addView(zout, new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(48)));
         LinearLayout.LayoutParams ztp = new LinearLayout.LayoutParams(-2, -2);
         ztp.leftMargin = ztp.rightMargin = Ui.dp(8);
         zoomCol.addView(zoomText, ztp);
-        zoomCol.addView(zout, new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(48)));
+        zoomCol.addView(zin, new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(48)));
 
         zoneDone = Ui.primary(this, "연습 시작", new View.OnClickListener() {
             @Override
@@ -1755,10 +1775,33 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         zoneDone.setTextSize(17);
+        // 1.3.1: the hint, the phone-height line, the zoom row and 연습 시작 sit together in one block
+        // beside the picture (a strip on the right lying down, a band at the bottom standing up),
+        // and the picture is made smaller so nothing covers the zone or the plate drawing
         zoneBottom = Ui.vbox(this);
-        zoneBottom.addView(zoomCol, new LinearLayout.LayoutParams(-1, -2));
+        zoneBottom.setBackground(Ui.round(0xE6151A22, Ui.LINE, 16, 1));
+        zoneBottom.setPadding(Ui.dp(10), Ui.dp(10), Ui.dp(10), Ui.dp(10));
+        zoneBottom.setClickable(true);
+        zoneBottom.addView(zoneHint, new LinearLayout.LayoutParams(-1, -2));
+        zoneBottom.addView(guideText, Ui.lpTop(-1, -2, 6));
+        zoneSpacer = new View(this);
+        zoneBottom.addView(zoneSpacer, new LinearLayout.LayoutParams(-1, 0, 1));
+        zoneBottom.addView(zoomCol, Ui.lpTop(-1, -2, 8));
         zoneBottom.addView(zoneDone, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 8));
         camFrame.addView(zoneBottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        zoneBottom.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l != or - ol || b - t != ob - ot) {
+                    v.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            fitPictureBesideBoard();
+                        }
+                    });
+                }
+            }
+        });
 
         callView = new TextView(this);
         callView.setGravity(Gravity.CENTER);
@@ -1959,9 +2002,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint.setVisibility(zv);
         zoneBottom.setVisibility(zv);
         zoomCol.setVisibility(sampleMode >= 0 ? View.GONE : View.VISIBLE);
-        FrameLayout.LayoutParams zbp = new FrameLayout.LayoutParams(land ? Ui.dp(400) : -1, -2, Gravity.BOTTOM | Gravity.END);
-        zbp.leftMargin = zbp.rightMargin = zbp.bottomMargin = Ui.dp(12);
+        FrameLayout.LayoutParams zbp = new FrameLayout.LayoutParams(land ? Ui.dp(ZONE_STRIP) : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
+        zbp.leftMargin = zbp.rightMargin = zbp.bottomMargin = Ui.dp(8);
         zoneBottom.setLayoutParams(zbp);
+        zoneHint.setBackground(null);
+        zoneHint.setPadding(0, 0, 0, 0);
+        zoneHint.setGravity(land ? Gravity.START : Gravity.CENTER_HORIZONTAL);
+        guideText.setBackground(null);
+        guideText.setPadding(0, 0, 0, 0);
+        guideText.setGravity(land ? Gravity.START : Gravity.CENTER_HORIZONTAL);
+        zoneSpacer.setVisibility(land ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams zop = new LinearLayout.LayoutParams(land ? 0 : Ui.dp(64), Ui.dp(48), land ? 1 : 0);
+        LinearLayout.LayoutParams zip = new LinearLayout.LayoutParams(land ? 0 : Ui.dp(64), Ui.dp(48), land ? 1 : 0);
+        zoomOut.setLayoutParams(zop);
+        zoomIn.setLayoutParams(zip);
         panelScroll.removeAllViews();
         if (live) {
             panelScroll.setVisibility(View.GONE);
@@ -2007,6 +2061,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else bottom = board.getHeight() + Ui.dp(12);
         }
         int top = screen == SCR_LIVE && !land ? topBar.getHeight() : 0;
+        // 1.3.1: on the zone screen the picture stays clear of the top bar and of the button block
+        if (screen == SCR_ZONE && zoneBottom != null && zoneBottom.getVisibility() != View.GONE) {
+            top = topBar.getHeight();
+            if (land) {
+                right = Ui.dp(ZONE_STRIP) + Ui.dp(12);
+                FrameLayout.LayoutParams zb = (FrameLayout.LayoutParams) zoneBottom.getLayoutParams();
+                if (zb.topMargin != top + Ui.dp(4)) {
+                    zb.topMargin = top + Ui.dp(4);
+                    zoneBottom.setLayoutParams(zb);
+                }
+            } else {
+                bottom = zoneBottom.getHeight() + Ui.dp(12);
+            }
+        }
         View[] vs = {texture, freezeView, overlay};
         for (View v : vs) {
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) v.getLayoutParams();
@@ -4746,6 +4814,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             zoneHint.setVisibility(zv);
             zoomCol.setVisibility(zv);
             zoneDone.setVisibility(zv);
+            zoneBottom.setVisibility(zv);
             layoutBars();
             updateGuideSensor();
             overlay.invalidate();
@@ -4757,6 +4826,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         zoneHint.setVisibility(View.GONE);
         zoomCol.setVisibility(View.GONE);
         zoneDone.setVisibility(View.GONE);
+        // keeps its room, so the picture doesn't change size in the middle of the glove steps
+        if (!live) zoneBottom.setVisibility(View.INVISIBLE);
         callView.setVisibility(View.GONE);
         calPanel.setVisibility(View.VISIBLE);
         calPanel.bringToFront();
