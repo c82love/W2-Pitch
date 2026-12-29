@@ -37,7 +37,7 @@ final class Updater {
         void onUpdateStatus(String status);
     }
 
-    private static final String LATEST = "https://api.github.com/repos/c82love/W2-Pitch/releases/latest";
+    private static final String LATEST = "https://api.github.com/repos/c82love/W2-Pitch-Releases/releases/latest";
 
     private final Activity act;
     private final Listener listener;

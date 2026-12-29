@@ -12,6 +12,7 @@
         android:label="W2-Pitch"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
 

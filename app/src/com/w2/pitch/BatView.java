@@ -1,6 +1,7 @@
 package com.w2.pitch;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -47,6 +48,26 @@ final class BatView extends View implements PitcherFigure.Projector {
     boolean tipSeen;
     boolean camUsed;
 
+    // ---- 1.1.3
+    /** the 3D model pitcher (null = not in this build: the plain figure is drawn) */
+    Model3D model;
+    /** the user's video with the green taken out, standing on the mound (null = not used) */
+    VidSprite sprite;
+    /** when the model or the cut-out video started the motion (0 = set position) */
+    long poseStart;
+    /** the batted ball on the raised camera (null = none) */
+    BatHit hit;
+    long hitAt;
+    boolean hitView = true;
+    String hitLine;
+    private int hitLand = -1;
+    private final Ballpark park = new Ballpark();
+    private Bitmap plateBg, fieldBg;
+    private int bgW, bgH;
+    private float[] modelHand;
+    private boolean modelHandRH;
+    private final float[] spriteHand = new float[2];
+
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] o = new float[3], o2 = new float[3], ball = new float[3];
@@ -72,7 +93,82 @@ final class BatView extends View implements PitcherFigure.Projector {
 
     /** true while something moves on the picture (the activity keeps redrawing) */
     boolean animating() {
-        return pitch != null || windStart != 0 || flash != 0;
+        long now = System.nanoTime();
+        if (pitch != null || windStart != 0 || flash != 0) return true;
+        if (poseStart != 0 && (now - poseStart) / 1e9f < motionEnd() + 0.2f) return true;
+        return hit != null && hitView && (now - hitAt) / 1e9f < hit.seconds() + 1.2f;
+    }
+
+    /** seconds after the start of the motion when he is back in the set position */
+    private float motionEnd() {
+        if (sprite != null) return sprite.length() + 0.6f;
+        if (model != null) return model.motionLength() + 0.8f;
+        return PitcherFigure.WINDUP * 1.6f;
+    }
+
+    /** the moving pitcher (model or cut-out video) starts now; returns seconds to the release */
+    float startMotion(long now) {
+        poseStart = now;
+        if (sprite != null) return sprite.releaseDelay();
+        if (model != null) return model.releaseDelay();
+        return PitcherFigure.RELEASE_AT * PitcherFigure.WINDUP;
+    }
+
+    /** the ball at the release in field metres for the model, so the pitch starts near his hand */
+    float[] modelRelease() {
+        boolean rh = figure.rightHanded;
+        if (model != null && (modelHand == null || modelHandRH != rh)) {
+            modelHand = model.ballPoint(model.rel, rh);
+            modelHandRH = rh;
+        }
+        return modelHand;
+    }
+
+    /** a new batted ball to fly (null clears it) */
+    void setHit(BatHit h, long at) {
+        hit = h;
+        hitAt = at;
+        hitLand = -1;
+        if (h == null) return;
+        float[][] P = h.path;
+        if (h.kind == BatHit.GROUND) {
+            // a ground ball rolls on: mark where it stops (or is picked up), not the first bounce
+            hitLand = P.length - 1;
+            return;
+        }
+        for (int i = 1; i < P.length; i++) {
+            if (P[i][1] < 0.3f && P[i - 1][1] >= 0.3f && P[i - 1][1] > P[i][1]) {
+                hitLand = i;
+                break;
+            }
+        }
+    }
+
+    private void backgrounds() {
+        int w = (int) W, h = (int) H;
+        if (plateBg != null && bgW == w && bgH == h) return;
+        plateBg = null;
+        fieldBg = null;
+        bgW = w;
+        bgH = h;
+        try {
+            park.plate(W, H);
+            plateBg = park.picture();
+        } catch (OutOfMemoryError e) {
+            plateBg = null;
+        }
+    }
+
+    private Bitmap fieldPicture() {
+        if (fieldBg == null) {
+            try {
+                park.field(W, H);
+                fieldBg = park.picture();
+            } catch (OutOfMemoryError e) {
+                fieldBg = null;
+            }
+        }
+        return fieldBg;
     }
 
     @Override
@@ -90,15 +186,35 @@ final class BatView extends View implements PitcherFigure.Projector {
         f = Math.min(1.7f * H, 2.2f * W);
         hy = 0.42f * H;
         long now = System.nanoTime();
-        if (!videoPitcher) drawField(c);
-        else drawVideoGround(c);
+        if (hit != null && hitView && hit.path.length > 0 && (now - hitAt) / 1e9f >= 0.15f) {
+            drawHit(c, now);
+            drawTop(c);
+            if (center != null) drawCenter(c, center);
+            if (animating()) postInvalidateOnAnimation();
+            return;
+        }
+        if (videoPitcher) drawVideoGround(c);
+        else {
+            backgrounds();
+            if (plateBg != null) c.drawBitmap(plateBg, 0, 0, null);
+            else drawField(c);
+        }
         drawZone(c, false);
 
         float s = -1;
         if (pitch != null && tRelease != 0) s = (now - tRelease) / 1e9f / pitch.flight;
 
         // pitcher
-        if (!videoPitcher) {
+        float since = poseStart == 0 ? -1 : (now - poseStart) / 1e9f;
+        if (since > motionEnd()) since = -1; // back to the set position
+        if (videoPitcher) {
+            // the whole video is under this view
+        } else if (sprite != null) {
+            sprite.draw(c, this, Math.max(0, since), BOOST, spriteHand);
+        } else if (model != null) {
+            boolean ballIn = since < 0 || since < model.releaseDelay();
+            model.draw(c, this, model.animTime(Math.max(0, since)), BOOST, figure.rightHanded, ballIn, CH, -CZ);
+        } else {
             float k = 0;
             if (windStart != 0) k = (now - windStart) / 1e9f / PitcherFigure.WINDUP;
             if (k > 1.6f) k = 0; // back to the set position
@@ -116,14 +232,16 @@ final class BatView extends View implements PitcherFigure.Projector {
             if (videoPitcher) {
                 hx = videoRect.left + vidHandX * videoRect.width();
                 hyy = videoRect.top + vidHandY * videoRect.height();
+            } else if (sprite != null) {
+                hx = spriteHand[0];
+                hyy = spriteHand[1];
             } else {
-                PitcherFigure.Projector pr = this;
-                float[] rp = figure.releasePoint();
+                float[] rp = model != null ? modelRelease() : figure.releasePoint();
                 float[] rs = new float[3];
-                pr.project(rp[0], rp[1], rp[2], rs);
-                // the figure is drawn BOOST times bigger around his feet
+                project(rp[0], rp[1], rp[2], rs);
+                // the pitcher is drawn BOOST times bigger around his feet
                 float[] feet = new float[3];
-                pr.project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, feet);
+                project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, feet);
                 hx = feet[0] + (rs[0] - feet[0]) * BOOST;
                 hyy = feet[1] + (rs[1] - feet[1]) * BOOST;
             }
@@ -142,12 +260,69 @@ final class BatView extends View implements PitcherFigure.Projector {
             p.setShader(null);
         }
         drawZone(c, true);
+        if (hit != null && hitView && hit.path.length > 0) {
+            // the moment of contact, just before the raised camera
+            park.plate(W, H);
+            park.flash(c, hit.path[0][0], hit.path[0][1], hit.path[0][2]);
+        }
 
         if (showMark && pitch != null) drawMark(c);
         drawTop(c);
         if (cardTitle != null) drawCard(c);
         if (center != null) drawCenter(c, center);
         if (animating()) postInvalidateOnAnimation();
+    }
+
+    /** the batted ball seen from high behind home plate, with the result card */
+    private void drawHit(Canvas c, long now) {
+        Bitmap bg = fieldPicture();
+        park.field(W, H);
+        if (bg != null) c.drawBitmap(bg, 0, 0, null);
+        else c.drawColor(0xFF3C8A43);
+        float[][] P = hit.path;
+        float e = (now - hitAt) / 1e9f - 0.15f;
+        int i = Math.max(0, Math.min(P.length - 1, (int) (e * 30f)));
+        park.fielders(c, hit, P, i);
+        park.trail(c, P, i);
+        if (hitLand > 0 && i >= hitLand) park.marker(c, P[hitLand][0], P[hitLand][2]);
+        boolean gone = hit.over && i >= P.length - 1;
+        if (!gone) park.ball(c, P[i][0], P[i][1], P[i][2]);
+        float fade = Math.max(0f, Math.min(1f, (i - (P.length - 12)) / 6f));
+        if (i >= P.length - 1) fade = Math.min(1f, Math.max(fade, 1f));
+        if (fade > 0) drawHitCard(c, fade);
+    }
+
+    private void drawHitCard(Canvas c, float fade) {
+        float s = H / 540f;
+        int bg;
+        String r = hit.result;
+        if (r.equals("홈런")) bg = 0xE6C8961E;
+        else if (hit.isHit()) bg = 0xE62E8B4E;
+        else if (r.equals("파울")) bg = 0xE6B8862A;
+        else bg = 0xE6B23A36;
+        int a = (int) (((bg >>> 24) & 0xFF) * fade);
+        float cw = Math.min(W * 0.92f, 560 * s);
+        float top = Math.max(H * 0.13f, 70 * s);
+        RectF rr = new RectF(W / 2 - cw / 2, top, W / 2 + cw / 2, top + 128 * s);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor((a << 24) | (bg & 0xFFFFFF));
+        c.drawRoundRect(rr, 16 * s, 16 * s, p);
+        int ta = (int) (255 * fade);
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setColor((ta << 24) | 0xFFFFFF);
+        tp.setTextSize(46 * s);
+        c.drawText(r + (r.equals("홈런") ? "!" : ""), W / 2, top + 54 * s, tp);
+        tp.setTextSize(19 * s);
+        c.drawText(fit(hit.detail, cw * 0.92f), W / 2, top + 84 * s, tp);
+        tp.setTextSize(15 * s);
+        tp.setColor(((int) (ta * 0.85f) << 24) | 0xFFFFFF);
+        String tm = Math.abs(hit.dtMs) < 8 ? "타이밍 딱 맞음" : String.format(java.util.Locale.US, "타이밍 %d ms %s", Math.round(Math.abs(hit.dtMs)), hit.dtMs < 0 ? "빠름" : "늦음");
+        String ht = Math.abs(hit.dhCm) < 1 ? "높이 맞음" : String.format(java.util.Locale.US, "배트가 공보다 %d cm %s", Math.round(Math.abs(hit.dhCm)), hit.dhCm > 0 ? "위" : "아래");
+        String line = tm + "  ·  " + ht;
+        String full = hitLine != null ? line + "  ·  " + hitLine : line;
+        // drop the pitch name before cutting the timing/height words
+        c.drawText(tp.measureText(full) <= cw * 0.94f ? full : fit(line, cw * 0.94f), W / 2, top + 112 * s, tp);
     }
 
     private void drawField(Canvas c) {

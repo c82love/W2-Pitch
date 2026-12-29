@@ -99,6 +99,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     // ---------------------------------------------------------------- session
     private boolean running, paused, done;
     private int thrown, hits, misses, early, late, takes;
+    // 1.1.3: batted-ball results
+    private int bhHits, bhDoubles, bhHomers, bhOuts, bhFouls;
+    private float lastDh = Float.NaN;
+    /** the 3D model pitcher from the app (null = not in this build) */
+    private Model3D model;
+    private VidSprite spriteCache;
+    private String spriteStamp;
+    private boolean keyBusy;
     private int balls, strikes, outs, pas, walks, ks, abHits;
     private BatPitch cur, last;
     private long tArrive; // nanoTime the ball reaches the plate on this phone's screen
@@ -174,6 +182,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         root.addView(vidTv, new FrameLayout.LayoutParams(-1, -1));
         batView = new BatView(this);
         batView.setVisibility(View.GONE);
+        // 1.1.3: the 3D pitcher, put in at build time (missing in builds without the model)
+        try {
+            java.io.InputStream in = getAssets().open(Model3D.ASSET);
+            model = Model3D.load(in);
+            in.close();
+        } catch (Exception | OutOfMemoryError e) {
+            model = null;
+        }
         root.addView(batView, new FrameLayout.LayoutParams(-1, -1));
         camBox = new FrameLayout(this);
         camBox.setBackgroundColor(Ui.CAM_BG);
@@ -654,7 +670,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         // right column: pitcher, cameras, TV, remote, start
         LinearLayout pr = new LinearLayout(this);
-        pr.addView(seg(new String[]{"3D 투수", "투수 영상"}, pitcherKind, new Pick() {
+        pr.addView(seg(new String[]{"3D 투수", "내 영상"}, pitcherKind, new Pick() {
             public void pick(int i) {
                 pitcherKind = i;
                 save();
@@ -676,6 +692,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             public void pick(int i) {
                 poseOn = i == 0;
                 save();
+            }
+        })), Ui.lpTop(-1, -2, 6));
+        b.addView(optRow("타구 화면", seg(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_hitview", true) ? 0 : 1, new Pick() {
+            public void pick(int i) {
+                prefs.edit().putBoolean("bat_hitview", i == 0).apply();
             }
         })), Ui.lpTop(-1, -2, 6));
         b.addView(optRow("배트 보기", seg(new String[]{"배트 전체 색", "끝 테이프"}, wholeBat ? 0 : 1, new Pick() {
@@ -893,7 +914,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         TextView title = Ui.text(this, "투수 꾸미기", 20, Ui.TEXT, true);
         title.setSingleLine(true);
         opts.addView(title);
-        opts.addView(optRow("투수 모습", seg(new String[]{"3D 투수", "투수 영상"}, pitcherKind, new Pick() {
+        opts.addView(optRow("투수 모습", seg(new String[]{"3D 투수", "내 영상"}, pitcherKind, new Pick() {
             public void pick(int i) {
                 pitcherKind = i;
                 save();
@@ -901,7 +922,23 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         })), Ui.lpTop(-1, -2, 8));
         final View preview;
-        if (pitcherKind == 0) {
+        if (pitcherKind == 0 && model != null) {
+            opts.addView(optRow("던지는 손", seg(new String[]{"오른손", "왼손"}, prefs.getBoolean("bat_hand", true) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_hand", i == 0).apply();
+                    showPitcher();
+                }
+            })), Ui.lpTop(-1, -2, 6));
+            opts.addView(Ui.text(this, "3D 모델 투수예요. 실제 투구 동작으로 던져요. 왼손은 거울에 비친 모습이에요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+            TextView cr = Ui.text(this, "3D Baseball Kit by Coyotelikes · 투구 동작 CMU Motion Capture Database (124_01) · 눌러서 자세히", 11, Ui.SUB, false);
+            cr.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    MainActivity.showCredits(BatActivity.this);
+                }
+            });
+            opts.addView(cr, Ui.lpTop(-1, -2, 6));
+            preview = new ModelPreview();
+        } else if (pitcherKind == 0) {
             opts.addView(optRow("던지는 손", seg(new String[]{"오른손", "왼손"}, prefs.getBoolean("bat_hand", true) ? 0 : 1, new Pick() {
                 public void pick(int i) {
                     prefs.edit().putBoolean("bat_hand", i == 0).apply();
@@ -920,7 +957,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     showPitcher();
                 }
             })), Ui.lpTop(-1, -2, 6));
-            opts.addView(Ui.text(this, "얼굴·이름 없는 기본 캐릭터예요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+            opts.addView(Ui.text(this, "얼굴·이름 없는 기본 캐릭터예요. (이 앱에는 3D 모델이 들어 있지 않아요)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
             preview = new FigurePreview();
         } else {
             preview = videoMarker(opts);
@@ -980,6 +1017,63 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             f.draw(c, pr, Math.min(1f, k), 1f, k < PitcherFigure.RELEASE_AT, h);
             postInvalidateOnAnimation();
         }
+    }
+
+    /** 1.1.3: the 3D model throwing over and over on the drawn field */
+    private final class ModelPreview extends View {
+        final long t0 = System.nanoTime();
+        final float[] o = new float[3];
+
+        ModelPreview() {
+            super(BatActivity.this);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            final float w = getWidth(), hh = getHeight();
+            if (w <= 0 || hh <= 0 || model == null) return;
+            // a closer camera than the TV, so he fills the box
+            final float sc = hh * 0.30f;
+            PitcherFigure.Projector pr = new PitcherFigure.Projector() {
+                public void project(float x, float y, float z, float[] out) {
+                    float d = Math.max(0.3f, z - (PitcherFigure.RUBBER_Z - 7f));
+                    float ff = sc * 7f;
+                    out[0] = w / 2f + ff * x / d;
+                    out[1] = hh * 0.82f - ff * (y - PitcherFigure.MOUND - 0.2f) / d;
+                    out[2] = ff / d;
+                }
+            };
+            c.drawColor(0xFF1B2836);
+            Paint g = new Paint(Paint.ANTI_ALIAS_FLAG);
+            g.setColor(0xFF3C8A43);
+            c.drawRect(0, hh * 0.62f, w, hh, g);
+            g.setColor(0xFFC28E60);
+            pr.project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, o);
+            c.drawOval(o[0] - o[2] * 2.7f, o[1] - o[2] * 0.5f, o[0] + o[2] * 2.7f, o[1] + o[2] * 0.5f, g);
+            float len = model.motionLength() + 1.2f;
+            float since = ((System.nanoTime() - t0) / 1e9f) % len - 0.6f;
+            boolean rh = prefs.getBoolean("bat_hand", true);
+            model.draw(c, pr, model.animTime(Math.max(0, since)), 1f, rh, since < model.releaseDelay(), 1.6f, PitcherFigure.RUBBER_Z - 7f);
+            postInvalidateOnAnimation();
+        }
+    }
+
+    /** the stamp of the video settings the cut-out frames were made for */
+    private String keyStamp() {
+        return VidSprite.stamp(prefs.getString("bat_vidUri", ""), vidRel, prefs.getFloat("bat_vidHX", 0.5f), prefs.getFloat("bat_vidHY", 0.4f),
+                prefs.getInt("bat_vidKeyLv", 1));
+    }
+
+    /** the cut-out video frames for the current settings (loaded once), or null */
+    private VidSprite sprite() {
+        String st = keyStamp();
+        if (spriteCache != null && st.equals(spriteStamp)) return spriteCache;
+        spriteCache = null;
+        spriteStamp = null;
+        if (!VidSprite.ready(this, st)) return null;
+        spriteCache = VidSprite.load(this, st);
+        if (spriteCache != null) spriteStamp = st;
+        return spriteCache;
     }
 
     private View videoMarker(LinearLayout opts) {
@@ -1072,6 +1166,34 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         })), Ui.lpTop(-1, -2, 6));
         opts.addView(Ui.text(this, "그림에서 공을 쥔 손을 누르면 공이 거기서 출발해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        // 1.1.3: take the green background out so the pitcher stands on the drawn mound
+        final boolean keyOn = prefs.getBoolean("bat_vidKey", true);
+        opts.addView(optRow("초록 배경 빼기", seg(new String[]{"켜기", "끄기"}, keyOn ? 0 : 1, new Pick() {
+            public void pick(int i) {
+                prefs.edit().putBoolean("bat_vidKey", i == 0).apply();
+                showPitcher();
+            }
+        })), Ui.lpTop(-1, -2, 10));
+        if (keyOn) {
+            opts.addView(optRow("빼는 세기", seg(VidSprite.LEVEL_NAMES, prefs.getInt("bat_vidKeyLv", 1), new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putInt("bat_vidKeyLv", i).apply();
+                    showPitcher();
+                }
+            })), Ui.lpTop(-1, -2, 6));
+            final TextView ks = Ui.text(this, "", 12, Ui.SUB2, false);
+            boolean ready = vidRel >= 0 && prefs.contains("bat_vidHX") && VidSprite.ready(this, keyStamp());
+            ks.setText(vidRel < 0 || !prefs.contains("bat_vidHX") ? "공 놓는 순간과 손 자리를 먼저 정해 주세요."
+                    : ready ? "준비됐어요. 구장 마운드 위에서 던져요." : "아직 준비 안 됐어요. 아래 버튼을 눌러 주세요. (준비 전에는 영상을 그대로 틀어요)");
+            opts.addView(ks, Ui.lpTop(-1, -2, 6));
+            Button mk = Ui.outline(this, ready ? "다시 준비하기" : "초록 배경 빼고 준비하기", Ui.GREEN, click(new Runnable() {
+                public void run() {
+                    buildKey(ks, iv);
+                }
+            }));
+            opts.addView(mk, Ui.lpTop(-1, -2, 6));
+            opts.addView(Ui.text(this, "자른 그림은 이 폰의 앱 안에만 두고, 어디에도 올리지 않아요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        }
         iv.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
                 if (e.getAction() != MotionEvent.ACTION_UP || vidFrame == null) return true;
@@ -1089,6 +1211,76 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         });
         load.run();
         return iv;
+    }
+
+    /** cuts the pitcher out of the video in the background, then shows the release frame on grass */
+    private void buildKey(final TextView status, final ImageView iv) {
+        final String uri = prefs.getString("bat_vidUri", null);
+        if (uri == null || vidRel < 0 || !prefs.contains("bat_vidHX")) {
+            toast("공 놓는 순간과 손 자리를 먼저 정해 주세요");
+            return;
+        }
+        if (keyBusy) return;
+        keyBusy = true;
+        final String st = keyStamp();
+        final int rel = vidRel, lv = prefs.getInt("bat_vidKeyLv", 1);
+        final float hx = prefs.getFloat("bat_vidHX", 0.5f), hy = prefs.getFloat("bat_vidHY", 0.4f);
+        spriteCache = null;
+        spriteStamp = null;
+        status.setText("준비하는 중…");
+        new Thread(new Runnable() {
+            public void run() {
+                final String err = VidSprite.build(BatActivity.this, Uri.parse(uri), st, rel, hx, hy, lv, new VidSprite.Progress() {
+                    public void at(final int done, final int total) {
+                        ui.post(new Runnable() {
+                            public void run() {
+                                status.setText("준비하는 중… " + (done * 100 / Math.max(1, total)) + "%");
+                            }
+                        });
+                    }
+                });
+                final VidSprite v = err == null ? VidSprite.load(BatActivity.this, st) : null;
+                ui.post(new Runnable() {
+                    public void run() {
+                        keyBusy = false;
+                        if (err != null || v == null) {
+                            status.setText((err != null ? err : "준비한 그림을 읽지 못했어요") + ". 영상을 그대로 틀어요.");
+                            return;
+                        }
+                        spriteCache = v;
+                        spriteStamp = st;
+                        status.setText("준비됐어요. 구장 마운드 위에서 던져요.");
+                        if (screen == S_PITCHER) iv.setImageBitmap(keyPreview(v));
+                    }
+                });
+            }
+        }, "w2-vidkey").start();
+    }
+
+    /** the release frame of the cut-out pitcher on a plain field, to check the edges */
+    private Bitmap keyPreview(VidSprite v) {
+        int w = 640, h = 360;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(0xFF4F86C9);
+        Paint g = new Paint(Paint.ANTI_ALIAS_FLAG);
+        g.setColor(0xFF3C8A43);
+        c.drawRect(0, h * 0.55f, w, h, g);
+        final float fw = w, fh = h;
+        PitcherFigure.Projector pr = new PitcherFigure.Projector() {
+            public void project(float x, float y, float z, float[] out) {
+                out[0] = fw / 2f;
+                out[1] = fh * 0.92f;
+                out[2] = fh * 0.8f / Model3D.TALL;
+            }
+        };
+        float[] hand = new float[2];
+        v.draw(c, pr, Math.max(0, v.releaseDelay() - 0.05f), 1f, hand);
+        g.setStyle(Paint.Style.STROKE);
+        g.setStrokeWidth(3);
+        g.setColor(Ui.YELLOW);
+        c.drawCircle(hand[0], hand[1], 10, g);
+        return b;
     }
 
     private void grabFrame(final ImageView iv) {
@@ -1156,6 +1348,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }
         releaseRetriever();
         releasePlayer();
+        VidSprite.clear(this);
+        spriteCache = null;
+        spriteStamp = null;
         vidRel = -1;
         prefs.edit().putString("bat_vidUri", u.toString()).putInt("bat_vidRel", -1).remove("bat_vidHX").remove("bat_vidHY").apply();
         pitcherKind = 1;
@@ -2158,8 +2353,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private void showPlay() {
         screen = S_PLAY;
-        boolean vid = pitcherKind == 1 && !videoFailed && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
+        boolean haveVid = pitcherKind == 1 && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
+        VidSprite sp = haveVid && prefs.getBoolean("bat_vidKey", true) ? sprite() : null;
+        boolean vid = haveVid && sp == null && !videoFailed;
         batView.videoPitcher = vid;
+        batView.sprite = sp;
+        batView.model = pitcherKind == 0 ? model : null;
+        batView.hitView = prefs.getBoolean("bat_hitview", true);
         batView.vidHandX = prefs.getFloat("bat_vidHX", 0.5f);
         batView.vidHandY = prefs.getFloat("bat_vidHY", 0.4f);
         applyFigure(batView.figure);
@@ -2250,6 +2450,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         paused = false;
         done = false;
         thrown = hits = misses = early = late = takes = 0;
+        bhHits = bhDoubles = bhHomers = bhOuts = bhFouls = 0;
+        batView.setHit(null, 0);
         balls = strikes = outs = pas = walks = ks = abHits = 0;
         log.clear();
         last = null;
@@ -2272,6 +2474,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (player != null && player.isPlaying()) player.pause();
         batView.pitch = null;
         batView.windStart = 0;
+        batView.poseStart = 0;
+        batView.setHit(null, 0);
         if (summary) {
             done = true;
             showSummary();
@@ -2324,6 +2528,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         pendingPitch = p;
         phase = P_COUNT;
         countEnd = SystemClock.uptimeMillis() + 3000;
+        batView.setHit(null, 0);
         batView.cardTitle = null;
         batView.showMark = false;
         batView.timing = Float.NaN;
@@ -2374,6 +2579,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         pendingPitch = p;
         phase = P_COUNT;
         countEnd = SystemClock.uptimeMillis() + 1500;
+        batView.setHit(null, 0);
         batView.cardTitle = null;
         batView.showMark = false;
         batView.timing = Float.NaN;
@@ -2406,7 +2612,25 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 return;
             }
         }
-        // 3D pitcher
+        batView.setHit(null, 0);
+        if (batView.sprite != null || batView.model != null) {
+            // 1.1.3: the cut-out video or the 3D model: the ball leaves at their own release moment
+            float delay = batView.startMotion(now);
+            if (batView.sprite != null) {
+                VidSprite v = batView.sprite;
+                p.rx = v.handX < v.footX ? -0.45f : 0.45f;
+                p.ry = 1.75f;
+            } else {
+                float[] rp = batView.modelRelease();
+                p.rx = Math.max(-0.7f, Math.min(0.7f, rp[0]));
+                p.ry = Math.max(1.5f, Math.min(2.1f, rp[1]));
+            }
+            batView.windStart = now;
+            launch(p, now + (long) (delay * 1e9));
+            ui.post(phaseTick);
+            return;
+        }
+        // 3D pitcher (the plain figure)
         PitcherFigure f = batView.figure;
         float[] rpnt = f.releasePoint();
         p.rx = rpnt[0];
@@ -2500,6 +2724,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private void judge(float dt, float dh, float batH, float kmh, float reach) {
+        lastDh = dh;
         boolean heightOk = Math.abs(dh) <= 0.28f;
         String why = null;
         int res;
@@ -2519,6 +2744,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         } else {
             res = dt < 0 ? 1 : 2;
         }
+        if (res != 3) {
+            // 1.1.3 (rare): the batted-ball rules can still call a very thin touch a miss
+            BatHit t = BatHit.judge(dt * 1000f, -dh / 0.28f * 14f, rhb);
+            if (t.kind == BatHit.MISS) {
+                res = 3;
+                why = t.detail;
+            }
+        }
         if (byHands) {
             // the bat tip was not seen: time and height come from the hands, so it is rough
             String h = "손목 기준 추정";
@@ -2537,6 +2770,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         int color;
         String pitchTxt = p.describe();
         boolean pull3b = rhb; // a right-handed batter pulls to the 3rd base side
+        // 1.1.3: what the ball would have done (timing -> direction, bat height -> ground or air)
+        BatHit bh = null;
+        if (res <= 2 && !Float.isNaN(dt) && !Float.isNaN(lastDh)) {
+            bh = BatHit.judge(dt * 1000f, -lastDh / 0.28f * 14f, rhb);
+            if (bh.kind == BatHit.MISS) bh = null;
+        }
+        lastDh = Float.NaN;
         switch (res) {
             case 0:
                 title = "정타";
@@ -2573,19 +2813,33 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 l1 = pitchTxt;
                 l2 = p.isStrike() ? "스트라이크였어요 (" + BatPitch.COURSE_NAMES[p.course] + ")" : "볼이었어요, 잘 참았어요";
         }
+        if (bh != null) {
+            String timingWord = title;
+            title = bh.result;
+            color = bh.result.equals("홈런") ? 0xFFF2B233 : bh.isHit() ? Ui.GREEN : bh.kind == BatHit.FOUL ? Ui.YELLOW : Ui.RED;
+            l2 = bh.detail + " · " + timingWord + (why != null && res == 0 ? " · " + why : "") + (byHands ? " · 손목 기준 추정" : "");
+            if (bh.result.equals("홈런")) bhHomers++;
+            else if (bh.result.equals("2루타")) bhDoubles++;
+            else if (bh.isHit()) bhHits++;
+            else if (bh.kind == BatHit.FOUL) bhFouls++;
+            else bhOuts++;
+        }
         if (res != 4 && !p.isStrike()) l2 = (l2 == null ? "" : l2 + " · ") + "볼에 손이 나갔어요";
         if (!Float.isNaN(kmh) && res != 4) l1 = l1 + String.format(Locale.US, " · 배트 약 %.0f km/h(추정)", kmh);
 
         // count (at-bat mode)
         String abEnd = null;
         if (mode == 1) {
-            if (res == 0) {
+            if (bh != null && bh.isHit()) {
                 abHits++;
-                abEnd = "안타!";
+                abEnd = bh.result + "!";
+            } else if (bh != null && bh.kind != BatHit.FOUL) {
+                outs++;
+                abEnd = bh.result;
             } else if (res == 4 && !p.isStrike()) {
                 balls++;
-            } else if (res == 1 || res == 2) {
-                if (strikes < 2) strikes++;
+            } else if (bh != null || res == 1 || res == 2) {
+                if (strikes < 2) strikes++; // a foul
             } else {
                 strikes++;
             }
@@ -2617,6 +2871,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batView.showMark = true;
         batView.preview = null;
         batView.windStart = 0;
+        long extra = 0;
+        if (bh != null && batView.hitView) {
+            batView.hitLine = pitchTxt;
+            batView.setHit(bh, System.nanoTime());
+            extra = (long) ((0.15f + bh.seconds()) * 1000f);
+        }
         ui.postDelayed(new Runnable() {
             public void run() {
                 if (phase == P_RESULT) batView.pitch = null;
@@ -2632,16 +2892,16 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 public void run() {
                     if (running) endSession(true);
                 }
-            }, 3500);
+            }, 3500 + extra);
         } else {
-            nextPitch(3500);
+            nextPitch(3500 + extra);
         }
     }
 
     private String countText() {
         int tgt = target();
         if (mode == 0) {
-            return "던진 공 " + thrown + (tgt > 0 ? " / " + tgt : "") + " · 정타 " + hits + " · 헛스윙 " + misses;
+            return "던진 공 " + thrown + (tgt > 0 ? " / " + tgt : "") + " · 안타 " + (bhHits + bhDoubles + bhHomers) + " · 정타 " + hits + " · 헛스윙 " + misses;
         }
         return balls + "볼 " + strikes + "스트 · " + outs + "아웃 · " + (pas + 1) + (tgt > 0 ? "/" + tgt : "") + "번째 타석";
     }
@@ -2760,6 +3020,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             nums.addView(c, Ui.weight(1, i == 0 ? 0 : 6));
         }
         box.addView(nums, Ui.lpTop(-1, -2, 10));
+        TextView bhLine = Ui.text(this, "타구: 안타 " + bhHits + " · 2루타 " + bhDoubles + " · 홈런 " + bhHomers + " · 아웃 " + bhOuts + " · 파울 " + bhFouls, 13, Ui.SUB2, false);
+        bhLine.setSingleLine(true);
+        box.addView(bhLine, Ui.lpTop(-1, -2, 8));
 
         // per kind: swings and the average timing
         StringBuilder tab = new StringBuilder();

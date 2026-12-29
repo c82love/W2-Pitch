@@ -38,6 +38,34 @@ jobs:
             echo "서명 키 없음: 서명 안 된 시험 APK만 만들어요"
           fi
 
+      # 3D 투수 모델은 이 공개 저장소에 없어요. 비공개 저장소 W2-Pitch-Assets에서 빌드할 때만 받아
+      # 앱 안에 넣고, 받은 파일은 바로 지워요. 없거나 못 받으면 그림 투수로 만들어요.
+      - name: 3D pitcher model from the private assets repo (if set)
+        env:
+          ASSETS_TOKEN: ${{ secrets.W2_ASSETS_TOKEN }}
+        run: |
+          rm -f app/assets/pitcher3d.w2m
+          if [ -z "$ASSETS_TOKEN" ]; then
+            echo "3D 모델: 토큰 없음 - 그림 투수로 만들어요"
+            exit 0
+          fi
+          D="$RUNNER_TEMP/w2assets"
+          AUTH=$(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          if git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone --quiet --depth 1 https://github.com/c82love/W2-Pitch-Assets.git "$D" 2>/dev/null; then
+            G=$(find "$D" -iname 'Pitcher.glb' | head -1)
+            [ -z "$G" ] && G=$(find "$D" -iname '*.glb' | head -1)
+            if [ -n "$G" ] && python3 tools/glb2w2m.py "$G" app/assets/pitcher3d.w2m > /dev/null; then
+              echo "3D 모델: 넣었어요 ($(stat -c %s app/assets/pitcher3d.w2m) bytes)"
+            else
+              rm -f app/assets/pitcher3d.w2m
+              echo "3D 모델: 저장소에 GLB가 없거나 변환 실패 - 그림 투수로 만들어요"
+            fi
+          else
+            echo "3D 모델: 저장소를 받지 못함 - 그림 투수로 만들어요"
+          fi
+          rm -rf "$D"
+
       - name: Build app
         env:
           W2_KEYSTORE_PASS: ${{ secrets.W2_KEYSTORE_PASS }}
@@ -52,9 +80,9 @@ jobs:
             "$BT/aapt" dump badging app/build/outputs/apk/release/app-release.apk | head -1
           fi
 
-      - name: Remove key file
+      - name: Remove key and model files
         if: always()
-        run: rm -f "$RUNNER_TEMP/w2.jks"
+        run: rm -f "$RUNNER_TEMP/w2.jks" app/assets/pitcher3d.w2m
 
       - uses: actions/upload-artifact@v4
         with:

@@ -5,3 +5,7 @@ build/
 *.idsig
 keystore*
 *.pass
+
+# 3D model files stay out of this public repo (the build pulls them from a private repo)
+*.glb
+*.w2m

@@ -527,6 +527,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         right.addView(Ui.text(this, "두 폰(같은 와이파이): 카메라 폰에서 QR, 다른 폰에서 리모컨", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         versionView = Ui.text(this, versionLine(), 11, Ui.SUB, false);
+        // 1.1.3: tap the version line for the credits of the 3D pitcher and its motion
+        versionView.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showCredits(MainActivity.this);
+            }
+        });
         if (land) {
             left.addView(versionView, Ui.lpTop(-1, -2, 14));
         } else {
@@ -565,6 +572,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         b.setSingleLine(true);
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
+    }
+
+    /** credits for what the app uses (also opened from the batting pitcher setup) */
+    static void showCredits(android.app.Activity a) {
+        new android.app.AlertDialog.Builder(a)
+                .setTitle("만든 사람·자료")
+                .setMessage("3D 투수 모델: 3D Baseball Kit by Coyotelikes\n"
+                        + "투구 동작: CMU Motion Capture Database (124_01)\n"
+                        + "손목 찾기: Google ML Kit 포즈 인식\n\n"
+                        + "구장·선수 그림은 앱이 직접 그린 거예요. 실제 구단·선수와는 관계없어요.")
+                .setPositiveButton("닫기", null)
+                .show();
     }
 
     private String versionLine() {
