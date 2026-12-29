@@ -1626,6 +1626,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
         sideInfo.setMaxLines(2);
+        sideInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
         addGuideText(null, land);
 
         // 1.3.1: the words and buttons sit beside the picture (strip on the right lying down,
@@ -1686,10 +1687,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             if (screen != S_SIDE || sideInfo == null) return;
             String s;
             if (!tracker.hasColor()) s = batWord() + " 색을 아직 안 잡았어요";
-            else if (tracker.found) s = batWord() + " 보여요" + (poseOn ? (handsFresh() ? " · 손목 보여요" : " · 손목 안 보여요") : "")
+            else if (tracker.found) s = batWord() + " 보여요" + (poseOn ? (handsFresh() ? " · 손목 보여요" : " · 손목 안 보여요 (타자 상자 안에 서 주세요)") : "")
                     + (SystemClock.elapsedRealtime() - lastSwingAtMs() < 4000 && !Float.isNaN(lastSwingKmh)
                     ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
-            else s = batWord() + (wholeBat ? "가" : "가") + " 안 보여요";
+            else s = batWord() + "가 안 보여요 (타자 상자 근처에서 잡은 색이 안 보여요)" + (poseOn && handsFresh() ? " · 손목은 보여요" : "");
             sideInfo.setText(s);
             sideInfo.setTextColor(tracker.found ? Ui.GREEN : Ui.YELLOW);
             overlay.invalidate();
@@ -2299,10 +2300,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 + (sideSeesChest() ? "가슴이 보여요." : "등이 보여요.");
         TextView tx = Ui.text(this, now + "\n타자는 몸이 폰 쪽, 얼굴은 TV 쪽이에요. 타자 자리를 바꾸면 '타자' 버튼, 폰을 홈플레이트 반대편으로 옮기면 '공 오는 쪽' 버튼을 눌러요.", 13, Ui.TEXT, false);
         box.addView(tx, Ui.lpTop(-1, -2, 10));
+        // 1.3.3: how a swing is recognized and judged, in plain words
+        TextView how = Ui.text(this, "어떻게 알아보나요 (인식 기준)\n"
+                + "· 배트: '배트 색'으로 잡은 색이 타자 상자 근처에 보이면 배트로 봐요. 다른 곳의 같은 색은 안 봐요.\n"
+                + "· 손목: 타자 상자 안에 선 사람의 손목만 봐요. 배트가 안 보이면 손목으로 대신 어림해요.\n"
+                + "· 스윙: 배트 끝(또는 손)이 홈플레이트 줄을 지나간 순간을 스윙으로 봐요.\n"
+                + "· 판정: 그 순간이 TV 공이 플레이트에 온 때와 0.035초 안이면 정타, 0.11초 안이면 빠름·늦음, 더 어긋나거나 높이가 14cm 넘게 어긋나면 헛스윙이에요.\n"
+                + "· 화면 아래 글씨가 지금 무엇이 안 보이는지 알려 줘요.", 13, Ui.SUB, false);
+        box.addView(how, Ui.lpTop(-1, -2, 12));
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("위에서 본 배치도")
+                .setTitle("배치도와 인식 기준")
                 .setView(sv)
                 .setPositiveButton("닫기", null)
                 .show();
@@ -2809,6 +2818,28 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batView.windStart = 0;
         batView.poseStart = 0;
         batView.setHit(null, 0);
+        if (summary && thrown > 0) {
+            // 1.3.3: kept for 오늘 기록 (this phone only)
+            BatLog.Session x = new BatLog.Session();
+            x.when = System.currentTimeMillis();
+            x.mode = mode;
+            x.thrown = thrown;
+            x.pas = pas;
+            x.abHits = abHits;
+            x.walks = walks;
+            x.ks = ks;
+            x.hits = hits;
+            x.early = early;
+            x.late = late;
+            x.misses = misses;
+            x.takes = takes;
+            x.bhHits = bhHits;
+            x.bhDoubles = bhDoubles;
+            x.bhHomers = bhHomers;
+            x.bhOuts = bhOuts;
+            x.bhFouls = bhFouls;
+            BatLog.add(prefs, x);
+        }
         if (summary) {
             done = true;
             if (VoicePanel.batVoiceOn(prefs)) voice.say("경기 끝!", "end"); // 1.2.3

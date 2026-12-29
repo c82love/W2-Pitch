@@ -101,6 +101,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private float batterOkSince = -1, batterLostAt = -1;
     /** 0 nobody, 1 someone outside the batter's place, 2 in the place but feet or stance not seen, 3 followed */
     private int batterState;
+    private String batterWhy = "사람이 안 보여요";
 
     // playback
     private float tm, tFrom, tTo;
@@ -362,10 +363,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
         boolean near = seen && hx >= A[0] - 0.35f * span && hx <= A[1] + 0.35f * span;
         float ay = Math.max(nz(b[SwingMath.LAN * 2 + 1]), nz(b[SwingMath.RAN * 2 + 1]));
         float ky = midOf(b, SwingMath.LKN, SwingMath.RKN, 1);
-        boolean standing = inPlace && ay > 0 && sy < hy && hy < ay && (Float.isNaN(ky) || (ky > hy && ky < ay))
-                && ay > A[2] - 0.18f && ay < A[2] + 0.15f
-                && ay - sy > 0.40f * kidH && ay - sy < 1.4f * kidH
+        boolean feetSeen = ay > 0;
+        boolean upright = feetSeen && sy < hy && hy < ay && (Float.isNaN(ky) || (ky > hy && ky < ay))
                 && (ky - hy > 0.06f * kidH || Float.isNaN(ky)); // knees well below the hips: not sitting
+        boolean feetOnLine = feetSeen && ay > A[2] - 0.18f && ay < A[2] + 0.15f;
+        boolean small = feetSeen && ay - sy <= 0.40f * kidH, big = feetSeen && ay - sy >= 1.4f * kidH;
+        boolean standing = inPlace && upright && feetOnLine && !small && !big;
+        // 1.3.3: what is missing, in plain words, for the status line
+        batterWhy = !seen ? "사람이 안 보여요" : !inPlace ? "회색 사람 안에 서 주세요"
+                : !feetSeen ? "발까지 보이게 서 주세요 (폰을 조금 뒤로)" : !upright ? "앉거나 숙이면 안 세요. 똑바로 서 주세요"
+                : small ? "사람이 작게 보여요. 폰 쪽으로 조금 다가와요" : big ? "사람이 크게 보여요. 폰에서 조금 멀어져요"
+                : !feetOnLine ? "발을 회색 사람 발 높이에 맞춰 주세요" : "그대로 잠깐 서 있어요";
         if (!batterOn) {
             if (standing) {
                 if (batterOkSince < 0) batterOkSince = ts;
@@ -818,7 +826,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
         // down, a band at the bottom standing up), and the picture gets smaller to make room,
         // so nothing covers the gray person or the plate drawing
         camInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
-        camInfo.setMaxLines(2);
+        // 1.3.3: a fixed number of lines (what is missing, then why the last movement did or did not count)
+        camInfo.setLineSpacing(0, 1f);
+        camInfo.setMinLines(land ? 4 : 2);
+        camInfo.setMaxLines(land ? 4 : 2);
+        camInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         LinearLayout bar = Ui.vbox(this);
         bar.setBackground(Ui.round(0xE6151A22, Ui.LINE, 14, 1));
@@ -841,11 +853,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
             toast(wholeBat ? "화면에서 배트를 눌러 주세요" : "화면에서 배트 끝 테이프를 눌러 주세요");
         });
         // 1.3.2: the switch changes the button and the drawing only; the camera picture stays as it is (no flash)
-        final Button plateB = Ui.choice(this, plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔", plateOn, null);
+        final Button plateB = Ui.choice(this, plateOn ? "플레이트 켬" : "플레이트 끔", plateOn, null);
         plateB.setOnClickListener(v -> {
             plateOn = !plateOn;
             save();
-            plateB.setText(plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔");
+            plateB.setText(plateOn ? "플레이트 켬" : "플레이트 끔");
             Ui.setChoice(plateB, plateOn);
             if (live != null) live.invalidate();
         });
@@ -1068,7 +1080,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     // ---------------------------------------------------------------- the three checks on screen
 
-    private static String[] gradeHead(SwingMath.Result m) {
+    static String[] gradeHead(SwingMath.Result m) {
         if (Float.isNaN(m.headCm)) return new String[]{"n", "못 봤어요", "머리가 안 보였어요"};
         int cm = Math.round(m.headCm);
         if (cm <= 5) return new String[]{"ok", "좋아요 · " + cm + "cm", "머리가 거의 그대로예요"};
@@ -1076,7 +1088,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return new String[]{"bad", "많이 움직여요 · " + cm + "cm", "머리를 그 자리에 두고 쳐 봐요"};
     }
 
-    private static String[] gradeHip(SwingMath.Result m) {
+    static String[] gradeHip(SwingMath.Result m) {
         if (Float.isNaN(m.lead)) return new String[]{"n", "못 봤어요", "엉덩이 도는 게 잘 안 보였어요"};
         String sec = String.format(Locale.US, "%.2f초", Math.abs(m.lead));
         if (m.lead >= 0.03f) return new String[]{"ok", sec + " 먼저", "엉덩이가 먼저 돌았어요"};
@@ -1084,7 +1096,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return new String[]{"bad", "손이 먼저", "손보다 엉덩이를 먼저 돌려요"};
     }
 
-    private static String[] gradePath(SwingMath.Result m) {
+    static String[] gradePath(SwingMath.Result m) {
         if (Float.isNaN(m.angle)) return new String[]{"n", "못 봤어요", "배트와 손이 잘 안 보였어요"};
         String deg = (m.angle > 0 ? "+" : "") + Math.round(m.angle) + "°";
         if (Math.abs(m.angle) <= 12) return new String[]{"ok", "평평하게 · " + deg, "공이 오는 길과 잘 맞아요"};
@@ -1287,12 +1299,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 live.invalidate();
                 if (camInfo != null) {
                     float[] b = liveBody;
-                    boolean feet = b != null && (!Float.isNaN(b[SwingMath.LAN * 2]) || !Float.isNaN(b[SwingMath.RAN * 2]));
-                    int st = b == null ? 0 : batterState;
-                    boolean body = st == 3;
-                    String s = st == 3 ? "타자 보여요" : st == 2 ? (feet ? "회색 사람처럼 똑바로 서 주세요" : "발까지 보이게 서 주세요 (폰을 조금 뒤로)")
-                            : st == 1 ? "회색 사람 안에 서 주세요" : "사람이 안 보여요";
+                    boolean body = b != null && batterOn;
+                    String s = b == null ? "사람이 안 보여요" : batterOn ? "타자 보여요" : batterWhy;
                     s += tracker.hasColor() ? (tracker.found ? " · 배트 보여요" : " · 배트 안 보여요") : " · 배트 색 아직 안 잡음";
+                    // 1.3.3: why the last movement was or was not counted as a swing
+                    if (batterOn && catcher.note != null && SystemClock.elapsedRealtime() - catcher.noteAtMs < 3000) s += "\n" + catcher.note;
                     camInfo.setText(s);
                     camInfo.setTextColor(body ? Ui.GREEN : Ui.YELLOW);
                 }
@@ -1439,8 +1450,31 @@ public class SwingActivity extends Activity implements CameraController.Listener
             b.setMaxLines(3);
             b.setLineSpacing(0, 1.05f);
             b.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(12), Ui.dp(6));
-            list.addView(b, Ui.lpTop(-1, -2, 6));
             b.setMinHeight(Ui.dp(60));
+            // 1.3.3: each swing can be deleted (with a question first)
+            final int no = i + 1;
+            Button del = Ui.secondary(this, "지우기", v -> new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle(no + "번째 스윙을 지울까요?")
+                    .setMessage("이 스윙 기록(뼈대)이 지워지고 되돌릴 수 없어요. 최고 스윙으로 따로 저장한 것은 남아요.")
+                    .setPositiveButton("지우기", (d, w) -> {
+                        today.remove(s);
+                        saveToday();
+                        if (shown == s) shown = null;
+                        show(S_LIST);
+                    })
+                    .setNegativeButton("그만두기", null)
+                    .show());
+            del.setTextSize(12);
+            del.setTextColor(Ui.RED);
+            del.setMinWidth(0);
+            del.setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(48));
+            dl.leftMargin = Ui.dp(6);
+            row.addView(del, dl);
+            list.addView(row, Ui.lpTop(-1, -2, 6));
         }
         if (today.isEmpty()) list.addView(Ui.text(this, "오늘은 아직 스윙이 없어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         if (best != null && !today.isEmpty() && !containsBest()) {
@@ -1461,6 +1495,20 @@ public class SwingActivity extends Activity implements CameraController.Listener
         ((LinearLayout.LayoutParams) sv.getLayoutParams()).weight = 1;
         LinearLayout right = Ui.vbox(this);
         right.addView(Ui.longButton(this, "스윙하러 가기", false, v -> show(S_CAM)));
+        if (!today.isEmpty()) {
+            Button clr = Ui.outline(this, "오늘 스윙 모두 지우기", Ui.RED, v -> new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle("오늘 스윙 기록을 지울까요?")
+                    .setMessage("오늘 스윙 " + today.size() + "개가 모두 지워지고 되돌릴 수 없어요. 최고 스윙과 기준 영상은 남아요.")
+                    .setPositiveButton("지우기", (d, w) -> {
+                        today.clear();
+                        saveToday();
+                        shown = null;
+                        show(S_LIST);
+                    })
+                    .setNegativeButton("그만두기", null)
+                    .show());
+            right.addView(clr, Ui.lpTop(-1, Ui.dp(44), 8));
+        }
         return frame("오늘 스윙", c, right, false);
     }
 
@@ -1711,7 +1759,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void showHelp() {
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("스윙 연습 설명")
-                .setMessage("머리 움직임: 준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.\n\n"
+                .setMessage("어떻게 알아보나요 (인식 기준)\n"
+                        + "· 사람: 회색 사람 그림 안에 발까지 보이게 똑바로 서서 잠깐(약 0.4초) 있으면 '타자 보여요'가 돼요. 그림 밖에 있는 사람, 앉아 있는 사람, 옷걸이의 옷은 안 봐요.\n"
+                        + "· 스윙: 손목이 짧은 시간에 아주 빠르게, 그리고 길게(몸통 길이의 반 넘게) 움직이면 스윙 한 번으로 세요. 천천히 휘두르거나 손만 까딱하면 안 세요. 스윙 바로 뒤(1.2초 안)의 움직임도 안 세요.\n"
+                        + "· 배트: '배트 색'으로 잡아 둔 색이 손 가까이에 있을 때만 배트로 봐요. 색을 못 잡았으면 손이 지나간 길로 봐요.\n"
+                        + "· 화면 아래 노란 글씨가 지금 무엇이 모자란지(발이 안 보여요, 손이 덜 빨랐어요 같은) 알려 줘요. 초록 글씨면 준비된 거예요.\n\n"
+                        + "머리 움직임: 준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.\n\n"
                         + "엉덩이가 손보다 먼저: 엉덩이(노란 선)가 돌기 시작한 때와 손이 나가기 시작한 때를 비교해요. 엉덩이가 조금 먼저면 좋아요.\n\n"
                         + "배트 길: 맞는 구간에서 배트 끝이 올라가는지, 평평한지, 내려가는지예요. 배트 색을 못 잡았으면 손이 지나간 길로 봐요.\n\n"
                         + "대략적인 값이에요. 카메라 한 대로 한쪽 각도에서 보는 거라, 카메라 쪽으로 움직인 건 잘 안 보여요. cm는 보통 몸통 길이로 어림한 값이에요. "

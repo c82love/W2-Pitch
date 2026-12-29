@@ -482,6 +482,15 @@ final class SwingMath {
         boolean bodySeen;
 
         private int fastRun;
+        private float peak;
+        /** 1.3.3: why the last movement did or did not count, for the status line */
+        volatile String note;
+        volatile long noteAtMs;
+
+        private void note(String n) {
+            note = n;
+            noteAtMs = android.os.SystemClock.elapsedRealtime();
+        }
 
         /** how far the hands went over the last 0.3 s, in trunk lengths */
         private float travelled(float t) {
@@ -507,6 +516,7 @@ final class SwingMath {
 
         void clear() {
             fastRun = 0;
+            peak = 0;
             pts.clear();
             tips.clear();
             ts.clear();
@@ -537,11 +547,26 @@ final class SwingMath {
                 }
             }
             if (Float.isNaN(trigAt)) {
+                // 1.3.3: a plain-words note on the last movement that was not counted
+                if (lastSpeed < 0.3f * trigger) {
+                    if (peak >= 0.5f * trigger && peak < trigger) note("손이 덜 빨랐어요 (스윙으로 안 셌어요)");
+                    peak = 0;
+                } else {
+                    peak = Math.max(peak, lastSpeed);
+                }
+                if (lastSpeed > trigger && t - lastSwingEnd <= 1.2f) note("방금 스윙 바로 뒤라 안 셌어요");
                 // 1.3.2: a jump of the points (a sleeve or the shirt read as a wrist for one picture)
                 // is not a swing: the hands must be fast on two pictures in a row and must really
                 // have travelled (at least 0.6 of the body's trunk length in the last 0.3 s).
                 fastRun = lastSpeed > trigger ? fastRun + 1 : 0;
-                if (fastRun >= 2 && t - lastSwingEnd > 1.2f && travelled(t) >= 0.6f) trigAt = t;
+                if (fastRun >= 2 && t - lastSwingEnd > 1.2f) {
+                    if (travelled(t) >= 0.6f) {
+                        trigAt = t;
+                        peak = 0;
+                    } else {
+                        note("손이 짧게 움직였어요 (스윙으로 안 셌어요)");
+                    }
+                }
                 return null;
             }
             if (t - trigAt < 0.8f) return null;
@@ -553,7 +578,11 @@ final class SwingMath {
             trigAt = Float.NaN;
             lastSwingEnd = t;
             fillGaps(s);
-            if (!find(s)) return null;
+            if (!find(s)) {
+                note("빠른 움직임은 있었지만 스윙 모양을 못 찾았어요");
+                return null;
+            }
+            note("스윙 잡았어요");
             Swing o = trim(s, 0.4f, 0.4f);
             o.fps = estFps(o);
             return o;

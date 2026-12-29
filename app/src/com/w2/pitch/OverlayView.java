@@ -322,52 +322,69 @@ final class OverlayView extends View {
 
     /**
      * The home plate as each camera spot sees it, placed from the zone box (the zone stands on the plate):
-     * behind the pitcher: far away, so a thin shape under the knees, the flat front edge toward the
-     * camera and the point away; above the catcher's head: just under the zone, seen from above, the
-     * point toward the camera; on the floor: right in front of the phone, at the bottom, point toward
-     * the camera. Rough on purpose: it helps put the phone in the same place each time.
+     * behind the pitcher: far away, so a thin pentagon under the knees, the flat front edge toward the
+     * camera and the point away; above the catcher's head: seen from above, the point toward the
+     * camera; on the floor: right in front of the phone, the point toward the camera. 1.3.3: one real
+     * plate shape through a pinhole camera for all three. Rough on purpose: it helps put the phone in
+     * the same place each time.
      */
     private void drawPlate(Canvas c, RectF z) {
-        float zh = z.height(), cx = z.centerX();
-        float w, top, bot;
-        boolean pointDown;
-        if (plateCam == 0) {
-            w = z.width();
-            top = z.bottom + 0.62f * zh;
-            bot = z.bottom + 0.74f * zh;
-            pointDown = false;
-        } else if (plateCam == 2) {
-            w = 0.85f * z.width();
-            top = z.bottom + 0.13f * zh;
-            bot = z.bottom + 0.66f * zh;
-            pointDown = true;
-        } else {
-            w = 1.3f * z.width();
-            top = z.bottom + 0.10f * zh;
-            bot = z.bottom + 0.30f * zh;
-            pointDown = true;
+        // 1.3.3: the same real home plate (a pentagon 43 cm wide and 43 cm long) for every camera
+        // spot, seen through a plain pinhole camera from that spot. The zone is as wide as the plate,
+        // which gives the size; the zone's bottom is taken as about knee height.
+        float pxPerM = z.width() / 0.432f;
+        float zoneM = z.height() / pxPerM;
+        float knee = Math.max(0.3f, Math.min(0.6f, 0.75f * zoneM));
+        float camH, dMid;
+        boolean fromPitcher;
+        if (plateCam == 0) {          // behind the pitcher, on a tripod
+            camH = 1.4f;
+            dMid = 12f;
+            fromPitcher = true;
+        } else if (plateCam == 2) {   // above the catcher's head
+            camH = 1.5f;
+            dMid = 1.0f;
+            fromPitcher = false;
+        } else {                      // on the floor in front of the catcher
+            camH = 0.15f;
+            dMid = 0.55f;
+            fromPitcher = false;
         }
-        float maxB = getHeight() - Ui.dp(6);
+        float F = pxPerM * dMid, cx = z.centerX();
+        float horizon = z.bottom - (camH - knee) * F / dMid;
+        // plate corners: x across, d from the front edge (pitcher side) toward the point (catcher side)
+        float[][] pc = {{-0.216f, 0f}, {0.216f, 0f}, {0.216f, 0.216f}, {0f, 0.432f}, {-0.216f, 0.216f}};
+        float[] xs = new float[5], ys = new float[5];
+        for (int i = 0; i < 5; i++) {
+            float depth = fromPitcher ? dMid - 0.216f + pc[i][1] : dMid + 0.216f - pc[i][1];
+            xs[i] = cx + pc[i][0] * F / depth;
+            ys[i] = horizon + camH * F / depth;
+        }
+        // keep it on the picture and under the zone
+        float top = Float.MAX_VALUE, bot = -Float.MAX_VALUE;
+        for (float y : ys) {
+            top = Math.min(top, y);
+            bot = Math.max(bot, y);
+        }
+        float minTop = z.bottom + Ui.dp(4), maxB = getHeight() - Ui.dp(6);
+        if (top < minTop) {
+            for (int i = 0; i < 5; i++) ys[i] += minTop - top;
+            bot += minTop - top;
+            top = minTop;
+        }
         if (bot > maxB) {
-            float d = bot - maxB;
-            top -= d;
-            bot -= d;
+            float up = Math.min(bot - maxB, top - minTop);
+            for (int i = 0; i < 5; i++) ys[i] -= up;
+            top -= up;
+            bot -= up;
+            if (bot > maxB && bot > top) {
+                float k = Math.max(0.2f, (maxB - top) / (bot - top));
+                for (int i = 0; i < 5; i++) ys[i] = top + (ys[i] - top) * k;
+            }
         }
-        float l = cx - w / 2, r = cx + w / 2, mid = (top + bot) / 2;
         android.graphics.Path pl = new android.graphics.Path();
-        if (pointDown) {
-            pl.moveTo(l, top);
-            pl.lineTo(r, top);
-            pl.lineTo(r, mid);
-            pl.lineTo(cx, bot);
-            pl.lineTo(l, mid);
-        } else {
-            pl.moveTo(l, bot);
-            pl.lineTo(r, bot);
-            pl.lineTo(r, mid);
-            pl.lineTo(cx, top);
-            pl.lineTo(l, mid);
-        }
+        pl.moveTo(xs[0], ys[0]);
+        for (int i = 1; i < 5; i++) pl.lineTo(xs[i], ys[i]);
         pl.close();
         fill.setColor(0x40E8EDF3);
         c.drawPath(pl, fill);

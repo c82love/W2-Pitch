@@ -754,6 +754,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             d.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
             int w = Math.min(getResources().getDisplayMetrics().widthPixels - Ui.dp(24), Ui.dp(460));
             d.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            // 1.3.3: sit low on the screen so the title and version at the top stay visible
+            d.getWindow().setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            d.getWindow().getAttributes().y = Ui.dp(12);
         }
         return d;
     }
@@ -763,43 +766,47 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout c = Ui.vbox(this);
         c.addView(Ui.text(this, "카메라 위치", 12, Ui.SUB, true));
         final android.app.Dialog[] holder = new android.app.Dialog[1];
+        // 1.3.3: three buttons of the same size in one row; the part in brackets on its own line
         LinearLayout cards = new LinearLayout(this);
         cards.setBaselineAligned(false);
-        String[] desc = {"투수 뒤에서 존을 봐요", "바닥에서 포수를 크게 찍어요", "포수 머리 위에서 투수 쪽을 봐요"};
-        LinearLayout cards3 = new LinearLayout(this);
-        cards3.setBaselineAligned(false);
         for (int i = 0; i < 3; i++) {
             final int k = i;
             boolean on = camIndex() == i;
             LinearLayout cc = Ui.vbox(this);
-            cc.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
+            cc.setGravity(Gravity.CENTER);
+            cc.setPadding(Ui.dp(4), Ui.dp(6), Ui.dp(4), Ui.dp(6));
             cc.setBackground(Ui.ripple(Ui.round(on ? Ui.SEL_BG : Ui.BTN, on ? Ui.SEL : Ui.BORDER, 14, 2)));
-            cc.addView(Ui.text(this, CAM_LONG[i], 15, on ? Ui.SEL_TEXT : Ui.TEXT, true));
-            cc.addView(Ui.text(this, desc[i], 12, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+            TextView name = Ui.text(this, CAM_SHORT[i], 15, on ? Ui.SEL_TEXT : Ui.TEXT, true);
+            name.setSingleLine(true);
+            name.setGravity(Gravity.CENTER);
+            cc.addView(name);
+            String paren = CAM_LONG[i].substring(CAM_SHORT[i].length()).trim();
+            TextView sub = Ui.text(this, paren, 12, on ? Ui.SEL_TEXT : Ui.SUB, false);
+            sub.setSingleLine(true);
+            sub.setGravity(Gravity.CENTER);
+            cc.addView(sub, Ui.lpTop(-1, -2, 2));
             cc.setClickable(true);
             cc.setContentDescription(CAM_LONG[i] + (on ? ", 선택됨" : ""));
             cc.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (camIndex() != k) setCam(k);
+                    if (camIndex() != k) {
+                        setCam(k);
+                        if (k == 2) toast("포수 뒤: 폰은 포수 머리보다 충분히 높게, 단단히 고정해 주세요");
+                    }
                     if (holder[0] != null) holder[0].dismiss();
                     if (screen == SCR_START) showStart();
                     showPitchStart();
                 }
             });
-            if (i == 2) {
-                cards3.addView(cc, new LinearLayout.LayoutParams(-1, -2));
-                continue;
-            }
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, Ui.dp(64), 1);
             if (i > 0) p.leftMargin = Ui.dp(8);
             cards.addView(cc, p);
         }
         c.addView(cards, Ui.lpTop(-1, -2, 6));
-        c.addView(cards3, Ui.lpTop(-1, -2, 8));
-        if (CAM_OVER.equals(cam)) c.addView(Ui.text(this, OVER_SAFETY, 12, Ui.YELLOW, false), Ui.lpTop(-1, -2, 8));
+        // (the safety words for 포수 뒤 are in ⓘ and the options, not here)
         final boolean haveZone = zone != null;
-        Button last = Ui.primary(this, haveZone ? "지난 존으로 바로 시작" : "지난 존 없음", new View.OnClickListener() {
+        Button last = Ui.primary(this, haveZone ? "지난 존으로 시작" : "지난 존 없음", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (holder[0] != null) holder[0].dismiss();
@@ -826,6 +833,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         last.setTextSize(15);
         fresh.setTextSize(15);
+        for (Button bb : new Button[]{last, fresh}) {
+            bb.setSingleLine(false);
+            bb.setMaxLines(2);
+            bb.setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
+        }
         LinearLayout row = new LinearLayout(this);
         row.addView(last, new LinearLayout.LayoutParams(0, Ui.dp(Ui.H_MAIN), 1));
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(0, Ui.dp(Ui.H_MAIN), 1);
@@ -1319,7 +1331,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(land ? -2 : 0, -2, land ? 0 : 1);
         tp.leftMargin = Ui.dp(10);
         header.addView(t, tp);
-        LinearLayout tabs = Ui.tabs(this, new String[]{"투구", "타격"}, null, statsTab, false, 44, new Ui.IntPick() {
+        LinearLayout tabs = Ui.tabs(this, new String[]{"투구", "TV 타격", "스윙"}, null, statsTab, false, 44, new Ui.IntPick() {
             public void pick(int i) {
                 statsTab = i;
                 showStats();
@@ -1340,27 +1352,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         screen = SCR_STATS;
         boolean land = landscape();
         if (statsTab == 1) {
-            // batting results are shown at the end of each batting session (they are not kept as a day's record yet)
-            LinearLayout body = Ui.vbox(this);
-            body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
-            body.addView(statsHead(land, null));
-            TextView n = Ui.text(this, "타격 기록은 연습이 끝날 때 결과 화면에 나와요. 오늘 하루치로 모아 두는 기능은 아직 없어요.", 14, Ui.SUB2, false);
-            body.addView(n, Ui.lpTop(-1, -2, 16));
-            Button open = Ui.primary(this, "타격 연습 열기", new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    openBatting("setup");
-                }
-            });
-            body.addView(open, Ui.lpTop(-1, Ui.dp(Ui.H), 16));
-            setScreen(scroll(body, false));
+            showBatStats(land);
+            return;
+        }
+        if (statsTab == 2) {
+            showSwingStats(land);
             return;
         }
 
         int total = 0, strikes = 0, k = 0, bb = 0;
-        SpannableStringBuilder results = new SpannableStringBuilder();
         int games = game.gameCount();
         Game.Tally curT = null;
+        // 1.3.3: one line per game, each with its own 지우기
+        LinearLayout gameRows = Ui.vbox(this);
         for (int g = 1; g <= games; g++) {
             List<Game.Pitch> ps = game.ofGame(g);
             if (ps.isEmpty()) continue;
@@ -1369,11 +1373,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             strikes += t.strikes;
             k += t.k;
             bb += t.bb;
-            if (games > 1) appendChip(results, g + "경기:", Ui.SUB);
+            SpannableStringBuilder results = new SpannableStringBuilder();
+            appendChip(results, g + "경기 · 공 " + t.total + "개", Ui.SUB2);
             for (String e : t.events) appendChip(results, e, "삼진".equals(e) ? Ui.RED : Ui.GREEN);
             if (t.total > t.curStart) appendChip(results, "진행 중 " + t.b + "볼 " + t.s + "스트", Ui.SUB);
             if (g == game.gameNo) curT = t;
-            if (games > 1 && g < games) results.append("\n");
+            final int gg = g;
+            gameRows.addView(recordRow(results, () -> confirmDelete(gg + "경기 기록을 지울까요?",
+                    gg + "경기에 던진 공 " + t.total + "개가 지워지고 되돌릴 수 없어요.", () -> {
+                        game.removeGame(gg);
+                        game.save(prefs);
+                        showStats();
+                    })), Ui.lpTop(-1, -2, 6));
         }
 
         String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date());
@@ -1388,15 +1399,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 statCard("스트 비율", ratio, Ui.YELLOW), statCard("삼진", String.valueOf(k), Ui.RED),
                 statCard("볼넷", String.valueOf(bb), Ui.GREEN)));
         cards.addView(Ui.text(this, "타석 결과", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
-        TextView res = Ui.text(this, "", 13, Ui.TEXT, false);
-        res.setLineSpacing(Ui.dp(4), 1f);
-        if (results.length() == 0) {
-            res.setText("아직 던진 공이 없어요");
-            res.setTextColor(Ui.SUB);
+        if (gameRows.getChildCount() == 0) {
+            cards.addView(Ui.text(this, "아직 던진 공이 없어요", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         } else {
-            res.setText(results);
+            cards.addView(gameRows, Ui.lpTop(-1, -2, 0));
         }
-        cards.addView(res, Ui.lpTop(-1, -2, 6));
 
         LinearLayout chartBox = Ui.vbox(this);
         chartBox.setPadding(Ui.dp(12), Ui.dp(12), Ui.dp(12), Ui.dp(12));
@@ -1433,15 +1440,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         bp.leftMargin = Ui.dp(10);
         buttons.addView(newG, bp);
 
-        TextView clear = Ui.text(this, "오늘 기록 지우기", 13, Ui.SUB, false);
-        clear.setPadding(Ui.dp(8), Ui.dp(12), Ui.dp(8), Ui.dp(12));
-        clear.setGravity(Gravity.CENTER);
-        clear.setOnClickListener(new View.OnClickListener() {
+        Button clear = Ui.outline(this, "오늘 투구 기록 모두 지우기", Ui.RED, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmClear();
             }
         });
+        clear.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
 
         LinearLayout body = Ui.vbox(this);
         body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
@@ -1449,7 +1454,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (land) {
             // 1.3.0: lying down, the buttons go under the numbers (left) so the page fits the screen
             cards.addView(buttons, Ui.lpTop(-1, -2, 14));
-            cards.addView(clear, Ui.lpTop(-1, -2, 2));
+            cards.addView(clear, Ui.lpTop(-1, Ui.dp(44), 10));
             LinearLayout mid = new LinearLayout(this);
             mid.addView(cards, new LinearLayout.LayoutParams(0, -2, 1));
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(Ui.dp(300), -2);
@@ -1460,7 +1465,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             body.addView(cards, Ui.lpTop(-1, -2, 12));
             body.addView(chartBox, Ui.lpTop(-1, -2, 12));
             body.addView(buttons, Ui.lpTop(-1, -2, 12));
-            body.addView(clear, Ui.lpTop(-1, -2, 2));
+            body.addView(clear, Ui.lpTop(-1, Ui.dp(44), 10));
         }
         setScreen(scroll(body, false));
     }
@@ -1471,10 +1476,193 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return n;
     }
 
+    /** 1.3.3: one record line with its own 지우기 button on the right */
+    private View recordRow(CharSequence text, final Runnable onDelete) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setBackground(Ui.round(Ui.PANEL, 0, 12, 0));
+        r.setPadding(Ui.dp(12), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+        TextView t = Ui.text(this, "", 13, Ui.TEXT, false);
+        t.setText(text);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        Button d = Ui.secondary(this, "지우기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onDelete.run();
+            }
+        });
+        d.setTextSize(12);
+        d.setTextColor(Ui.RED);
+        d.setMinWidth(0);
+        d.setPadding(Ui.dp(8), 0, Ui.dp(8), 0);
+        LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(Ui.dp(64), Ui.dp(40));
+        dp.leftMargin = Ui.dp(8);
+        r.addView(d, dp);
+        return r;
+    }
+
+    private void confirmDelete(String title, String msg, final Runnable yes) {
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton("지우기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        yes.run();
+                    }
+                })
+                .setNegativeButton("그만두기", null)
+                .show();
+    }
+
+    /** 1.3.3: today's TV batting sessions (kept when a session ends with its summary) */
+    private void showBatStats(boolean land) {
+        final List<BatLog.Session> list = BatLog.load(prefs);
+        LinearLayout body = Ui.vbox(this);
+        body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
+        String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + " · TV 타격 연습 " + list.size() + "번";
+        body.addView(statsHead(land, sub));
+        int thrown = 0, hits = 0, early = 0, late = 0, miss = 0;
+        for (BatLog.Session x : list) {
+            thrown += x.thrown;
+            hits += x.hits;
+            early += x.early;
+            late += x.late;
+            miss += x.misses;
+        }
+        body.addView(Ui.row(this, 8, statCard("본 공", String.valueOf(thrown), Ui.TEXT), statCard("정타", String.valueOf(hits), Ui.GREEN),
+                statCard("빠름·늦음", early + "·" + late, Ui.YELLOW), statCard("헛스윙", String.valueOf(miss), Ui.RED)), Ui.lpTop(-1, -2, 12));
+        body.addView(Ui.text(this, "연습별 기록", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        if (list.isEmpty()) {
+            body.addView(Ui.text(this, "오늘은 아직 TV 타격 기록이 없어요. 연습을 끝내고 정리 화면이 나오면 여기에 모여요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        }
+        for (int i = list.size() - 1; i >= 0; i--) {
+            final BatLog.Session x = list.get(i);
+            final int idx = i;
+            String when = new SimpleDateFormat("a h:mm", Locale.KOREA).format(new Date(x.when));
+            String line = (i + 1) + "번째 · " + when + " · 공 " + x.thrown + "개\n정타 " + x.hits + " · 빠름 " + x.early + " · 늦음 " + x.late
+                    + " · 헛스윙 " + x.misses + (x.mode == 1 ? "\n" + x.pas + "타석 · 안타 " + x.abHits + " · 볼넷 " + x.walks + " · 삼진 " + x.ks : "");
+            body.addView(recordRow(line, () -> confirmDelete((idx + 1) + "번째 타격 기록을 지울까요?", when + "에 한 연습 기록이 지워지고 되돌릴 수 없어요.", () -> {
+                List<BatLog.Session> l = BatLog.load(prefs);
+                if (idx < l.size()) l.remove(idx);
+                BatLog.save(prefs, l);
+                showStats();
+            })), Ui.lpTop(-1, -2, 6));
+        }
+        body.addView(Ui.primary(this, "TV 타격 연습 열기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openBatting("setup");
+            }
+        }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
+        if (!list.isEmpty()) {
+            body.addView(Ui.outline(this, "오늘 타격 기록 모두 지우기", Ui.RED, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmDelete("오늘 타격 기록을 지울까요?", "오늘 TV 타격 연습 기록 " + list.size() + "개가 모두 지워지고 되돌릴 수 없어요.", () -> {
+                        BatLog.save(prefs, new ArrayList<BatLog.Session>());
+                        showStats();
+                    });
+                }
+            }), Ui.lpTop(-1, Ui.dp(44), 10));
+        }
+        setScreen(scroll(body, false));
+    }
+
+    private File swingToday() {
+        return new File(new File(getFilesDir(), "swing"), "day-" + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".txt");
+    }
+
+    private List<String> swingLines() {
+        List<String> out = new ArrayList<String>();
+        File f = swingToday();
+        if (!f.exists()) return out;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"))) {
+            String l;
+            while ((l = r.readLine()) != null) if (l.length() > 0) out.add(l);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private void writeSwingLines(List<String> lines) {
+        File f = swingToday();
+        if (lines.isEmpty()) {
+            f.delete();
+            return;
+        }
+        try (java.io.OutputStreamWriter w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), "UTF-8")) {
+            for (String l : lines) w.write(l + "\n");
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 1.3.3: today's swings from swing practice (body points only, this phone only) */
+    private void showSwingStats(boolean land) {
+        final List<String> lines = swingLines();
+        LinearLayout body = Ui.vbox(this);
+        body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
+        String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + " · 스윙 " + lines.size() + "번";
+        body.addView(statsHead(land, sub));
+        int okHead = 0, okHip = 0, okPath = 0, n = 0;
+        List<String[]> rows = new ArrayList<String[]>();
+        for (String l : lines) {
+            SwingMath.Swing s = SwingMath.fromLine(l);
+            if (s == null) {
+                rows.add(null);
+                continue;
+            }
+            SwingMath.Result m = SwingMath.measure(s);
+            String[] h = SwingActivity.gradeHead(m), hp = SwingActivity.gradeHip(m), pa = SwingActivity.gradePath(m);
+            n++;
+            if ("ok".equals(h[0])) okHead++;
+            if ("ok".equals(hp[0])) okHip++;
+            if ("ok".equals(pa[0])) okPath++;
+            rows.add(new String[]{new SimpleDateFormat("a h:mm", Locale.KOREA).format(new Date(s.when)),
+                    "머리 " + h[1] + " · 엉덩이 " + hp[1] + " · 배트 " + pa[1].split(" · ")[0]});
+        }
+        body.addView(Ui.row(this, 8, statCard("스윙", String.valueOf(n), Ui.TEXT), statCard("머리 좋음", String.valueOf(okHead), Ui.GREEN),
+                statCard("엉덩이 먼저", String.valueOf(okHip), Ui.GREEN), statCard("평평하게", String.valueOf(okPath), Ui.YELLOW)), Ui.lpTop(-1, -2, 12));
+        body.addView(Ui.text(this, "스윙별 기록 (느린 다시보기는 스윙 연습 > 오늘 스윙 보기)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        if (lines.isEmpty()) {
+            body.addView(Ui.text(this, "오늘은 아직 스윙 연습 기록이 없어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        }
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            String[] r = rows.get(i);
+            if (r == null) continue;
+            final int idx = i;
+            body.addView(recordRow((i + 1) + "번째 스윙 · " + r[0] + "\n" + r[1], () -> confirmDelete((idx + 1) + "번째 스윙을 지울까요?",
+                    "이 스윙 기록(뼈대)이 지워지고 되돌릴 수 없어요. 최고 스윙으로 따로 저장한 것은 남아요.", () -> {
+                        List<String> l = swingLines();
+                        if (idx < l.size()) l.remove(idx);
+                        writeSwingLines(l);
+                        showStats();
+                    })), Ui.lpTop(-1, -2, 6));
+        }
+        body.addView(Ui.primary(this, "스윙 연습 열기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SwingActivity.class));
+            }
+        }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
+        if (!lines.isEmpty()) {
+            body.addView(Ui.outline(this, "오늘 스윙 기록 모두 지우기", Ui.RED, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmDelete("오늘 스윙 기록을 지울까요?", "오늘 스윙 " + lines.size() + "개가 모두 지워지고 되돌릴 수 없어요. 최고 스윙과 기준 영상은 남아요.", () -> {
+                        writeSwingLines(new ArrayList<String>());
+                        showStats();
+                    });
+                }
+            }), Ui.lpTop(-1, Ui.dp(44), 10));
+        }
+        setScreen(scroll(body, false));
+    }
+
     private void confirmClear() {
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("오늘 기록을 지울까요?")
-                .setMessage("오늘 던진 공 기록이 모두 지워지고 되돌릴 수 없어요.")
+                .setMessage("오늘 던진 공 기록이 모두 지워지고 되돌릴 수 없어요. 타격·스윙 기록은 그대로예요.")
                 .setPositiveButton("지우기", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {

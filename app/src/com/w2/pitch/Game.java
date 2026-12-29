@@ -152,6 +152,18 @@ final class Game {
         if (!current().isEmpty()) gameNo++;
     }
 
+    /** 1.3.3: deletes one game; the later games move up one number */
+    void removeGame(int g) {
+        for (int i = all.size() - 1; i >= 0; i--) {
+            Pitch p = all.get(i);
+            if (p.game == g) all.remove(i);
+            else if (p.game > g) p.game--;
+        }
+        if (gameNo > g) gameNo--;
+        gameNo = Math.max(1, Math.min(gameNo, gameCount() + 1));
+        if (all.isEmpty()) gameNo = 1;
+    }
+
     void clearToday() {
         all.clear();
         gameNo = 1;
