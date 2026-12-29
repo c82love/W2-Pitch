@@ -205,7 +205,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
-                page.setPadding(in.getStableInsetLeft(), 0, in.getStableInsetRight(), in.getStableInsetBottom());
+                page.setPadding(in.getSystemWindowInsetLeft(), 0, in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
                 return in;
             }
         });
@@ -253,7 +253,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         remote.start();
         ui.post(publish);
 
+        String open = getIntent().getStringExtra("open");
+        openedFor = open;
         showSetup();
+        if ("side".equals(open)) showSide();
+        else if ("qr".equals(open)) showRemoteQr();
+        else if ("aux".equals(open)) askAuxTarget();
     }
 
     @Override
@@ -292,8 +297,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     @SuppressWarnings("deprecation")
     private void hideBars() {
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        // 1.2.0: the phone's back/home buttons show; only while playing (the picture goes to the TV) they hide
+        int f = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN;
+        if (screen == S_PLAY) f |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+        getWindow().getDecorView().setSystemUiVisibility(f);
     }
 
     @Override
@@ -314,8 +321,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     public void onBackPressed() {
         switch (screen) {
             case S_PITCHER:
-            case S_SIDE:
                 showSetup();
+                break;
+            case S_SIDE:
+                if ("side".equals(openedFor)) finish();
+                else showSetup();
                 break;
             case S_PLAY:
                 endSession(true);
@@ -325,7 +335,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 break;
             case S_AUX:
                 auxTarget = null;
-                showSetup();
+                if ("aux".equals(openedFor)) finish();
+                else showSetup();
                 break;
             default:
                 super.onBackPressed();
@@ -493,6 +504,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private void setPage(View v, boolean scroll) {
+        hideBars();
         page.removeAllViews();
         if (v == null) return;
         if (scroll) {
@@ -574,6 +586,25 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }
     }
 
+    private int setTab;
+    /** 1.2.0: which home tile opened this screen (side, qr, aux): back or close goes home then. */
+    private String openedFor;
+
+    /** Choice buttons for one setting (sky blue when chosen). */
+    private Button[] segB(String[] names, int sel, final Pick p) {
+        Button[] bs = new Button[names.length];
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            bs[i] = Ui.choice(this, names[i], i == sel, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    p.pick(idx);
+                }
+            });
+        }
+        return bs;
+    }
+
     private void showSetup() {
         screen = S_SETUP;
         restartServer();
@@ -583,218 +614,223 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(0);
         boolean land = landscape();
 
-        LinearLayout a = Ui.vbox(this), b = Ui.vbox(this);
-        // left column: how the game goes
-        TextView title = Ui.text(this, "타격 연습", 22, Ui.TEXT, true);
-        title.setTypeface(Ui.heavy());
-        title.setSingleLine(true);
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        Button back = Ui.secondary(this, "투구 판정으로", click(new Runnable() {
+        List<View> cells = new ArrayList<View>();
+        List<Boolean> wide = new ArrayList<Boolean>();
+        if (setTab == 0) {
+            cells.add(Ui.cell(this, "진행 방식", segB(new String[]{"개수", "타석 대결"}, mode, new Pick() {
+                public void pick(int i) {
+                    mode = i;
+                    save();
+                    showSetup();
+                }
+            })));
+            String[] cn = mode == 0 ? new String[]{"10", "20", "30", "∞"} : new String[]{"3", "5", "9", "∞"};
+            cells.add(Ui.cell(this, mode == 0 ? "공 개수" : "타석 수", segB(cn, countIdx, new Pick() {
+                public void pick(int i) {
+                    countIdx = i;
+                    save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "공 속도 (직구 " + maker.speedText() + ")", segB(new String[]{"느리게", "보통", "빠르게"}, maker.speedLevel, new Pick() {
+                public void pick(int i) {
+                    maker.speedLevel = i;
+                    maker.speedAdd = 0;
+                    save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "타자", segB(new String[]{"우타", "좌타"}, rhb ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    rhb = i == 0;
+                    save();
+                    showSetup();
+                }
+            })));
+            Button[] pk = segB(new String[]{"3D", "내 영상"}, pitcherKind, new Pick() {
+                public void pick(int i) {
+                    pitcherKind = i;
+                    save();
+                    if (i == 1 && prefs.getString("bat_vidUri", null) == null) showPitcher();
+                    else showSetup();
+                }
+            });
+            Button deco = Ui.cellButton(this, "꾸미기", click(new Runnable() {
+                public void run() {
+                    showPitcher();
+                }
+            }));
+            cells.add(Ui.cell(this, "투수 모습", pk[0], pk[1], deco));
+            cells.add(Ui.cell(this, "보조 카메라", segB(new String[]{"없음", "포수", "바닥"}, auxKind, new Pick() {
+                public void pick(int i) {
+                    auxKind = i;
+                    save();
+                    showSetup();
+                    if (i != 0 && !remote.auxConnected()) {
+                        toast("다른 폰의 W2-Pitch 홈에서 타격 연습 탭 > 보조 카메라를 누르고 번호 " + remote.code + "를 넣어 주세요");
+                    }
+                }
+            })));
+            cells.add(Ui.cell(this, "타구 화면", segB(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_hitview", true) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_hitview", i == 0).apply();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "TV 지연", Ui.cellButton(this, tvLagMs < 0 ? "재기 · 아직 안 잼" : "다시 재기 · " + tvLagMs + "ms", click(new Runnable() {
+                public void run() {
+                    showSide();
+                    ui.postDelayed(new Runnable() {
+                        public void run() {
+                            askCalibrate();
+                        }
+                    }, 400);
+                }
+            }))));
+        } else {
+            cells.add(Ui.cell(this, "구종 고르기", segB(new String[]{"섞기", "순서", "리모컨"}, pickMode, new Pick() {
+                public void pick(int i) {
+                    pickMode = i;
+                    save();
+                    if (i == 1) editOrder();
+                    else showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "구종 미리 보기", segB(new String[]{"숨김", "TV에"}, previewKind ? 1 : 0, new Pick() {
+                public void pick(int i) {
+                    previewKind = i == 1;
+                    save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "손목 보기", segB(new String[]{"켜기", "끄기"}, poseOn ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    poseOn = i == 0;
+                    save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "배트 보기", segB(new String[]{"전체 색", "끝 테이프"}, wholeBat ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    boolean w = i == 0;
+                    if (w != wholeBat) {
+                        wholeBat = w;
+                        tracker.setColor(0, 0, 0); // the colour to look for changes too: pick it again
+                        prefs.edit().remove("bat_cy").remove("bat_cu").remove("bat_cv").apply();
+                    }
+                    save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "화면 180도", segB(new String[]{"끔", "켬"}, flip ? 1 : 0, new Pick() {
+                public void pick(int i) {
+                    flip = i == 1;
+                    save();
+                    camera.flip180 = flip;
+                    camera.updateTransform();
+                    showSetup();
+                }
+            })));
+            for (int i = 0; i < cells.size(); i++) wide.add(false);
+            View kindsCell;
+            if (pickMode == 1) {
+                kindsCell = Ui.cell(this, "던지는 순서", Ui.cellButton(this, orderText(maker.order), click(new Runnable() {
+                    public void run() {
+                        editOrder();
+                    }
+                })));
+            } else {
+                Button[] ks = new Button[4];
+                for (int i = 0; i < 4; i++) {
+                    final int k = i;
+                    ks[i] = Ui.choice(this, (maker.kinds[i] ? "✓ " : "") + BatPitch.NAMES[i], maker.kinds[i], click(new Runnable() {
+                        public void run() {
+                            maker.kinds[k] = !maker.kinds[k];
+                            boolean any = false;
+                            for (boolean x : maker.kinds) any |= x;
+                            if (!any) maker.kinds[0] = true;
+                            save();
+                            showSetup();
+                        }
+                    }));
+                }
+                kindsCell = Ui.cell(this, "넣을 구종", ks);
+            }
+            // standing up it sits under 구종 고르기 (third place), lying down at the end
+            int at = land ? cells.size() : 2;
+            cells.add(at, kindsCell);
+            wide.add(at, true);
+        }
+        while (wide.size() < cells.size()) wide.add(false);
+
+        Button home = Ui.roundIcon(this, Icon.HOME, "홈으로", click(new Runnable() {
             public void run() {
                 finish();
             }
         }));
-        head.addView(back, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
-        a.addView(head);
-        a.addView(Ui.text(this, "TV에 가상 투수가 던지고, 옆 폰 카메라가 배트를 봐요", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 2));
-
-        a.addView(optRow("진행 방식", seg(new String[]{"정해진 개수", "타석 대결"}, mode, new Pick() {
-            public void pick(int i) {
-                mode = i;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 10));
-        String[] cn = mode == 0 ? new String[]{"10개", "20개", "30개", "끝없이"} : new String[]{"3타석", "5타석", "9타석", "끝없이"};
-        a.addView(optRow(mode == 0 ? "공 개수" : "타석 수", seg(cn, countIdx, new Pick() {
-            public void pick(int i) {
-                countIdx = i;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        a.addView(optRow("공 속도", seg(new String[]{"느리게", "보통", "빠르게"}, maker.speedLevel, new Pick() {
-            public void pick(int i) {
-                maker.speedLevel = i;
-                maker.speedAdd = 0;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        TextView sp = Ui.text(this, "직구 " + maker.speedText() + " · 다른 구종은 조금 느려요", 11, Ui.SUB, false);
-        sp.setPadding(Ui.dp(84), 0, 0, 0);
-        a.addView(sp);
-        a.addView(optRow("구종 고르기", seg(new String[]{"앱이 섞기", "순서 정하기", "리모컨으로"}, pickMode, new Pick() {
-            public void pick(int i) {
-                pickMode = i;
-                save();
-                if (i == 1) editOrder();
-                else showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        LinearLayout kinds = new LinearLayout(this);
-        for (int i = 0; i < 4; i++) {
-            final int k = i;
-            View.OnClickListener l = click(new Runnable() {
-                public void run() {
-                    maker.kinds[k] = !maker.kinds[k];
-                    boolean any = false;
-                    for (boolean x : maker.kinds) any |= x;
-                    if (!any) maker.kinds[0] = true;
-                    save();
-                    showSetup();
-                }
-            });
-            Button bt = maker.kinds[i] ? Ui.outline(this, "✓ " + BatPitch.NAMES[i], Ui.GREEN, l) : Ui.secondary(this, BatPitch.NAMES[i], l);
-            bt.setTextSize(13);
-            bt.setPadding(Ui.dp(2), 0, Ui.dp(2), 0);
-            kinds.addView(bt, Ui.weight(1, i == 0 ? 0 : 4));
-        }
-        a.addView(optRow(pickMode == 1 ? "순서" : "넣을 구종", pickMode == 1 ? orderButton() : kinds), Ui.lpTop(-1, -2, 6));
-        a.addView(optRow("타자", seg(new String[]{"우타", "좌타"}, rhb ? 0 : 1, new Pick() {
-            public void pick(int i) {
-                rhb = i == 0;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        a.addView(optRow("구종 미리 보기", seg(new String[]{"숨김", "TV에 보여줌"}, previewKind ? 1 : 0, new Pick() {
-            public void pick(int i) {
-                previewKind = i == 1;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-
-        // right column: pitcher, cameras, TV, remote, start
-        LinearLayout pr = new LinearLayout(this);
-        pr.addView(seg(new String[]{"3D 투수", "내 영상"}, pitcherKind, new Pick() {
-            public void pick(int i) {
-                pitcherKind = i;
-                save();
-                if (i == 1 && prefs.getString("bat_vidUri", null) == null) showPitcher();
-                else showSetup();
-            }
-        }), new LinearLayout.LayoutParams(0, -2, 2));
-        Button deco = Ui.secondary(this, "투수 꾸미기", click(new Runnable() {
+        Button help = Ui.roundIcon(this, Icon.INFO, "설정 설명", click(new Runnable() {
             public void run() {
-                showPitcher();
+                showSetupHelp();
             }
         }));
-        deco.setTextSize(13);
-        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(0, -2, 1);
-        dl.leftMargin = Ui.dp(4);
-        pr.addView(deco, dl);
-        b.addView(optRow("투수 모습", pr));
-        b.addView(optRow("손목 보기", seg(new String[]{"켜기", "끄기"}, poseOn ? 0 : 1, new Pick() {
+        TextView t = Ui.text(this, "타격 연습 설정", land ? 18 : 20, Ui.TEXT, true);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout tabs = Ui.tabs(this, new String[]{"기본", "고급"}, null, setTab, false, land ? 44 : 46, new Ui.IntPick() {
             public void pick(int i) {
-                poseOn = i == 0;
-                save();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        b.addView(optRow("타구 화면", seg(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_hitview", true) ? 0 : 1, new Pick() {
-            public void pick(int i) {
-                prefs.edit().putBoolean("bat_hitview", i == 0).apply();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        b.addView(optRow("배트 보기", seg(new String[]{"배트 전체 색", "끝 테이프"}, wholeBat ? 0 : 1, new Pick() {
-            public void pick(int i) {
-                boolean w = i == 0;
-                if (w != wholeBat) {
-                    wholeBat = w;
-                    tracker.setColor(0, 0, 0); // the colour to look for changes too: pick it again
-                    prefs.edit().remove("bat_cy").remove("bat_cu").remove("bat_cv").apply();
-                }
-                save();
+                setTab = i;
                 showSetup();
             }
-        })), Ui.lpTop(-1, -2, 6));
-        b.addView(optRow("보조 카메라", seg(new String[]{"없음", "포수 자리", "바닥"}, auxKind, new Pick() {
-            public void pick(int i) {
-                auxKind = i;
-                save();
-                showSetup();
-            }
-        })), Ui.lpTop(-1, -2, 6));
-        if (auxKind != 0) {
-            TextView at = Ui.text(this, remote.auxConnected() ? "보조 카메라 폰이 연결돼 있어요" : "다른 폰에서 W2-Pitch > 타격 연습 > '이 폰은 보조 카메라'를 눌러 주세요 (번호 " + remote.code + ")",
-                    11, remote.auxConnected() ? Ui.GREEN : Ui.SUB, false);
-            at.setPadding(Ui.dp(84), 0, 0, 0);
-            b.addView(at);
-        }
-        LinearLayout tvRow = new LinearLayout(this);
-        Button cast = Ui.secondary(this, "TV로 보내기", click(new Runnable() {
-            public void run() {
-                Cast.open(BatActivity.this);
-            }
-        }));
-        cast.setTextSize(13);
-        tvRow.addView(cast, new LinearLayout.LayoutParams(0, -2, 1));
-        Button lag = Ui.secondary(this, tvLagMs < 0 ? "TV 지연 재기 (아직 안 잼)" : "TV 지연 " + tvLagMs + "ms · 다시 재기", click(new Runnable() {
-            public void run() {
-                showSide();
-                ui.postDelayed(new Runnable() {
-                    public void run() {
-                        askCalibrate();
-                    }
-                }, 400);
-            }
-        }));
-        lag.setTextSize(13);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(0, -2, 1.4f);
-        ll.leftMargin = Ui.dp(4);
-        tvRow.addView(lag, ll);
-        b.addView(optRow("TV", tvRow), Ui.lpTop(-1, -2, 6));
-        LinearLayout rmRow = new LinearLayout(this);
-        Button qr = Ui.secondary(this, "타격 리모컨 · 번호 " + remote.code, click(new Runnable() {
-            public void run() {
-                showRemoteQr();
-            }
-        }));
-        qr.setTextSize(13);
-        rmRow.addView(qr, new LinearLayout.LayoutParams(0, -2, 1));
-        Button asAux = Ui.secondary(this, "이 폰은 보조 카메라", click(new Runnable() {
-            public void run() {
-                askAuxTarget();
-            }
-        }));
-        asAux.setTextSize(13);
-        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(0, -2, 1);
-        al.leftMargin = Ui.dp(4);
-        rmRow.addView(asAux, al);
-        b.addView(optRow("다른 폰", rmRow), Ui.lpTop(-1, -2, 6));
-
-        Button go = Ui.primary(this, "옆 카메라 맞추고 시작", click(new Runnable() {
-            public void run() {
-                showSide();
-            }
-        }));
-        go.setTextSize(17);
-        b.addView(go, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 12));
-        TextView note = Ui.text(this, wholeBat ? "배트 전체가 한 색(노랑 등)이면 그대로 써요. 방 안에 같은 색 물건은 치워 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요."
-                : "배트 끝에 형광 테이프(주황·연두·분홍)를 감아 주세요. 폰은 타자 옆에서 타자를 보게, 가로로 세워요.", 11, Ui.SUB, false);
-        b.addView(note, Ui.lpTop(-1, -2, 6));
-
-        View v;
+        });
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(home, new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
+        tp.leftMargin = Ui.dp(10);
+        head.addView(t, tp);
         if (land) {
-            LinearLayout row = new LinearLayout(this);
-            row.setPadding(Ui.dp(16), Ui.dp(10), Ui.dp(16), Ui.dp(10));
-            row.addView(a, new LinearLayout.LayoutParams(0, -2, 1));
-            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, -2, 1);
-            bl.leftMargin = Ui.dp(16);
-            b.setPadding(0, Ui.dp(48), 0, 0);
-            row.addView(b, bl);
-            v = row;
-        } else {
-            LinearLayout col = Ui.vbox(this);
-            col.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(10));
-            col.addView(a);
-            col.addView(b, Ui.lpTop(-1, -2, 6));
-            v = col;
+            LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(Ui.dp(240), -2);
+            tbp.leftMargin = Ui.dp(10);
+            head.addView(tabs, tbp);
         }
-        setPage(v, true);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48));
+        hp.leftMargin = Ui.dp(10);
+        head.addView(help, hp);
+
+        View grid = Ui.grid(this, land ? 4 : 2, cells, wide, land ? 6 : 10);
+        ScrollView gs = new ScrollView(this);
+        gs.addView(grid, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout next = Ui.longButton(this, "다음: 옆 카메라 맞추기", land, click(new Runnable() {
+            public void run() {
+                showSide();
+            }
+        }));
+
+        LinearLayout body = Ui.vbox(this);
+        body.setPadding(Ui.dp(12), Ui.dp(land ? 8 : 12), Ui.dp(12), Ui.dp(land ? 8 : 12));
+        body.addView(head);
+        if (!land) body.addView(tabs, Ui.lpTop(-1, -2, 10));
+        LinearLayout.LayoutParams gp = Ui.lpTop(-1, 0, land ? 8 : 10);
+        gp.weight = 1;
+        body.addView(gs, gp);
+        body.addView(next, Ui.lpTop(-1, -2, land ? 8 : 10));
+        setPage(body, false);
+    }
+
+    private void showSetupHelp() {
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("설정 설명")
+                .setMessage("진행 방식: 개수는 정한 공 수만큼, 타석 대결은 볼카운트로 타석을 겨뤄요.\n"
+                        + "투수 모습: 3D 투수나 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.\n"
+                        + "보조 카메라: 포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.\n"
+                        + "TV 지연: TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.\n\n"
+                        + "구종 고르기: 섞기, 정한 순서, 리모컨으로 고르기.\n"
+                        + "손목 보기: 손목 위치로 스윙 시작을 더 정확히 봐요.\n"
+                        + "배트 보기: 배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.\n"
+                        + "화면 180도: 폰을 거꾸로 세웠을 때 켜요.\n\n"
+                        + "폰은 타자 옆에서 타자를 보게, 가로로 세워요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.")
+                .setPositiveButton("닫기", null)
+                .show();
     }
 
     private View orderButton() {
@@ -887,13 +923,21 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             t.setGravity(Gravity.CENTER);
             t.setTextIsSelectable(true);
             box.addView(t, Ui.lpTop(-2, -2, 8));
-            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Pitch 처음 화면의 '다른 폰에서 보기'를 누르고 번호 "
+            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Pitch 홈의 '리모컨 연결 > 이 폰을 리모컨으로'를 누르고 번호 "
                     + remote.code + "를 넣어 주세요. 같은 와이파이여야 해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("타격 리모컨")
                 .setView(box)
                 .setPositiveButton("닫기", null)
+                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    public void onDismiss(DialogInterface d) {
+                        if ("qr".equals(openedFor)) {
+                            openedFor = null;
+                            finish();
+                        }
+                    }
+                })
                 .show();
     }
 
@@ -1377,14 +1421,39 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
         help.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
         FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        hl.setMargins(Ui.dp(8), Ui.dp(8), Ui.dp(8), 0);
+        hl.setMargins(Ui.dp(8), Ui.dp(66), Ui.dp(8), 0);
         f.addView(help, hl);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(0xB30E1116);
+        top.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
+        top.addView(Ui.roundIcon(this, Icon.HOME, "홈으로", click(new Runnable() {
+            public void run() {
+                finish();
+            }
+        })), new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)));
+        TextView tt = Ui.text(this, "옆 카메라 맞추기", 14, Ui.TEXT, true);
+        tt.setSingleLine(true);
+        LinearLayout.LayoutParams ttp = new LinearLayout.LayoutParams(0, -2, 1);
+        ttp.leftMargin = Ui.dp(10);
+        top.addView(tt, ttp);
+        Button setB = Ui.secondary(this, "설정", click(new Runnable() {
+            public void run() {
+                openedFor = null;
+                showSetup();
+            }
+        }));
+        setB.setBackground(Ui.ripple(Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
+        setB.setTextSize(13);
+        setB.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
+        top.addView(setB, new LinearLayout.LayoutParams(-2, Ui.dp(Ui.H)));
+        f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
         sideInfo.setSingleLine(true);
         sideInfo.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
         sideInfo.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
         FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-        il.setMargins(0, Ui.dp(land ? 64 : 96), Ui.dp(8), 0);
+        il.setMargins(0, Ui.dp(land ? 118 : 150), Ui.dp(8), 0);
         f.addView(sideInfo, il);
         addGuideText(f, land);
 
@@ -1412,53 +1481,24 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 showSide();
             }
         }));
-        Button flipB = Ui.secondary(this, "화면 180도", click(new Runnable() {
-            public void run() {
-                flip = !flip;
-                save();
-                camera.flip180 = flip;
-                camera.updateTransform();
-            }
-        }));
-        Button lagB = Ui.secondary(this, tvLagMs < 0 ? "TV 지연 재기" : "TV 지연 " + tvLagMs + "ms", click(new Runnable() {
-            public void run() {
-                askCalibrate();
-            }
-        }));
-        Button backB = Ui.secondary(this, "설정", click(new Runnable() {
-            public void run() {
-                showSetup();
-            }
-        }));
-        Button startB = Ui.primary(this, "시작", click(new Runnable() {
+        Button startB = Ui.primary(this, "연습 시작", click(new Runnable() {
             public void run() {
                 startSession();
             }
         }));
-        Button[] all = {colorB, sideB, handB, flipB, lagB, backB};
+        Button[] all = {colorB, sideB, handB};
         for (Button b : all) b.setTextSize(12);
-        startB.setTextSize(15);
-        if (land) {
-            LinearLayout r1 = new LinearLayout(this);
-            for (int i = 0; i < all.length; i++) r1.addView(all[i], Ui.weight(1, i == 0 ? 0 : 4));
-            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, -2, 1.3f);
-            sl.leftMargin = Ui.dp(6);
-            r1.addView(startB, sl);
-            bar.addView(r1);
-        } else {
-            LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this);
-            r1.addView(colorB, Ui.weight(1, 0));
-            r1.addView(sideB, Ui.weight(1, 4));
-            r1.addView(handB, Ui.weight(1, 4));
-            r1.addView(flipB, Ui.weight(1, 4));
-            r2.addView(lagB, Ui.weight(1, 0));
-            r2.addView(backB, Ui.weight(1, 4));
-            r2.addView(startB, Ui.weight(1.3f, 4));
-            bar.addView(r1);
-            bar.addView(r2, Ui.lpTop(-1, -2, 4));
-        }
-        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        bl.setMargins(Ui.dp(6), 0, Ui.dp(6), Ui.dp(6));
+        startB.setTextSize(17);
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setBackground(Ui.round(0xDD0E1116, 0, 14, 0));
+        r1.setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(6));
+        for (int i = 0; i < all.length; i++) r1.addView(all[i], Ui.weight(1, i == 0 ? 0 : 6));
+        bar.setBackground(null);
+        bar.setPadding(0, 0, 0, 0);
+        bar.addView(r1);
+        bar.addView(startB, Ui.lpTop(-1, Ui.dp(Ui.H_MAIN), 8));
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? Ui.dp(440) : -1, -2, Gravity.BOTTOM | Gravity.END);
+        bl.setMargins(Ui.dp(12), 0, Ui.dp(12), Ui.dp(12));
         f.addView(bar, bl);
         setPage(f, false);
         // touches on the empty part of the page go to the camera picture
@@ -2353,6 +2393,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private void showPlay() {
         screen = S_PLAY;
+        hideBars();
         boolean haveVid = pitcherKind == 1 && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
         VidSprite sp = haveVid && prefs.getBoolean("bat_vidKey", true) ? sprite() : null;
         boolean vid = haveVid && sp == null && !videoFailed;
@@ -3250,6 +3291,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 .create();
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface d) {
+                if (screen != S_AUX && "aux".equals(openedFor)) {
+                    openedFor = null;
+                    finish();
+                    return;
+                }
                 if (screen != S_AUX) restartServer();
             }
         });

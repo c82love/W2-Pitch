@@ -29,6 +29,10 @@ final class Ui {
     static final int RED = 0xFFFF6B5E;
     static final int DARK_TEXT = 0xFF1A1300;
     static final int DOT_OFF = 0xFF3A4656;
+    /** 1.2.0: a chosen setting is sky blue; yellow is kept for buttons that move on (start, next). */
+    static final int SEL = 0xFF5EC8FF;
+    static final int SEL_BG = 0xFF123247;
+    static final int SEL_TEXT = 0xFFD8F3FF;
 
     static float density = 1f;
 
@@ -277,6 +281,201 @@ final class Ui {
             }
             for (int i = 0; i < g.getChildCount(); i++) tidy(g.getChildAt(i));
         }
+    }
+
+    // ---------------------------------------------------------------- 1.2.0 layout pieces (same as the mockup "1.2")
+
+    /** A choice button: sky blue when chosen. */
+    static Button choice(Context c, String s, boolean on, View.OnClickListener l) {
+        Button b = base(c, s, l);
+        b.setTextSize(13);
+        b.setPadding(dp(4), 0, dp(4), 0);
+        setChoice(b, on);
+        return b;
+    }
+
+    static void setChoice(Button b, boolean on) {
+        b.setBackground(ripple(round(on ? SEL_BG : BTN, on ? SEL : BORDER, 10, on ? 2 : 1)));
+        b.setTextColor(on ? SEL_TEXT : TEXT);
+        b.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    }
+
+    /** A plain small button for a settings cell. */
+    static Button cellButton(Context c, String s, View.OnClickListener l) {
+        Button b = base(c, s, l);
+        b.setBackground(ripple(round(BTN, BORDER, 10, 1)));
+        b.setTextColor(TEXT);
+        b.setTextSize(13);
+        b.setPadding(dp(4), 0, dp(4), 0);
+        return b;
+    }
+
+    /** One setting: a small label and a row of equally wide buttons under it, edge to edge. */
+    static LinearLayout cell(Context c, String label, View... buttons) {
+        LinearLayout v = vbox(c);
+        TextView t = text(c, label, 12, SUB, false);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.addView(t);
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < buttons.length; i++) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(H), 1);
+            if (i > 0) p.leftMargin = dp(5);
+            r.addView(buttons[i], p);
+        }
+        v.addView(r, lpTop(-1, dp(H), 4));
+        return v;
+    }
+
+    /**
+     * Cells in columns: every row has the same column edges, so a row with one, three or four buttons
+     * lines up with the rows above and below. A cell marked wide takes the whole row.
+     */
+    static LinearLayout grid(Context c, int cols, java.util.List<View> cells, java.util.List<Boolean> wide, float gapDp) {
+        LinearLayout g = vbox(c);
+        LinearLayout row = null;
+        int used = 0;
+        for (int i = 0; i < cells.size(); i++) {
+            boolean w = wide != null && i < wide.size() && wide.get(i);
+            if (row != null && (w || used == cols)) {
+                fillRow(c, row, cols - used);
+                row = null;
+            }
+            if (row == null) {
+                row = new LinearLayout(c);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                g.addView(row, lpTop(-1, -2, g.getChildCount() == 0 ? 0 : gapDp));
+                used = 0;
+            }
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, w ? cols : 1);
+            p.leftMargin = used == 0 ? 0 : dp(10);
+            row.addView(cells.get(i), p);
+            used += w ? cols : 1;
+        }
+        if (row != null) fillRow(c, row, cols - used);
+        return g;
+    }
+
+    private static void fillRow(Context c, LinearLayout row, int empty) {
+        for (int k = 0; k < empty; k++) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 1, 1);
+            p.leftMargin = dp(10);
+            row.addView(new View(c), p);
+        }
+    }
+
+    /** Tabs in one rounded strip: the chosen one is sky blue. */
+    static LinearLayout tabs(Context c, String[] names, int[] icons, int sel, boolean vertical, float hDp, final IntPick pick) {
+        LinearLayout t = new LinearLayout(c);
+        t.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        t.setBackground(round(PANEL, LINE, 16, 1));
+        t.setPadding(dp(4), dp(4), dp(4), dp(4));
+        for (int i = 0; i < names.length; i++) {
+            final int k = i;
+            boolean on = i == sel;
+            Button b = base(c, names[i], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    pick.pick(k);
+                }
+            });
+            b.setTextSize(hDp >= 64 ? 18 : 16);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setTextColor(on ? SEL_TEXT : SUB2);
+            b.setBackground(on ? ripple(round(SEL_BG, SEL, 12, 2)) : ripple(round(0x00000000, 0, 12, 0)));
+            if (icons != null) {
+                Icon ic = new Icon(icons[i], on ? SEL_TEXT : SUB2, hDp >= 64 ? 24 : 20);
+                b.setCompoundDrawables(ic, null, null, null);
+                b.setCompoundDrawablePadding(dp(8));
+                centerIcon(b);
+            }
+            b.setMinHeight(dp(hDp));
+            b.setMinimumHeight(dp(hDp));
+            b.setContentDescription(names[i] + (on ? ", 선택됨" : ""));
+            LinearLayout.LayoutParams p = vertical ? new LinearLayout.LayoutParams(-1, dp(hDp)) : new LinearLayout.LayoutParams(0, dp(hDp), 1);
+            if (i > 0) {
+                if (vertical) p.topMargin = dp(4);
+                else p.leftMargin = dp(4);
+            }
+            t.addView(b, p);
+        }
+        return t;
+    }
+
+    /** A button with an icon before its words: keep icon and words together in the middle. */
+    static void centerIcon(final Button b) {
+        b.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int bt, int ol, int ot, int or, int ob) {
+                android.graphics.drawable.Drawable d = b.getCompoundDrawables()[0];
+                if (d == null || b.getWidth() == 0) return;
+                CharSequence s = b.getText();
+                float tw = b.getPaint().measureText(s, 0, s.length());
+                int content = (int) (tw + d.getBounds().width() + b.getCompoundDrawablePadding());
+                final int pad = Math.max(dp(4), (b.getWidth() - content) / 2);
+                if (Math.abs(b.getPaddingLeft() - pad) > 1) {
+                    b.post(new Runnable() {
+                        public void run() {
+                            b.setPadding(pad, b.getPaddingTop(), pad, b.getPaddingBottom());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    interface IntPick {
+        void pick(int i);
+    }
+
+    /** A round 48dp button with an icon (home, help). */
+    static Button roundIcon(Context c, int icon, String desc, View.OnClickListener l) {
+        Button b = base(c, "", l);
+        b.setBackground(ripple(round(0xCC0E1116, BORDER, 999, 1)));
+        b.setCompoundDrawables(new Icon(icon, TEXT, 22), null, null, null);
+        b.setPadding(dp(13), 0, 0, 0);
+        b.setMinWidth(dp(48));
+        b.setMinimumWidth(dp(48));
+        b.setContentDescription(desc);
+        return b;
+    }
+
+    /** The long yellow go/next button: full width standing up, the right half lying down. */
+    static LinearLayout longButton(Context c, String label, boolean land, View.OnClickListener l) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        if (land) r.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
+        Button b = primary(c, label, l);
+        b.setTextSize(17);
+        b.setMinHeight(dp(H_MAIN));
+        b.setMinimumHeight(dp(H_MAIN));
+        r.addView(b, new LinearLayout.LayoutParams(0, dp(H_MAIN), 1));
+        return r;
+    }
+
+    /** A home tile: icon, title and one small line. */
+    static LinearLayout tile(Context c, int icon, String title, String sub, boolean accent, View.OnClickListener l) {
+        LinearLayout t = vbox(c);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(6), dp(6), dp(6), dp(6));
+        t.setBackground(ripple(round(accent ? CARD_ON : BTN, accent ? YELLOW : BORDER, 16, accent ? 2 : 1)));
+        android.widget.ImageView iv = new android.widget.ImageView(c);
+        iv.setImageDrawable(new Icon(icon, accent ? YELLOW : TEXT, 26));
+        t.addView(iv, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView tt = text(c, title, 15, TEXT, true);
+        tt.setGravity(Gravity.CENTER);
+        tt.setSingleLine(true);
+        t.addView(tt, lpTop(-2, -2, 6));
+        TextView ts = text(c, sub, 11, SUB, false);
+        ts.setGravity(Gravity.CENTER);
+        ts.setMaxLines(2);
+        t.addView(ts, lpTop(-2, -2, 2));
+        t.setClickable(true);
+        t.setContentDescription(title);
+        t.setOnClickListener(l);
+        return t;
     }
 
     static LinearLayout vbox(Context c) {
