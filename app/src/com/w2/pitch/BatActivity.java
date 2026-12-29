@@ -846,7 +846,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                         + "손목 보기: 손목 위치로 스윙 시작을 더 정확히 봐요.\n"
                         + "배트 보기: 배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.\n"
                         + "화면 180도: 폰을 거꾸로 세웠을 때 켜요.\n\n"
-                        + "폰은 타자 옆에서 타자를 보게, 가로로 세워요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.")
+                        + "폰은 홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요. TV로 보기와 리모컨 연결은 홈 화면에 있어요.")
                 .setPositiveButton("닫기", null)
                 .show();
     }
@@ -1433,7 +1433,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         placeCam(1);
         boolean land = landscape();
         FrameLayout f = new FrameLayout(this);
-        TextView help = Ui.text(this, lineWord() + " 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자 위아래를 타자 무릎~가슴 높이에 맞춰요. 회색 사람 그림처럼 서면 돼요. "
+        TextView help = Ui.text(this, "폰은 홈플레이트 건너편 2.5~3m에 가로로 두고, 타자는 TV를 보며 옆으로 서요(배치도는 ⓘ). "
+                        + lineWord() + " 선을 홈플레이트 앞쪽(공을 치는 자리)에, 초록 상자를 타자 무릎~가슴 높이에 맞춰요. "
                         + (wholeBat ? "배트를 화면에서 누르면 색을 잡아요." : "배트 끝 테이프를 화면에서 누르면 색을 잡아요."),
                 12, Ui.TEXT, false);
         help.setBackground(Ui.round(0xCC0E1116, 0, 10, 0));
@@ -1455,6 +1456,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         LinearLayout.LayoutParams ttp = new LinearLayout.LayoutParams(0, -2, 1);
         ttp.leftMargin = Ui.dp(10);
         top.addView(tt, ttp);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48));
+        ip.rightMargin = Ui.dp(8);
+        top.addView(Ui.roundIcon(this, Icon.INFO, "폰과 타자 배치도", click(new Runnable() {
+            public void run() {
+                showPlacement();
+            }
+        })), ip);
         Button setB = Ui.secondary(this, "설정", click(new Runnable() {
             public void run() {
                 openedFor = null;
@@ -1994,6 +2002,21 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         float bcx = px + dir * 0.5f * zh;
         float floorY = y0 + zBot * h + 0.28f * H;
         drawBatter(c, bcx, floorY, H, dir, sideSeesChest(), null);
+        // 1.2.2: the batter's eyes go to the TV, not to this phone
+        {
+            float ex = bcx - dir * 0.08f * H, ey = floorY - 0.92f * H;
+            float ex2 = ex - dir * Math.max(Ui.dp(28), 0.16f * H);
+            gp.setPathEffect(null);
+            gp.setStrokeWidth(Ui.dp(2));
+            gp.setColor(0xDDFFC93C);
+            c.drawLine(ex, ey, ex2, ey, gp);
+            c.drawLine(ex2, ey, ex2 + dir * Ui.dp(8), ey - Ui.dp(6), gp);
+            c.drawLine(ex2, ey, ex2 + dir * Ui.dp(8), ey + Ui.dp(6), gp);
+            gt.setColor(0xFFFFC93C);
+            gt.setTextAlign(dir > 0 ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            c.drawText("TV를 봐요", ex2 - dir * Ui.dp(4), ey + Ui.dp(5), gt);
+            gt.setTextAlign(Paint.Align.LEFT);
+        }
         gp.setStrokeWidth(Ui.dp(1.5f));
         gp.setPathEffect(new DashPathEffect(new float[]{Ui.dp(6), Ui.dp(5)}, 0));
         // where the batter stands: around the person shape, just behind the plate line
@@ -2035,6 +2058,24 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     /** the side camera sees the batter's chest when it stands on the side he faces */
+    /** 1.2.2: where the TV, the batter and this phone go, seen from above, for the settings now chosen. */
+    private void showPlacement() {
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(16), Ui.dp(8), Ui.dp(16), 0);
+        box.addView(new Placement(this, pitcherLeft, rhb, sideSeesChest()), new LinearLayout.LayoutParams(-1, -2));
+        String now = "지금: " + (rhb ? "우타" : "좌타") + " · 공 오는 쪽 " + (pitcherLeft ? "왼쪽" : "오른쪽") + " → 폰에 타자 "
+                + (sideSeesChest() ? "가슴이 보여요." : "등이 보여요.");
+        TextView tx = Ui.text(this, now + "\n타자는 몸이 폰 쪽, 얼굴은 TV 쪽이에요. 타자 자리를 바꾸면 '타자' 버튼, 폰을 홈플레이트 반대편으로 옮기면 '공 오는 쪽' 버튼을 눌러요.", 13, Ui.TEXT, false);
+        box.addView(tx, Ui.lpTop(-1, -2, 10));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("위에서 본 배치도")
+                .setView(sv)
+                .setPositiveButton("닫기", null)
+                .show();
+    }
+
     private boolean sideSeesChest() {
         // a right-handed batter faces the 1st base side with the pitcher on his left: from in front
         // of him the pitcher is on the right of the picture

@@ -67,7 +67,7 @@ final class BatterFigure {
         // hips: joins the legs to the body
         fill.setColor(body);
         seg(c, -0.06f, -0.495f, 0.05f, 0.06f, -0.495f, 0.05f);
-        head(c, body, helmet);
+        head(c, body, helmet, shoe);
         if (front) arms(c, hx, hy, backLimb, frontLimb);
         // the bat: knob at the hands, a thin handle, then the thick barrel, up and back
         fill.setColor(bat);
@@ -122,36 +122,51 @@ final class BatterFigure {
         grownPath(c, t, 0f, -0.65f);
     }
 
-    private static void head(Canvas c, int skin, int helmet) {
+    /**
+     * 1.2.2: the head is drawn from the side, face toward the pitcher (the TV), because a batter
+     * turns his head to watch the ball while his chest faces the side camera. Before, the head was a
+     * plain oval and looked as if he faced the camera.
+     */
+    private static void head(Canvas c, int skin, int helmet, int eye) {
         // neck
         fill.setColor(skin);
-        seg(c, 0.0f, -0.82f, 0.026f, -0.005f, -0.87f, 0.023f);
-        // head: a rounded oval, a little longer at the jaw
+        seg(c, 0.0f, -0.82f, 0.026f, -0.008f, -0.87f, 0.023f);
+        // head in profile: back of the head on the catcher side, forehead, nose and chin toward the pitcher
         Path hd = new Path();
-        hd.moveTo(X(-0.05f), Y(-0.92f));
-        hd.quadTo(X(-0.052f), Y(-0.858f), X(0.0f), Y(-0.848f));
-        hd.quadTo(X(0.052f), Y(-0.858f), X(0.05f), Y(-0.92f));
-        hd.quadTo(X(0.05f), Y(-0.975f), X(0.0f), Y(-0.975f));
-        hd.quadTo(X(-0.05f), Y(-0.975f), X(-0.05f), Y(-0.92f));
+        hd.moveTo(X(0.044f), Y(-0.905f));
+        hd.quadTo(X(0.05f), Y(-0.972f), X(-0.002f), Y(-0.976f));
+        hd.quadTo(X(-0.045f), Y(-0.972f), X(-0.05f), Y(-0.932f));
+        hd.lineTo(X(-0.068f), Y(-0.908f));     // nose
+        hd.lineTo(X(-0.052f), Y(-0.898f));
+        hd.quadTo(X(-0.056f), Y(-0.878f), X(-0.046f), Y(-0.868f)); // mouth
+        hd.quadTo(X(-0.04f), Y(-0.852f), X(-0.02f), Y(-0.852f));  // chin
+        hd.quadTo(X(0.012f), Y(-0.852f), X(0.022f), Y(-0.872f));   // jaw
+        hd.quadTo(X(0.04f), Y(-0.878f), X(0.044f), Y(-0.905f));
         hd.close();
         grownPath(c, hd, 0f, -0.91f);
-        // batting helmet: a dome, the ear flap on the side away from the pitcher, the brim toward him
+        // batting helmet: dome over the top and back, the ear flap over the ear, the brim to the front
         fill.setColor(helmet);
         Path hm = new Path();
-        hm.moveTo(X(-0.058f), Y(-0.925f));
-        hm.quadTo(X(-0.062f), Y(-0.99f), X(0.0f), Y(-0.992f));
-        hm.quadTo(X(0.062f), Y(-0.99f), X(0.06f), Y(-0.915f));
-        hm.quadTo(X(0.064f), Y(-0.885f), X(0.04f), Y(-0.875f));
-        hm.lineTo(X(0.03f), Y(-0.91f));
-        hm.lineTo(X(-0.058f), Y(-0.925f));
+        hm.moveTo(X(0.058f), Y(-0.9f));
+        hm.quadTo(X(0.064f), Y(-0.992f), X(-0.004f), Y(-0.994f));
+        hm.quadTo(X(-0.052f), Y(-0.99f), X(-0.056f), Y(-0.94f));
+        hm.lineTo(X(-0.02f), Y(-0.936f));
+        hm.quadTo(X(-0.006f), Y(-0.93f), X(-0.004f), Y(-0.9f));  // flap over the ear
+        hm.quadTo(X(0.012f), Y(-0.876f), X(0.034f), Y(-0.884f));
+        hm.lineTo(X(0.058f), Y(-0.9f));
         hm.close();
         grownPath(c, hm, 0f, -0.94f);
         Path br = new Path();
-        br.moveTo(X(-0.045f), Y(-0.928f));
-        br.quadTo(X(-0.09f), Y(-0.93f), X(-0.105f), Y(-0.915f));
-        br.quadTo(X(-0.08f), Y(-0.908f), X(-0.04f), Y(-0.912f));
+        br.moveTo(X(-0.05f), Y(-0.944f));
+        br.quadTo(X(-0.095f), Y(-0.944f), X(-0.112f), Y(-0.93f));
+        br.quadTo(X(-0.085f), Y(-0.924f), X(-0.046f), Y(-0.93f));
         br.close();
-        grownPath(c, br, -0.07f, -0.92f);
+        grownPath(c, br, -0.08f, -0.935f);
+        // the eye, looking at the pitcher
+        if (grow == 0f) {
+            fill.setColor(eye);
+            circle(c, -0.036f, -0.918f, 0.005f);
+        }
     }
 
     private static void arms(Canvas c, float hx, float hy, int backLimb, int frontLimb) {
