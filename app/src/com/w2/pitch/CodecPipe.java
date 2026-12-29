@@ -45,6 +45,10 @@ final class CodecPipe {
 
     /** frames the encoder gave, frames skipped because the ball finder was still busy */
     volatile long encoded, skipped;
+    /** 1.3.8: frames a second the encoder really got from the camera (by the frames' own times) */
+    volatile float encFps;
+    private long encWinStart, lastEncTs;
+    private int encWin;
 
     /**
      * Sets up the encoder (and, once it says how it squeezes, the decoder drawing onto out).
@@ -161,6 +165,20 @@ final class CodecPipe {
                 pkts.add(data);
                 pktTs.add(info.presentationTimeUs);
                 encoded++;
+                long t = info.presentationTimeUs;
+                if (t > lastEncTs) {
+                    lastEncTs = t;
+                    if (encWinStart == 0) {
+                        encWinStart = t;
+                        encWin = 0;
+                    }
+                    encWin++;
+                    if (t - encWinStart >= 1_000_000L) {
+                        encFps = encWin * 1e6f / (t - encWinStart);
+                        encWinStart = t;
+                        encWin = 0;
+                    }
+                }
             }
             c.releaseOutputBuffer(i, false);
         } catch (Throwable e) {

@@ -332,6 +332,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         CameraController.debugGlView = n.equals("live_gl");
         CameraController.debugCodec = n.equals("live_codec");
+        debugChipF = n.equals("live_chip") ? "120모드 · 받음 120 · 처리 118fps · 놓침 2/초 · 옆 카메라 없음" : null;
         switch (n) {
             case "home_pitch": prefs.edit().putInt("homeMode", 0).commit(); showStart(); break;
             case "home_bat": prefs.edit().putInt("homeMode", 1).commit(); showStart(); break;
@@ -358,6 +359,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "live": openCamScreen(SCR_LIVE); break;
             case "live_gl": openCamScreen(SCR_LIVE); break;
             case "live_codec": openCamScreen(SCR_LIVE); break;
+            case "live_chip": openCamScreen(SCR_LIVE); break;
             case "options": showOptionsDialog(); break;
             case "remote": showRemoteDialog(); break;
             case "viewer_addr": askViewerAddress(true); break;
@@ -1309,7 +1311,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "지금", now,
                 "고속(" + hsFps + "fps) 요청 결과", log,
                 "이 폰이 앱에 알려 준 카메라 속도", report,
-                "읽는 법", "'카메라가 보낸 속도'는 카메라가 실제로 찍은 장 수, '앱이 처리한 속도'는 공 찾기가 본 장 수예요. 둘이 비슷하면 잘 되는 거예요. "
+                "읽는 법", "'압축기가 받음'은 녹화 통로로 실제 들어온 장 수, '앱이 처리'는 공 찾기가 본 장 수예요. 둘이 비슷하면 잘 되는 거예요. '카메라 보고'는 카메라가 스스로 알린 숫자라 참고만 해요. "
                         + "'녹화 통로'는 고속 모드의 모든 장을 영상 압축기를 거쳐 받는 방식이고, '화면 통로'는 화면용 그림을 받는 방식이에요(폰이 화면용은 1/4만 줄 수 있어요). "
                         + "'고속(슬로모션) 모드: 있음'이고 1280×720에 120이 있으면 앱도 120fps를 쓸 수 있어요. "
                         + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Pitch에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
@@ -1940,8 +1942,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hbp.rightMargin = Ui.dp(8);
         topBar.addView(homeBtn, hbp);
         chip = Ui.text(this, "", 13, Ui.TEXT, false);
-        chip.setSingleLine(true);
+        // 1.3.8: the state on the first line, the camera speed on its own smaller line(s) under it
+        chip.setMaxLines(3);
         chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chip.setLineSpacing(0, 0.95f);
         chip.setMinHeight(Ui.dp(48));
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setOnClickListener(new View.OnClickListener() {
@@ -2215,6 +2219,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- 120-frame mode (0.8.4)
 
     private boolean hs120, hsLive;
+    /** screen check only: the longest speed line, to see that it is not cut */
+    private String debugChipF;
     /** 1.3.6: how fast the fast mode goes, 120 (default) or 240 */
     private int hsFps = 120;
 
@@ -3013,6 +3019,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     /** What frame rate this phone gives, in one line (0.8.4: asked about 120 fps). */
     private String fpsInfo() {
         if (camera == null || camera.normalMaxFps() == 0) return "카메라 속도: 카메라가 켜진 뒤에 보여요";
+        if (!isCamScreen()) return "카메라 화면이 닫혀 있어요. 아래 숫자는 마지막으로 켰을 때 잰 값이에요. · 보통 최대 " + camera.normalMaxFps() + "fps"
+                + (camera.highSpeedOffered() ? " · 고속 모드 있음" : " · 이 폰은 고속 모드 없음");
         int n = camera.normalMaxFps();
         String s = "지금 앱이 처리 " + Math.round(fps) + "fps" + (camera.highSpeedActive() ? " (" + camera.highSpeedFps() + "fps 고속 모드)" : "") + " · 보통 최대 " + n + "fps";
         if (camera.highSpeedOffered()) s += " · 고속 모드 있음";
@@ -3623,16 +3631,27 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.3.7: in the fast mode, what the camera sends and what the app looks at, apart
         String f;
         if (fps <= 0) f = "";
-        else if (!hs120) f = "   " + Math.round(fps) + "fps";
+        else if (!hs120) f = Math.round(fps) + "fps";
         else if (hsLive && camera != null) {
             float cf = camera.cameraFps();
             int lost = camera.lostPerSecond();
-            f = "   " + camera.highSpeedFps() + "모드 · 카메라 " + (cf > 0 ? String.valueOf(Math.round(cf)) : "-") + " · 처리 " + Math.round(fps) + "fps"
+            f = camera.highSpeedFps() + "모드 · 받음 " + (cf > 0 ? String.valueOf(Math.round(cf)) : "-") + " · 처리 " + Math.round(fps) + "fps"
                     + (lost > 0 ? " · 놓침 " + lost + "/초" : "");
-        } else f = "   고속 안 됨 · 처리 " + Math.round(fps) + "fps";
-        if (remote != null && remote.viewerConnected()) f += "   다른 폰 연결됨";
-        if (auxOn && !auxMode && remote != null) f += remote.auxConnected() ? "   옆 카메라 연결됨" : "   옆 카메라 없음";
-        chip.setText(what + f);
+        } else f = "고속 안 됨 · 처리 " + Math.round(fps) + "fps";
+        if (remote != null && remote.viewerConnected()) f += (f.length() > 0 ? " · " : "") + "다른 폰 연결됨";
+        if (auxOn && !auxMode && remote != null) f += (f.length() > 0 ? " · " : "") + (remote.auxConnected() ? "옆 카메라 연결됨" : "옆 카메라 없음");
+        if (debugChipF != null) f = debugChipF;
+        if (f.length() == 0) {
+            chip.setText(what);
+        } else {
+            SpannableStringBuilder sb = new SpannableStringBuilder(what);
+            sb.append('\n');
+            int st = sb.length();
+            sb.append(f);
+            sb.setSpan(new android.text.style.RelativeSizeSpan(0.88f), st, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(Ui.SUB), st, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            chip.setText(sb);
+        }
         chip.setTextColor(color);
     }
 

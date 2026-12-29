@@ -137,7 +137,7 @@ final class CameraController {
     private long camWinStart;
     private int camFrames;
     private volatile float camFps, procFps;
-    private long lastProcTs;
+    private long lastProcTs, lastCamTs, procTotal, encAtWin, procAtWin;
     private int lostWin;
     private volatile int lostPerSec;
     private volatile long lostTotal;
@@ -146,7 +146,10 @@ final class CameraController {
         public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult res) {
             Long ts = res.get(CaptureResult.SENSOR_TIMESTAMP);
             if (ts == null) return;
-            if (camWinStart == 0 || ts < camWinStart) {
+            // 1.3.8: one count per picture taken (the same picture can be reported again)
+            if (ts <= lastCamTs) return;
+            lastCamTs = ts;
+            if (camWinStart == 0) {
                 camWinStart = ts;
                 camFrames = 0;
             }
@@ -321,6 +324,8 @@ final class CameraController {
         final ImageReader r = reader;
         final HandlerThread t = thread;
         final GlReader g = glReader;
+        if (g != null) lastWorkMs = g.workMs;
+        if (codec != null) lastEncFps = codec.encFps;
         glReader = null;
         if (codec != null) codec.release();
         codec = null;
@@ -795,6 +800,10 @@ final class CameraController {
 
     private void resetCounts() {
         camWinStart = 0;
+        lastCamTs = 0;
+        procTotal = 0;
+        encAtWin = 0;
+        procAtWin = 0;
         camFrames = 0;
         camFps = 0;
         procFps = 0;
@@ -807,17 +816,29 @@ final class CameraController {
     /** 1.3.7: frames the camera made, frames the app looked at, frames it missed, time per frame */
     String speedLine() {
         StringBuilder b = new StringBuilder();
-        b.append("카메라가 보낸 속도 ").append(camFps > 0 ? Math.round(camFps) + "fps" : "-")
-                .append(" · 앱이 처리한 속도 ").append(procFps > 0 ? Math.round(procFps) + "fps" : "-")
-                .append(" · 놓친 프레임 ").append(lostTotal).append("장");
+        b.append("카메라 보고: ").append(camFps > 0 ? Math.round(camFps) + "fps" : "-");
+        CodecPipe cp = codec;
+        if (cp != null || lastEncFps > 0) {
+            float ef = cp != null ? cp.encFps : lastEncFps;
+            b.append("\n압축기가 받음: ").append(ef > 0 ? Math.round(ef) + "fps" : "-");
+        }
+        b.append("\n앱이 처리: ").append(procFps > 0 ? Math.round(procFps) + "fps" : "-")
+                .append("\n놓친 장: ").append(lostTotal).append("장");
         GlReader g = glReader;
-        if (g != null && g.workMs > 0) b.append(" · 한 장 처리 ").append(String.format(java.util.Locale.KOREA, "%.1f", g.workMs)).append("ms");
+        float ms = g != null && g.workMs > 0 ? g.workMs : lastWorkMs;
+        if (ms > 0) b.append("\n한 장 처리 시간: ").append(String.format(java.util.Locale.KOREA, "%.1f", ms)).append("ms");
         return b.toString();
     }
 
+    /** 1.3.8: frames a second that really reach the app's road: the encoder's count when that road is on */
     float cameraFps() {
+        CodecPipe cp = codec;
+        if (cp != null && cp.encFps > 0) return cp.encFps;
         return camFps;
     }
+
+    // last values, kept for the check window after the camera screen closed
+    private volatile float lastEncFps, lastWorkMs;
 
     int lostPerSecond() {
         return lostPerSec;
@@ -1246,9 +1267,12 @@ final class CameraController {
     private String cameraId;
 
     private void countFps(long ts) {
+        procTotal++;
+        CodecPipe cp0 = codec;
         // 1.3.7: a gap longer than the camera's own frame step means frames went by unseen
+        // (1.3.8: on the video recorder road, the frames the encoder got minus those looked at, below)
         float cf = camFps;
-        if (lastProcTs != 0 && cf > 5 && ts > lastProcTs) {
+        if (cp0 == null && lastProcTs != 0 && cf > 5 && ts > lastProcTs) {
             double step = 1e9 / cf;
             long miss = Math.round((ts - lastProcTs) / step) - 1;
             if (miss > 0) {
@@ -1267,6 +1291,17 @@ final class CameraController {
             final float fps = fpsFrames * 1e9f / dt;
             final int target = hsActive ? (hsRange == null ? 120 : hsRange.getUpper()) : fpsRange == null ? 30 : fpsRange.getUpper();
             procFps = fps;
+            if (cp0 != null) {
+                // frames the encoder got from the camera, minus the frames the ball finder looked at
+                long e = cp0.encoded;
+                long miss = Math.max(0, (e - encAtWin) - (procTotal - procAtWin));
+                if (encAtWin > 0) {
+                    lostWin = (int) miss;
+                    lostTotal = Math.max(0, e - procTotal - 4);
+                }
+                encAtWin = e;
+                procAtWin = procTotal;
+            }
             lostPerSec = Math.round(lostWin * 1e9f / dt);
             lostWin = 0;
             if (hsActive) hsOkNote = planName() + ": 켜짐";
