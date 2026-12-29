@@ -31,6 +31,11 @@ final class BatTracker {
     /** 1.0.2: the whole bat is one colour. Then u, v is the end of the coloured patch farthest from the anchor (the batter's body), grip the nearest end. */
     volatile boolean wholeBat;
     volatile float anchorU = 0.5f, anchorV = 0.5f;
+    /**
+     * 1.3.2: when nearR > 0 only colour within nearR (a share of the picture's long side) of
+     * (nearU, nearV) counts, so a shirt or a cushion of the same colour elsewhere is left out.
+     */
+    volatile float nearU = 0.5f, nearV = 0.5f, nearR = -1f;
     volatile float gripU, gripV;
     volatile boolean gripFound;
     /** 32 x 24 average brightness, for the TV lag test */
@@ -156,6 +161,16 @@ final class BatTracker {
             } else if (lastMatch[i] != 0 && ts - lastMatch[i] > UNMASK_NS) {
                 matchSince[i] = 0;
                 masked[i] = false;
+            }
+        }
+        float nr = nearR;
+        if (nr > 0) {
+            float nx = nearU * w, ny = nearV * h, rr = nr * Math.max(w, h);
+            rr *= rr;
+            for (int i = 0; i < CELLS; i++) {
+                if (count[i] == 0) continue;
+                float ccx = (i % GW + 0.5f) * w / GW - nx, ccy = (i / GW + 0.5f) * h / GH - ny;
+                if (ccx * ccx + ccy * ccy > rr) count[i] = 0;
             }
         }
         if (wholeBat) {

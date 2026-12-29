@@ -1605,11 +1605,16 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         setB.setTextSize(13);
         setB.setPadding(Ui.dp(14), 0, Ui.dp(14), 0);
         // 1.3.0 플레이트 보이기: a home plate drawn on the picture, only to help place the phone (judging unchanged)
+        // 1.3.2: the switch changes the button and the drawing only; the camera picture stays as it is (no flash)
         final boolean plateOn = prefs.getBoolean("plate_show", true);
-        Button plateB = Ui.choice(this, "플레이트", plateOn, click(new Runnable() {
+        final Button plateB = Ui.choice(this, "플레이트", plateOn, null);
+        plateB.setOnClickListener(click(new Runnable() {
             public void run() {
-                prefs.edit().putBoolean("plate_show", !plateOn).apply();
-                showSide();
+                boolean on = !prefs.getBoolean("plate_show", true);
+                prefs.edit().putBoolean("plate_show", on).apply();
+                Ui.setChoice(plateB, on);
+                plateB.setContentDescription(on ? "플레이트 보이기 켜짐" : "플레이트 보이기 꺼짐");
+                overlay.invalidate();
             }
         }));
         plateB.setContentDescription(plateOn ? "플레이트 보이기 켜짐" : "플레이트 보이기 꺼짐");
@@ -1961,7 +1966,48 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     /** Whole-bat mode: the batter's chest, so the far end of the bat is the tip. Camera thread. */
+    /**
+     * 1.3.2: only the person in the batter box counts (hands), and the bat colour only near his
+     * hands, or near the box before the hands are seen. The judging itself is the same as before.
+     */
+    private void setBatterArea() {
+        PoseHelper ph = pose;
+        boolean side = screen == S_SIDE && camera.dispW > 0 && camera.dispH > 0 && zBot > zTop;
+        if (!side) {
+            if (ph != null) ph.gateL = -1;
+            tracker.nearR = -1;
+            return;
+        }
+        float zq = zBot - zTop, zh = zq * camera.dispH;
+        float dir = pitcherLeft ? 1 : -1;
+        float bcx = plateX + dir * 0.5f * zh / camera.dispW;
+        float half = (0.65f + 0.6f) * zh / camera.dispW; // the drawn box and some room either side
+        if (ph != null) {
+            ph.gateL = bcx - half;
+            ph.gateR = bcx + half;
+            ph.gateT = zTop - 1.6f * zq;
+            ph.gateB = zBot + 1.4f * zq;
+        }
+        float kid = zh / 0.44f; // the guide batter's height in screen pixels
+        float longSide = Math.max(camera.dispW, camera.dispH);
+        float p, q, r;
+        if (handsFresh()) {
+            p = ph.handP;
+            q = ph.handQ;
+            r = 0.8f * kid;
+        } else {
+            p = bcx;
+            q = (zTop + zBot) / 2;
+            r = 1.0f * kid;
+        }
+        float[] b = unorient(p, q);
+        tracker.nearU = b[0];
+        tracker.nearV = b[1];
+        tracker.nearR = r / longSide;
+    }
+
     private void setAnchor() {
+        setBatterArea();
         if (!tracker.wholeBat || camera.dispW <= 0 || camera.dispH <= 0) return;
         float p, q;
         if (screen != S_AUX && handsFresh()) {

@@ -96,6 +96,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private volatile long tipAt;
     private float[] liveBody;
     private float liveAspect = 1;
+    // 1.3.2: only the person standing in the batter's place is followed
+    private volatile boolean batterOn;
+    private float batterOkSince = -1, batterLostAt = -1;
+    /** 0 nobody, 1 someone outside the batter's place, 2 in the place but feet or stance not seen, 3 followed */
+    private int batterState;
 
     // playback
     private float tm, tFrom, tTo;
@@ -287,6 +292,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             tracker.anchorV = b[1];
         }
         pose.offer(image, camera.rot, ts);
+        setBatSearch();
         boolean took = tracker.process(image, ts);
         if (took) {
             final float[] c = tracker.color();
@@ -304,6 +310,90 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
     }
 
+    /** camera thread: the bat colour counts only near the batter's hands, or in his place before that */
+    private void setBatSearch() {
+        float[] A = batterArea();
+        float kidH = Math.max(0.05f, A[2] - A[3]);           // in picture heights
+        float longSide = Math.max(1f, liveAspect);            // the long side in picture heights
+        float cp, cq, r;
+        PoseHelper ph = pose;
+        if (ph != null) {
+            float sp = A[1] - A[0];
+            ph.gateL = A[0] - 0.35f * sp;
+            ph.gateR = A[1] + 0.35f * sp;
+            ph.gateT = A[3] - 0.1f;
+            ph.gateB = A[2] + 0.1f;
+        }
+        if (batterOn && ph != null && ph.handsAt != 0 && System.nanoTime() - ph.handsAt < 300_000_000L) {
+            cp = ph.handP;
+            cq = ph.handQ;
+            r = 0.85f * kidH;
+        } else {
+            cp = (A[0] + A[1]) / 2;
+            cq = (A[2] + A[3]) / 2;
+            r = 0.95f * kidH;
+        }
+        float[] b = unorient(cp, cq);
+        tracker.nearU = b[0];
+        tracker.nearV = b[1];
+        tracker.nearR = r / longSide;
+    }
+
+    private static float midOf(float[] b, int i, int j, int xy) {
+        float a = b[i * 2 + xy], c = b[j * 2 + xy];
+        if (Float.isNaN(a)) return c;
+        if (Float.isNaN(c)) return a;
+        return (a + c) / 2;
+    }
+
+    /**
+     * 1.3.2: is this the batter? Picked up only when a person stands in the batter's place, upright,
+     * with the feet seen near the floor line and about the guide's size. Once picked up he is kept
+     * while his hips stay near the place (the feet can blur in the swing). Anyone else on the
+     * picture (sitting on a sofa, walking by) is left out, so a still person never makes a swing.
+     */
+    private boolean followBatter(float[] b, float ts) {
+        float[] A = batterArea();
+        float span = A[1] - A[0], kidH = A[2] - A[3];
+        float hx = midOf(b, SwingMath.LHIP, SwingMath.RHIP, 0), hy = midOf(b, SwingMath.LHIP, SwingMath.RHIP, 1);
+        float sy = midOf(b, SwingMath.LSH, SwingMath.RSH, 1);
+        boolean seen = !Float.isNaN(hx) && !Float.isNaN(sy);
+        boolean inPlace = seen && hx >= A[0] - 0.15f * span && hx <= A[1] + 0.15f * span;
+        boolean near = seen && hx >= A[0] - 0.35f * span && hx <= A[1] + 0.35f * span;
+        float ay = Math.max(nz(b[SwingMath.LAN * 2 + 1]), nz(b[SwingMath.RAN * 2 + 1]));
+        float ky = midOf(b, SwingMath.LKN, SwingMath.RKN, 1);
+        boolean standing = inPlace && ay > 0 && sy < hy && hy < ay && (Float.isNaN(ky) || (ky > hy && ky < ay))
+                && ay > A[2] - 0.18f && ay < A[2] + 0.15f
+                && ay - sy > 0.40f * kidH && ay - sy < 1.4f * kidH
+                && (ky - hy > 0.06f * kidH || Float.isNaN(ky)); // knees well below the hips: not sitting
+        if (!batterOn) {
+            if (standing) {
+                if (batterOkSince < 0) batterOkSince = ts;
+                if (ts - batterOkSince >= 0.4f) {
+                    batterOn = true;
+                    batterLostAt = -1;
+                }
+            } else {
+                batterOkSince = -1;
+            }
+        } else if (near) {
+            batterLostAt = -1;
+        } else {
+            if (batterLostAt < 0) batterLostAt = ts;
+            if (ts - batterLostAt > 0.6f) {
+                batterOn = false;
+                batterOkSince = -1;
+                catcher.clear();
+            }
+        }
+        batterState = batterOn ? 3 : standing ? 3 : inPlace ? 2 : seen ? 1 : 0;
+        return batterOn && near;
+    }
+
+    private static float nz(float v) {
+        return Float.isNaN(v) ? -1 : v;
+    }
+
     /** main thread: a new set of body points from the live camera */
     private void onBody(long t, float[] body, float aspect) {
         liveBody = body;
@@ -311,6 +401,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (screen != S_CAM) return;
         if (t0Nanos < 0) t0Nanos = t;
         float ts = (t - t0Nanos) / 1e9f;
+        if (!followBatter(body, ts)) return;
         float[] p = new float[body.length];
         for (int i = 0; i < SwingMath.JOINTS; i++) {
             p[i * 2] = body[i * 2] * aspect;  // picture-height units
@@ -749,10 +840,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
             pickColorNext = true;
             toast(wholeBat ? "화면에서 배트를 눌러 주세요" : "화면에서 배트 끝 테이프를 눌러 주세요");
         });
-        Button plateB = Ui.choice(this, plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔", plateOn, v -> {
+        // 1.3.2: the switch changes the button and the drawing only; the camera picture stays as it is (no flash)
+        final Button plateB = Ui.choice(this, plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔", plateOn, null);
+        plateB.setOnClickListener(v -> {
             plateOn = !plateOn;
             save();
-            show(S_CAM);
+            plateB.setText(plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔");
+            Ui.setChoice(plateB, plateOn);
+            if (live != null) live.invalidate();
         });
         Button listB = Ui.secondary(this, "오늘 스윙 보기", v -> show(S_LIST));
         Button[] bs = {colorB, plateB, listB};
@@ -819,10 +914,62 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
     }
 
-    /** guide person (stance, chest toward the phone), from the mockup: x around 1, feet at 1.85 */
-    private static final float[][] GUIDE = {
-            {.98f, .42f}, {1.12f, .64f}, {.84f, .64f}, {.90f, .78f}, {.74f, .80f}, {.80f, .62f}, {.80f, .62f},
-            {1.08f, 1.05f}, {.90f, 1.05f}, {1.18f, 1.42f}, {.84f, 1.42f}, {1.24f, 1.85f}, {.80f, 1.85f}};
+    // ---------------------------------------------------------------- 1.3.2: the guide as seen from the front diagonal
+
+    /**
+     * Where things on the floor and the batter's own plane land on the picture, for a phone about
+     * 3 m away on the pitcher side of the batter's front, about 45 degrees round, at about 1 m high.
+     * u = metres along the pitch line toward the catcher, w = metres from the batter toward the
+     * plate (the way his chest faces), v = metres up. A plain pinhole camera, nothing more.
+     */
+    private static final float VIEW_D = 3.0f, VIEW_CAM_H = 1.0f, VIEW_KID_H = 1.5f, VIEW_C = 0.7071f, VIEW_S = 0.7071f;
+    /** the plate beside the batter (u, w): front edge toward the pitcher, the point toward the catcher */
+    private static final float[][] PLATE_UW = {{-0.20f, 0.30f}, {-0.20f, 0.73f}, {0.016f, 0.73f}, {0.23f, 0.515f}, {0.016f, 0.30f}};
+
+    private final class Guide {
+        float cx, floorY, pxPerM, horizonY;
+        int dir;
+
+        Guide(float ox, float oy, float w, float h) {
+            float H = 0.70f * h;
+            cx = ox + w / 2;
+            floorY = oy + 0.80f * h;
+            pxPerM = H / VIEW_KID_H;
+            horizonY = floorY - VIEW_CAM_H * pxPerM;
+            dir = rhb ? -1 : 1; // toward the catcher on the picture
+        }
+
+        float[] at(float u, float w, float v) {
+            float lat = dir * (u * VIEW_C + w * VIEW_S);
+            float k = VIEW_D / (VIEW_D + u * VIEW_S - w * VIEW_C);
+            return new float[]{cx + lat * pxPerM * k, horizonY + (VIEW_CAM_H - v) * pxPerM * k};
+        }
+
+        /** the flat batter drawing (BatterFigure, his own plane) turned to how it looks from the diagonal */
+        android.graphics.Matrix turn() {
+            float a = 0.5f, top = VIEW_KID_H;
+            float[] src = {cx - dir * a * pxPerM, floorY, cx + dir * a * pxPerM, floorY,
+                    cx + dir * a * pxPerM, floorY - top * pxPerM, cx - dir * a * pxPerM, floorY - top * pxPerM};
+            float[] p0 = at(-a, 0, 0), p1 = at(a, 0, 0), p2 = at(a, 0, top), p3 = at(-a, 0, top);
+            float[] dst = {p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]};
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.setPolyToPoly(src, 0, dst, 0, 4);
+            return m;
+        }
+    }
+
+    /**
+     * 1.3.2: the area where the batter stands, in picture units (0..1): left, right, the floor line.
+     * Only a person standing here is followed; anyone else on the picture is left out.
+     */
+    private float[] batterArea() {
+        Guide g = new Guide(0, 0, 1, 1f / Math.max(0.3f, liveAspect));
+        // liveAspect = width / height; in these units the width is 1 and the height 1 / aspect
+        float[] a = g.at(-0.45f, 0, 0), b = g.at(0.45f, 0, 0), c2 = g.at(0, 0.4f, 0);
+        float l = Math.min(Math.min(a[0], b[0]), c2[0]), r = Math.max(Math.max(a[0], b[0]), c2[0]);
+        float hh = 1f / Math.max(0.3f, liveAspect);
+        return new float[]{l, r, g.floorY / hh, (g.floorY - VIEW_KID_H * g.pxPerM) / hh};
+    }
 
     /** the camera picture's lines: guide person, home plate, the live stick figure and the bat tip */
     private final class LiveOverlay extends View {
@@ -837,26 +984,27 @@ public class SwingActivity extends Activity implements CameraController.Listener
         protected void onDraw(Canvas c) {
             if (screen != S_CAM || camera.dispW <= 0) return;
             float ox = camera.offX, oy = camera.offY, w = camera.dispW, h = camera.dispH;
-            float unit = 0.5f * h, cx = ox + w / 2, top = oy + 0.10f * h;
-            float sg = rhb ? 1 : -1;
-            // guide person: the same see-through batter as TV batting (BatterFigure), squeezed
-            // sideways a little because the phone looks from the front diagonal (about 45 degrees).
-            // Chest toward the phone, hands and bat toward the catcher side.
-            float floorY = top + (1.85f - .35f) * unit, H = 1.5f * unit;
+            Guide g = new Guide(ox, oy, w, h);
+            // guide person: the same see-through batter as TV batting (BatterFigure), turned the way
+            // he looks from the front diagonal: the near (pitcher side) half bigger and lower,
+            // the far (catcher side) half smaller, chest toward the plate.
             int sv = c.save();
-            c.scale(0.78f, 1f, cx, floorY);
-            BatterFigure.draw(c, cx, floorY, H, rhb ? -1 : 1, true, 130);
+            c.concat(g.turn());
+            BatterFigure.draw(c, g.cx, g.floorY, VIEW_KID_H * g.pxPerM, g.dir, true, 130);
             c.restoreToCount(sv);
-            // home plate on the floor in front of the feet, as seen from the front diagonal
+            // (drawn after the person: the plate is nearer the phone than his feet)
+            // home plate on the floor beside the batter's feet, as it looks from the front diagonal
             if (plateOn) {
-                float pcx = 1 - sg * .02f, pcy = 1.98f, wx = .30f, dy = .07f;
-                float[][] pts = {{pcx + sg * wx * .55f, pcy - dy * .9f}, {pcx + sg * wx * .62f, pcy + dy * .55f}, {pcx - sg * wx * .05f, pcy + dy * 1.05f},
-                        {pcx - sg * wx * .6f, pcy + dy * .25f}, {pcx - sg * wx * .25f, pcy - dy * .95f}};
                 Path pl = new Path();
-                for (int i = 0; i < pts.length; i++) {
-                    float X = cx + (pts[i][0] - 1) * unit, Y = top + (pts[i][1] - .35f) * unit;
-                    if (i == 0) pl.moveTo(X, Y);
-                    else pl.lineTo(X, Y);
+                float minX = 1e9f, maxX = -1e9f, maxY = -1e9f, sumY = 0;
+                for (int i = 0; i < PLATE_UW.length; i++) {
+                    float[] q = g.at(PLATE_UW[i][0], PLATE_UW[i][1], 0);
+                    if (i == 0) pl.moveTo(q[0], q[1]);
+                    else pl.lineTo(q[0], q[1]);
+                    minX = Math.min(minX, q[0]);
+                    maxX = Math.max(maxX, q[0]);
+                    maxY = Math.max(maxY, q[1]);
+                    sumY += q[1];
                 }
                 pl.close();
                 p.setStyle(Paint.Style.FILL);
@@ -868,15 +1016,21 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 c.drawPath(pl, p);
                 p.setStyle(Paint.Style.FILL);
                 p.setTextSize(Ui.dp(11));
-                p.setTextAlign(Paint.Align.CENTER);
                 p.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
-                // 1.3.1: under the plate when there is room, otherwise beside it, never off the picture
-                float ly = top + (pcy + dy * 1.05f - .35f) * unit + Ui.dp(16);
-                if (ly <= oy + h - Ui.dp(4)) {
-                    c.drawText("홈플레이트를 여기에 맞춰요", cx, ly, p);
-                } else {
+                // the words on the open side of the plate (away from the batter), never off the picture
+                float ly = sumY / PLATE_UW.length + Ui.dp(4);
+                String away = g.dir > 0 ? "← 홈플레이트를 여기에" : "홈플레이트를 여기에 →";
+                float tw = p.measureText(away);
+                if (g.dir > 0 && maxX + Ui.dp(8) + tw <= ox + w - Ui.dp(4)) {
                     p.setTextAlign(Paint.Align.LEFT);
-                    c.drawText("← 홈플레이트를 여기에", cx + .24f * unit, top + (pcy - .35f) * unit + Ui.dp(4), p);
+                    c.drawText(away, maxX + Ui.dp(8), ly, p);
+                } else if (g.dir < 0 && minX - Ui.dp(8) - tw >= ox + Ui.dp(4)) {
+                    p.setTextAlign(Paint.Align.RIGHT);
+                    c.drawText(away, minX - Ui.dp(8), ly, p);
+                } else {
+                    p.setTextAlign(Paint.Align.CENTER);
+                    float yy = Math.min(maxY + Ui.dp(16), oy + h - Ui.dp(4));
+                    c.drawText("홈플레이트를 여기에 맞춰요", (minX + maxX) / 2, yy, p);
                 }
                 p.clearShadowLayer();
             }
@@ -885,7 +1039,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (b != null) {
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(Ui.dp(3));
-                p.setColor(Ui.GREEN);
+                p.setColor(batterOn ? Ui.GREEN : 0x99A0AAB8); // grey: seen, but not the batter
                 for (int[] bn : SwingMath.BONES) {
                     float x1 = b[bn[0] * 2], y1 = b[bn[0] * 2 + 1], x2 = b[bn[1] * 2], y2 = b[bn[1] * 2 + 1];
                     if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
@@ -1133,9 +1287,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 live.invalidate();
                 if (camInfo != null) {
                     float[] b = liveBody;
-                    boolean body = b != null && !Float.isNaN(b[SwingMath.LSH * 2]) && !Float.isNaN(b[SwingMath.LHIP * 2]);
                     boolean feet = b != null && (!Float.isNaN(b[SwingMath.LAN * 2]) || !Float.isNaN(b[SwingMath.RAN * 2]));
-                    String s = !body ? "사람이 안 보여요" : !feet ? "몸 보여요 · 발이 안 보여요 (폰을 조금 뒤로)" : "몸 보여요";
+                    int st = b == null ? 0 : batterState;
+                    boolean body = st == 3;
+                    String s = st == 3 ? "타자 보여요" : st == 2 ? (feet ? "회색 사람처럼 똑바로 서 주세요" : "발까지 보이게 서 주세요 (폰을 조금 뒤로)")
+                            : st == 1 ? "회색 사람 안에 서 주세요" : "사람이 안 보여요";
                     s += tracker.hasColor() ? (tracker.found ? " · 배트 보여요" : " · 배트 안 보여요") : " · 배트 색 아직 안 잡음";
                     camInfo.setText(s);
                     camInfo.setTextColor(body ? Ui.GREEN : Ui.YELLOW);

@@ -481,7 +481,32 @@ final class SwingMath {
         float lastSpeed;
         boolean bodySeen;
 
+        private int fastRun;
+
+        /** how far the hands went over the last 0.3 s, in trunk lengths */
+        private float travelled(float t) {
+            int n = ts.size(), a = n - 1;
+            while (a > 0 && t - ts.get(a - 1) <= 0.3f) a--;
+            if (a >= n - 1) return 0;
+            Swing s = snapshot(a, n);
+            float L = torso(s, 0, s.n());
+            if (Float.isNaN(L) || L <= 0) return 0;
+            float x0 = Float.NaN, y0 = Float.NaN, best = 0;
+            for (int f = 0; f < s.n(); f++) {
+                float x = handX(s, f), y = handY(s, f);
+                if (Float.isNaN(x) || Float.isNaN(y)) continue;
+                if (Float.isNaN(x0)) {
+                    x0 = x;
+                    y0 = y;
+                } else {
+                    best = Math.max(best, (float) Math.hypot(x - x0, y - y0));
+                }
+            }
+            return best / L;
+        }
+
         void clear() {
+            fastRun = 0;
             pts.clear();
             tips.clear();
             ts.clear();
@@ -512,7 +537,11 @@ final class SwingMath {
                 }
             }
             if (Float.isNaN(trigAt)) {
-                if (lastSpeed > trigger && t - lastSwingEnd > 1.2f) trigAt = t;
+                // 1.3.2: a jump of the points (a sleeve or the shirt read as a wrist for one picture)
+                // is not a swing: the hands must be fast on two pictures in a row and must really
+                // have travelled (at least 0.6 of the body's trunk length in the last 0.3 s).
+                fastRun = lastSpeed > trigger ? fastRun + 1 : 0;
+                if (fastRun >= 2 && t - lastSwingEnd > 1.2f && travelled(t) >= 0.6f) trigAt = t;
                 return null;
             }
             if (t - trigAt < 0.8f) return null;

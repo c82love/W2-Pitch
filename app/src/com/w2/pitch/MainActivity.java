@@ -143,7 +143,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // zone screen tools over the camera picture
     private TextView zoneHint;
     private LinearLayout zoomCol;
-    private Button zoneDone, setPill;
+    private Button zoneDone, setPill, platePill;
     private boolean zonePanelOpen;
     // camera picture for the other phone
     private final java.util.concurrent.atomic.AtomicBoolean frameBusy = new java.util.concurrent.atomic.AtomicBoolean();
@@ -462,10 +462,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // 1.2.4: a third spot, behind the catcher and above his head, looking at the pitcher (test).
     // It only picks settings for the same judging (zone, entry side, no entry band); nothing in
     // the judging itself changes, and the two old spots keep exactly what they had.
-    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (포수 앞)", "포수 뒤 (머리 위) · 시험"};
+    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (포수 앞)", "포수 뒤 (머리 위)"};
     private static final String[] CAM_SHORT = {"투수 뒤", "바닥", "포수 뒤"};
     private static final String CAM_OVER = "catcher";
-    private static final String OVER_SAFETY = "시험용이에요. 폰은 포수 머리보다 충분히 높게(손을 뻗어도 안 닿게), 포수보다 조금 뒤에 단단히 고정해 주세요. "
+    private static final String OVER_SAFETY = "폰은 포수 머리보다 충분히 높게(손을 뻗어도 안 닿게), 포수보다 조금 뒤에 단단히 고정해 주세요. "
             + "공이나 배트가 닿지 않는 곳이어야 해요. 이 자리는 공 높이를 잘 못 봐서, 바닥 보조 카메라와 같이 쓰는 걸 권해요. "
             + "포수 얼굴이 안 보여서 자동 존은 안 될 수 있어요. 존은 손으로 맞춰 주세요.";
     private int homeMode;
@@ -477,7 +477,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void setCam(int i) {
         cam = i == 1 ? "floor" : i == 2 ? CAM_OVER : "pitcher";
         prefs.edit().putString("cam", cam).apply();
-        if (i == 2) Toast.makeText(this, "시험용 자리예요. 폰은 포수 머리보다 충분히 높게, 조금 뒤에 단단히 고정해 주세요.", Toast.LENGTH_LONG).show();
+        if (i == 2) Toast.makeText(this, "폰은 포수 머리보다 충분히 높게, 조금 뒤에 단단히 고정해 주세요.", Toast.LENGTH_LONG).show();
         loadZone();
         applyOptions();
     }
@@ -535,7 +535,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             infoText = "타자 " + (prefs.getBoolean("bat_rhb", true) ? "우타" : "좌타") + " · " + cn[Math.max(0, Math.min(3, prefs.getInt("bat_cnt", 1)))]
                     + " · " + new String[]{"느리게", "보통", "빠르게"}[Math.max(0, Math.min(2, prefs.getInt("bat_speed", 1)))];
         } else {
-            infoText = "카메라: " + CAM_LONG[camIndex()] + " · " + (zone != null ? "지난 존 있음" : "존 아직 없음");
+            // 1.3.2: the short camera name, so the line never goes to two lines and the box keeps its size
+            infoText = "카메라: " + CAM_SHORT[camIndex()] + " · " + (zone != null ? "지난 존 있음" : "존 아직 없음");
         }
         LinearLayout info = new LinearLayout(this);
         info.setGravity(Gravity.CENTER_VERTICAL);
@@ -543,7 +544,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         info.setBackground(Ui.ripple(Ui.round(Ui.glass(Ui.PANEL, 0x99), Ui.glass(Ui.BORDER, 0xD9), 12, 1)));
         info.setMinimumHeight(Ui.dp(48));
         TextView it = Ui.text(this, infoText, 13, Ui.TEXT, false);
-        it.setMaxLines(2);
+        it.setSingleLine(true);
+        it.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(it, new LinearLayout.LayoutParams(0, -2, 1));
         TextView ch = Ui.text(this, "바꾸기", 12, Ui.YELLOW, true);
         LinearLayout.LayoutParams chp = new LinearLayout.LayoutParams(-2, -2);
@@ -657,7 +659,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // small line for test recordings, only when there are some
         TextView rec = null;
         if (!TestLog.recordings(this).isEmpty()) {
-            rec = Ui.text(this, "시험 녹화 보내기", 12, Ui.SUB, false);
+            rec = Ui.text(this, "판정 녹화 보내기", 12, Ui.SUB, false);
             rec.setPaintFlags(rec.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
             rec.setGravity(Gravity.CENTER);
             rec.setPadding(0, Ui.dp(6), 0, Ui.dp(6));
@@ -1179,15 +1181,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void showSettingsHelp() {
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("설정 설명")
-                .setMessage("카메라 위치 '포수 뒤 (머리 위)'는 시험용이에요. " + OVER_SAFETY + "\n\n판정 강도: 엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.\n"
+                .setMessage("카메라 위치 '포수 뒤 (머리 위)': " + OVER_SAFETY + "\n\n판정 강도: 엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.\n"
                         + "투구 시작: 버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.\n"
-                        + "보조 카메라: 옆에 세운 다른 폰이 본 공 높이를 판정에 써요(시험).\n"
+                        + "보조 카메라: 옆에 세운 다른 폰이 본 공 높이를 판정에 써요.\n"
                         + "공 색·무시할 색: 누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.\n"
                         + "미트 높이: 포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.\n\n"
                         + "입구 띠: 켜면 초록 띠에서 나타난 것만 공으로 봐요.\n"
                         + "지켜보는 범위: 존 주변(기본) 또는 화면 전체. 화면 전체는 사람이 움직이면 헛판정이 늘 수 있어요.\n"
                         + "판정 위치: 잡은 곳(바닥 구도에 맞아요) 또는 네모를 지날 때.\n"
-                        + "카메라 속도: 120fps는 시험이에요. 못 하면 알아서 보통으로 돌아와요.\n"
+                        + "카메라 속도: 120fps는 이 폰이 못 하면 알아서 보통으로 돌아와요.\n"
                         + "존 자동 그리기: 포수 얼굴 위치로 존을 먼저 그려요.\n"
                         + "화면 180도: 폰을 거꾸로 붙였을 때 켜요.\n"
                         + "공 들어오는 쪽: 이쪽에서 존까지 날아온 공만 판정해요.\n"
@@ -1689,13 +1691,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         setPill.setContentDescription("존 도구 열기·닫기");
+        // 1.3.2: 플레이트 보이기 in the top row of the zone screen, as on the batting screens
+        platePill = pill("플레이트", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPlateShow(!prefs.getBoolean("plate_show", true));
+            }
+        });
+        stylePlatePill();
         rotBtn = pill("", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 setOrient((orientMode + 1) % 3);
             }
         });
-        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, rotBtn, setPill, menuBtn};
+        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, rotBtn, platePill, setPill, menuBtn};
         // 1.2.0: TV, QR and the screen turn live on the home screen and in the menu now
         castBtn.setVisibility(View.GONE);
         qrPill.setVisibility(View.GONE);
@@ -1961,6 +1971,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         voiceBtn.setVisibility(live && !auxMode ? View.VISIBLE : View.GONE);
         menuBtn.setVisibility(live && !auxMode ? View.VISIBLE : View.GONE);
         setPill.setVisibility(live || sampleMode >= 0 ? View.GONE : View.VISIBLE);
+        platePill.setVisibility(live || sampleMode >= 0 || auxMode ? View.GONE : View.VISIBLE);
         setPill.setText(zonePanelOpen ? "도구 닫기" : "존 도구");
         setPill.setTextColor(zonePanelOpen ? Ui.YELLOW : Ui.TEXT);
         castBtn.setVisibility(View.GONE);
@@ -2112,17 +2123,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.addView(Ui.text(this, "존을 버튼으로 맞추기", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         p.addView(Ui.row(this, 6, nudge("위로", 0, -1, 0), nudge("아래로", 0, 1, 0), nudge("크게", 0, 0, 1)), Ui.lpTop(-1, -2, 6));
         p.addView(Ui.row(this, 6, nudge("왼쪽", -1, 0, 0), nudge("오른쪽", 1, 0, 0), nudge("작게", 0, 0, -1)), Ui.lpTop(-1, -2, 6));
-        // 1.3.0 플레이트 보이기: a home plate drawn where it shows from this camera spot (only a drawing).
-        // One toggle button beside 처음 위치로, so the panel fits without scrolling.
-        final boolean plateOn = prefs.getBoolean("plate_show", true);
-        Button plateB = Ui.choice(this, landscape() ? (plateOn ? "플레이트: 켬" : "플레이트: 끔") : (plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔"), plateOn, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                setPlateShow(!prefs.getBoolean("plate_show", true));
-            }
-        });
-        Ui.fit(plateB);
-        plateB.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (plateOn ? "켬" : "끔"));
         Button resetB = Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2134,22 +2134,24 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 overlay.invalidate();
             }
         });
-        p.addView(Ui.row(this, 6, plateB, resetB), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        p.addView(resetB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         p.addView(Ui.text(this, "판정 옵션, 공 색, 공 들어오는 쪽은 홈 > 연습 설정에 있어요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         return p;
     }
 
+    /** 1.3.2: only the drawing and the button change, nothing is laid out again (no flash on the picture) */
     private void setPlateShow(boolean on) {
         prefs.edit().putBoolean("plate_show", on).apply();
         applyPlateGuide();
-        if (panelScroll != null && screen == SCR_ZONE) {
-            int y = panelScroll.getScrollY();
-            panelScroll.removeAllViews();
-            View pz = buildZonePanel();
-            panelScroll.addView(pz, new ScrollView.LayoutParams(-1, -2));
-            Ui.tidy(pz);
-            panelScroll.post(() -> panelScroll.scrollTo(0, y));
-        }
+        stylePlatePill();
+    }
+
+    private void stylePlatePill() {
+        if (platePill == null) return;
+        boolean on = prefs.getBoolean("plate_show", true);
+        platePill.setBackground(Ui.ripple(on ? Ui.round(Ui.SEL_BG, Ui.SEL, 999, 2) : Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
+        platePill.setTextColor(on ? Ui.SEL_TEXT : Ui.SUB);
+        platePill.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (on ? "켬" : "끔"));
     }
 
     /** the zone screen's home plate drawing: on or off, and for which camera spot */
@@ -2574,7 +2576,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         setAutoZone(i == 1);
                     }
                 }, false);
-        addOptRow(p, "왼쪽 보조 카메라 (시험)", hints ? "켜면 홈플레이트 옆에 세운 다른 폰(시작 화면 > 보조 카메라로 쓰기)이 본 공 높이와 원바운드를 판정에 써요. 아직 실제로 시험해 보지 못한 기능이에요." : null,
+        addOptRow(p, "왼쪽 보조 카메라", hints ? "켜면 홈플레이트 옆에 세운 다른 폰(시작 화면 > 보조 카메라로 쓰기)이 본 공 높이와 원바운드를 판정에 써요." : null,
                 new String[]{"끔", "켬"}, new Opt() {
                     public int get() {
                         return auxOn ? 1 : 0;
@@ -2584,8 +2586,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         setAuxOn(i == 1);
                     }
                 }, false);
-        addOptRow(p, "카메라 속도", hints ? "120프레임: 갤럭시 프로 동영상의 빠른 화면을 판정에 써 봐요(시험). 이 폰이 못 하면 알아서 보통 속도로 돌아와요. 이 모드에서는 시험 녹화를 못 해요." : null,
-                new String[]{"보통", "120프레임 (시험)"}, new Opt() {
+        addOptRow(p, "카메라 속도", hints ? "120프레임: 갤럭시 프로 동영상의 빠른 화면을 판정에 써 봐요. 이 폰이 못 하면 알아서 보통 속도로 돌아와요. 이 모드에서는 판정 녹화를 못 해요." : null,
+                new String[]{"보통", "120프레임"}, new Opt() {
                     public int get() {
                         return hs120 ? 1 : 0;
                     }
@@ -2650,7 +2652,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (camera == null || camera.normalMaxFps() == 0) return "카메라 속도: 카메라가 켜진 뒤에 보여요";
         int n = camera.normalMaxFps();
         String s = "지금 " + Math.round(fps) + "fps" + (camera.highSpeedActive() ? " (120프레임 모드)" : "") + " · 보통 최대 " + n + "fps";
-        if (camera.highSpeedOffered()) s += " · 120프레임 모드 있음 (시험)";
+        if (camera.highSpeedOffered()) s += " · 120프레임 모드 있음";
         else s += " · 이 폰은 120프레임 모드 없음";
         return s;
     }
@@ -2856,12 +2858,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 setCallVoice(!callVoice);
             }
         });
-        menuItem(labels, acts, testLog != null ? "시험 녹화 끝내기" : "시험 녹화 시작", new Runnable() {
+        menuItem(labels, acts, testLog != null ? "판정 녹화 끝내기" : "판정 녹화 시작", new Runnable() {
             public void run() {
                 toggleTestRec();
             }
         });
-        menuItem(labels, acts, "시험 녹화 보내기", new Runnable() {
+        menuItem(labels, acts, "판정 녹화 보내기", new Runnable() {
             public void run() {
                 showRecordings();
             }
@@ -3494,7 +3496,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         camera.startRecording(testLog);
         ui.removeCallbacks(recTick);
         ui.post(recTick);
-        speak("시험 녹화를 시작해요");
+        speak("판정 녹화를 시작해요");
         updateChip();
     }
 
@@ -3548,13 +3550,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         updateChip();
         if (error != null) {
             new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                    .setTitle("시험 녹화")
+                    .setTitle("판정 녹화")
                     .setMessage(error + "\n판정 기록은 남아 있어서 보내기는 할 수 있어요.")
                     .setPositiveButton("확인", null)
                     .show();
         } else if (l != null) {
-            speak("시험 녹화를 끝냈어요");
-            toast("시험 녹화 저장됨 · 메뉴의 '시험 녹화 보내기'로 보낼 수 있어요");
+            speak("판정 녹화를 끝냈어요");
+            toast("판정 녹화 저장됨 · 메뉴의 '판정 녹화 보내기'로 보낼 수 있어요");
         }
     }
 
@@ -3571,8 +3573,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         final List<File> recs = TestLog.recordings(this);
         if (recs.isEmpty()) {
             new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                    .setTitle("시험 녹화 보내기")
-                    .setMessage("아직 시험 녹화가 없어요. 판정 화면 메뉴나 리모컨의 '시험 녹화'로 먼저 찍어 주세요.")
+                    .setTitle("판정 녹화 보내기")
+                    .setMessage("아직 판정 녹화가 없어요. 판정 화면 메뉴나 리모컨의 '판정 녹화'로 먼저 찍어 주세요.")
                     .setPositiveButton("확인", null)
                     .show();
             return;
@@ -3585,7 +3587,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     + String.format(Locale.KOREA, "%.1fMB", TestLog.size(r) / 1048576f) + (now ? " (녹화 중)" : "");
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("보낼 시험 녹화 고르기")
+                .setTitle("보낼 판정 녹화 고르기")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
@@ -3609,8 +3611,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void confirmDeleteRecordings(final List<File> recs) {
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("시험 녹화 모두 지우기")
-                .setMessage("폰에 있는 시험 녹화 " + recs.size() + "개를 지워요. 되돌릴 수 없어요.")
+                .setTitle("판정 녹화 모두 지우기")
+                .setMessage("폰에 있는 판정 녹화 " + recs.size() + "개를 지워요. 되돌릴 수 없어요.")
                 .setPositiveButton("지우기", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
@@ -3670,13 +3672,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         }
         i.setType("application/zip");
-        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Pitch 시험 녹화");
+        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Pitch 판정 녹화");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         // the share sheet passes the read permission on to the app the user picks
         android.content.ClipData cd = android.content.ClipData.newRawUri("zip", uris.get(0));
         for (int k = 1; k < uris.size(); k++) cd.addItem(new android.content.ClipData.Item(uris.get(k)));
         i.setClipData(cd);
-        String title = zips.size() == 1 ? "시험 녹화 보내기" : "시험 녹화 보내기 (" + zips.size() + "개로 나눴어요)";
+        String title = zips.size() == 1 ? "판정 녹화 보내기" : "판정 녹화 보내기 (" + zips.size() + "개로 나눴어요)";
         try {
             startActivity(Intent.createChooser(i, title));
         } catch (RuntimeException e) {
@@ -4030,7 +4032,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         box.addView(status);
         box.addView(Ui.text(this, asAux
                 ? "판정 폰에서 판정 옵션 > 왼쪽 보조 카메라를 '켬'으로 하고, 메뉴 > 다른 폰으로 보기·리모컨에 나오는 4자리 번호를 넣어 주세요. "
-                + "이 폰은 홈플레이트 왼쪽 옆, 무릎~허리 높이에 가로로 세워 주세요. 시험 기능이에요."
+                + "이 폰은 홈플레이트 왼쪽 옆, 무릎~허리 높이에 가로로 세워 주세요."
                 : "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열어 두세요. 거기 나오는 4자리 번호를 넣으면 돼요. "
                 + "못 찾으면 거기 나오는 주소(숫자:8765)를 아래에 넣어 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
         box.addView(codeIn, Ui.lpTop(-1, -2, 8));
@@ -4188,7 +4190,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         bp.rightMargin = bp.bottomMargin = Ui.dp(8);
         if (!land) bp.leftMargin = Ui.dp(8);
         board.setLayoutParams(bp);
-        TextView t = Ui.text(this, "보조 카메라 (시험)", 15, Ui.YELLOW, true);
+        TextView t = Ui.text(this, "보조 카메라", 15, Ui.YELLOW, true);
         t.setSingleLine(true);
         board.addView(t);
         auxStatusText = Ui.text(this, "", 13, Ui.TEXT, false);

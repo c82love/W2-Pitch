@@ -676,7 +676,7 @@ final class CameraController {
                     return;
                 }
                 if (hsActive) {
-                    l.onRecStopped("120프레임 모드에서는 시험 녹화를 할 수 없어요. 판정 옵션에서 카메라 속도를 '보통'으로 바꿔 주세요");
+                    l.onRecStopped("120프레임 모드에서는 판정 녹화를 할 수 없어요. 판정 옵션에서 카메라 속도를 '보통'으로 바꿔 주세요");
                     return;
                 }
                 recListener = l;

@@ -46,6 +46,12 @@ final class PoseHelper {
     final float[] arms = new float[12];
     /** the middle of the hands (or the one wrist seen), and when its frame was taken (nanoTime, 0 = never) */
     volatile float handP, handQ;
+    /**
+     * 1.3.2: where the batter stands, in upright picture units (0..1). When gateL >= 0 the hands
+     * count only if the middle of that person's shoulders and hips is inside; someone sitting or
+     * walking elsewhere on the picture gives no hands at all.
+     */
+    volatile float gateL = -1, gateR = 2, gateT = -1, gateB = 2;
     volatile long handsAt;
 
     PoseHelper() {
@@ -130,6 +136,21 @@ final class PoseHelper {
                 }
             }
             bodyListener.onBody(t, body.clone(), uw / uh);
+        }
+        if (gateL >= 0) {
+            float cx = 0, cy = 0;
+            int k = 0;
+            for (int ty : new int[]{PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.RIGHT_HIP}) {
+                PoseLandmark lm = pose.getPoseLandmark(ty);
+                if (lm == null || lm.getInFrameLikelihood() < 0.5f) continue;
+                cx += lm.getPosition().x / uw;
+                cy += lm.getPosition().y / uh;
+                k++;
+            }
+            if (k < 2) return;
+            cx /= k;
+            cy /= k;
+            if (cx < gateL || cx > gateR || cy < gateT || cy > gateB) return;
         }
         float sp = 0, sq = 0;
         int n = 0;

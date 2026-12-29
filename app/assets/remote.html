@@ -159,9 +159,9 @@
       <div class="orow"><div class="ol">미트 높이로 판정</div><div class="oc"><button data-o="o_m0">끔</button><button data-o="o_m1">켬</button></div></div>
       <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
       <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
-      <div class="orow"><div class="ol">카메라 속도</div><div class="oc"><button data-o="o_h0">보통</button><button data-o="o_h1">120프레임 (시험)</button></div></div>
+      <div class="orow"><div class="ol">카메라 속도</div><div class="oc"><button data-o="o_h0">보통</button><button data-o="o_h1">120프레임</button></div></div>
       <div class="orow"><div class="ol">존 자동 맞추기</div><div class="oc"><button data-o="o_a0">끔</button><button data-o="o_a1">켬</button></div></div>
-      <div class="orow"><div class="ol" id="auxl">왼쪽 보조 카메라 (시험)</div><div class="oc"><button data-o="o_x0">끔</button><button data-o="o_x1">켬</button></div></div>
+      <div class="orow"><div class="ol" id="auxl">왼쪽 보조 카메라</div><div class="oc"><button data-o="o_x0">끔</button><button data-o="o_x1">켬</button></div></div>
     </div>
     <div class="sec"><h3>미트 높이 맞추기</h3>
       <div class="ol" id="calt">-</div>
@@ -178,7 +178,7 @@
     </div>
     <div class="sec"><h3>경기</h3>
       <div class="grid">
-        <button id="rec">시험 녹화 시작</button>
+        <button id="rec">판정 녹화 시작</button>
         <button data-c="newgame" data-m="새 경기를 시작해요" data-ask="새 경기를 시작할까요? 지금 경기는 기록에 남아요.">새 경기</button>
         <button data-c="go" data-m="판정을 시작해요">판정 시작</button>
       </div>
@@ -467,7 +467,7 @@
     edLastCal = S.cal || 0;
   }
   $('resume').onclick = function () { cmd('resume', '그대로 계속해요', this); };
-  $('rec').onclick = function () { cmd('rec', S && S.rec ? '시험 녹화를 끝내요' : '시험 녹화를 시작해요', this); };
+  $('rec').onclick = function () { cmd('rec', S && S.rec ? '판정 녹화를 끝내요' : '판정 녹화를 시작해요', this); };
   $('vbtn').onclick = function () { setVideo(!video); };
   $('more').onclick = function () { $('sheet').className = 'open'; fitAll(); };
   $('close').onclick = function () { $('sheet').className = ''; };
@@ -494,7 +494,7 @@
       if (obtns[i].classList.contains('sel') !== sel) obtns[i].classList.toggle('sel');
     }
     setText($('calt'), '지금: ' + (S.calt || '-') + ' · 선은 카메라 폰이나 위의 존 그리기에서 맞춰요');
-    setText($('auxl'), '왼쪽 보조 카메라 (시험)' + (S.aux === 2 ? ' · 연결됨' : S.aux === 1 ? ' · 연결 안 됨' : ''));
+    setText($('auxl'), '왼쪽 보조 카메라' + (S.aux === 2 ? ' · 연결됨' : S.aux === 1 ? ' · 연결 안 됨' : ''));
     var zs = S.scr === 1;
     var zb = document.querySelectorAll('#sheet button[data-c^="z"]:not([data-c="zone"]), #sheet button[data-c="auto"]');
     for (var k = 0; k < zb.length; k++) zb[k].disabled = !zs && ['zi', 'zo', 'auto'].indexOf(zb[k].getAttribute('data-c')) >= 0 || S.scr === 0;
@@ -640,7 +640,7 @@
       setText(rec, '● 녹화 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + ' 끝내기');
       rec.style.borderColor = '#FF6B5E'; rec.style.color = '#FF6B5E';
     } else {
-      setText(rec, '시험 녹화 시작');
+      setText(rec, '판정 녹화 시작');
       rec.style.borderColor = ''; rec.style.color = '';
     }
     if (S.call && S.call.id !== lastCall) {
