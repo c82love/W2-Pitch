@@ -2000,7 +2000,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         panelScroll.setLayoutParams(land ? new LinearLayout.LayoutParams(Ui.dp(250), -1) : new LinearLayout.LayoutParams(-1, portraitH));
         int zv = live ? View.GONE : View.VISIBLE;
         zoneHint.setVisibility(zv);
-        zoneBottom.setVisibility(zv);
+        // lying down with the tools open, the tools take the side and the strip steps aside, so the picture keeps its room
+        zoneBottom.setVisibility(land && zonePanelOpen ? View.GONE : zv);
         zoomCol.setVisibility(sampleMode >= 0 ? View.GONE : View.VISIBLE);
         FrameLayout.LayoutParams zbp = new FrameLayout.LayoutParams(land ? Ui.dp(ZONE_STRIP) : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
         zbp.leftMargin = zbp.rightMargin = zbp.bottomMargin = Ui.dp(8);
@@ -2062,8 +2063,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         int top = screen == SCR_LIVE && !land ? topBar.getHeight() : 0;
         // 1.3.1: on the zone screen the picture stays clear of the top bar and of the button block
+        if (screen == SCR_ZONE) top = topBar.getHeight();
         if (screen == SCR_ZONE && zoneBottom != null && zoneBottom.getVisibility() != View.GONE) {
-            top = topBar.getHeight();
             if (land) {
                 right = Ui.dp(ZONE_STRIP) + Ui.dp(12);
                 FrameLayout.LayoutParams zb = (FrameLayout.LayoutParams) zoneBottom.getLayoutParams();
@@ -2114,7 +2115,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.3.0 플레이트 보이기: a home plate drawn where it shows from this camera spot (only a drawing).
         // One toggle button beside 처음 위치로, so the panel fits without scrolling.
         final boolean plateOn = prefs.getBoolean("plate_show", true);
-        Button plateB = Ui.choice(this, plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔", plateOn, new View.OnClickListener() {
+        Button plateB = Ui.choice(this, landscape() ? (plateOn ? "플레이트: 켬" : "플레이트: 끔") : (plateOn ? "플레이트 보이기: 켬" : "플레이트 보이기: 끔"), plateOn, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 setPlateShow(!prefs.getBoolean("plate_show", true));
@@ -4814,7 +4815,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             zoneHint.setVisibility(zv);
             zoomCol.setVisibility(zv);
             zoneDone.setVisibility(zv);
-            zoneBottom.setVisibility(zv);
+            zoneBottom.setVisibility(landscape() && zonePanelOpen ? View.GONE : zv);
             layoutBars();
             updateGuideSensor();
             overlay.invalidate();

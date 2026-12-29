@@ -2064,7 +2064,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         guideTv.setPadding(Ui.dp(10), Ui.dp(5), Ui.dp(10), Ui.dp(5));
         if (f == null) {
             // 1.3.1: goes into the panel beside the picture
-            guideTv.setMaxLines(3);
+            // a fixed number of lines, so the panel (and the picture beside it) does not jump as the advice changes
+            guideTv.setLines(land ? 3 : 2);
+            guideTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             guideTv.setGravity(Gravity.START);
             guideTv.setBackground(null);
             guideTv.setPadding(0, 0, 0, 0);
