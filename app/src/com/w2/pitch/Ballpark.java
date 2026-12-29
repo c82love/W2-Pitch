@@ -262,7 +262,7 @@ final class Ballpark implements PitcherFigure.Projector {
 
     void ball(Canvas c, float x, float y, float z) {
         project(x, y, z, a);
-        float r = Math.max(raised ? H / 120f : 2.4f, 0.037f * a[2]);
+        float r = Math.max(raised ? H / 80f : 2.4f, 0.037f * a[2] * (raised ? 1.6f : 1f));
         project(x, 0.02f, z, b);
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);

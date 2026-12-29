@@ -225,39 +225,33 @@ final class BatView extends View implements PitcherFigure.Projector {
         // the ball
         if (pitch != null && s >= 0) {
             float ss = Math.min(s, 1.06f);
-            pitch.at(ss, ball);
-            project(ball[0], ball[1], ball[2], o);
-            // start from the hand that is drawn, then follow the real path
-            float hx, hyy;
-            if (videoPitcher) {
-                hx = videoRect.left + vidHandX * videoRect.width();
-                hyy = videoRect.top + vidHandY * videoRect.height();
-            } else if (sprite != null) {
-                hx = spriteHand[0];
-                hyy = spriteHand[1];
-            } else {
-                float[] rp = model != null ? modelRelease() : figure.releasePoint();
-                float[] rs = new float[3];
-                project(rp[0], rp[1], rp[2], rs);
-                // the pitcher is drawn BOOST times bigger around his feet
-                float[] feet = new float[3];
-                project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, feet);
-                hx = feet[0] + (rs[0] - feet[0]) * BOOST;
-                hyy = feet[1] + (rs[1] - feet[1]) * BOOST;
-            }
-            project(pitch.rx, pitch.ry, BatPitch.D, o2);
-            float blend = (1 - Math.min(1, ss)) * (1 - Math.min(1, ss));
-            float bx = o[0] + (hx - o2[0]) * blend, by = o[1] + (hyy - o2[1]) * blend;
-            float r = Math.max(3f, 0.037f * o[2]);
+            ballAt(ss, bs);
+            float bx = bs[0], by = bs[1], r = bs[2];
             // shadow on the ground
             project(ball[0], 0, ball[2], o2);
             p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
             p.setColor(0x44000000);
             c.drawOval(o2[0] - r * 1.2f, o2[1] - r * 0.35f, o2[0] + r * 1.2f, o2[1] + r * 0.35f, p);
+            // 1.1.4: a short fading tail so the eye can follow the ball on the TV
+            for (int k = 3; k >= 1; k--) {
+                float sp = ss - k * 0.035f;
+                if (sp < 0) continue;
+                ballAt(sp, bt);
+                p.setColor(((int) (70 - k * 18) << 24) | 0xFFFFFF);
+                c.drawCircle(bt[0], bt[1], bt[2] * (1f - k * 0.12f), p);
+            }
+            ballAt(ss, bs);
             p.setShader(new RadialGradient(bx - r * 0.35f, by - r * 0.35f, r * 1.3f,
-                    new int[]{0xFFFFFFFF, 0xFFF1F1EC, 0xFFB9B9B2}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+                    new int[]{0xFFFFFFFF, 0xFFF4F4EF, 0xFFC4C4BC}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
             c.drawCircle(bx, by, r, p);
             p.setShader(null);
+            // thin dark rim: keeps the ball visible against a white shirt or bright sky
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1.2f, r * 0.14f));
+            p.setColor(0x99202830);
+            c.drawCircle(bx, by, r, p);
+            p.setStyle(Paint.Style.FILL);
         }
         drawZone(c, true);
         if (hit != null && hitView && hit.path.length > 0) {
@@ -446,6 +440,41 @@ final class BatView extends View implements PitcherFigure.Projector {
         }
         p.setStyle(Paint.Style.FILL);
     }
+
+    private final float[] bs = new float[3], bt = new float[3];
+
+    /** where the pitched ball is on screen at flight share ss (x, y, radius); also leaves the 3D point in ball[] */
+    private void ballAt(float ss, float[] out) {
+        pitch.at(ss, ball);
+        project(ball[0], ball[1], ball[2], o);
+        // start from the hand that is drawn, then follow the real path
+        float hx, hyy;
+        if (videoPitcher) {
+            hx = videoRect.left + vidHandX * videoRect.width();
+            hyy = videoRect.top + vidHandY * videoRect.height();
+        } else if (sprite != null) {
+            hx = spriteHand[0];
+            hyy = spriteHand[1];
+        } else {
+            float[] rp = model != null ? modelRelease() : figure.releasePoint();
+            project(rp[0], rp[1], rp[2], rs);
+            // the pitcher is drawn BOOST times bigger around his feet
+            project(0, PitcherFigure.MOUND, PitcherFigure.RUBBER_Z, feet);
+            hx = feet[0] + (rs[0] - feet[0]) * BOOST;
+            hyy = feet[1] + (rs[1] - feet[1]) * BOOST;
+        }
+        project(pitch.rx, pitch.ry, BatPitch.D, o2);
+        float blend = (1 - Math.min(1, ss)) * (1 - Math.min(1, ss));
+        out[0] = o[0] + (hx - o2[0]) * blend;
+        out[1] = o[1] + (hyy - o2[1]) * blend;
+        // 1.1.4: a real-size ball is only a few pixels on a TV. Draw it about twice its size,
+        // and as big as the enlarged pitcher near his hand, shrinking to that near the plate.
+        float grow = BALL_GROW + 1.2f * (BOOST - 1f) * blend;
+        out[2] = Math.max(H * 0.012f, 0.037f * o[2] * grow);
+    }
+
+    private final float[] rs = new float[3], feet = new float[3];
+    static final float BALL_GROW = 2.4f;
 
     private void drawMark(Canvas c) {
         project(pitch.tx, pitch.ty, 0, o);
