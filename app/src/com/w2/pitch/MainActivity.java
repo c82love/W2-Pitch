@@ -426,6 +426,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         if (screen == SCR_START) showStart();
         updater.onResume();
+        updater.checkAgainIfOld();
     }
 
     @Override
@@ -597,7 +598,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         versionView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showCredits(MainActivity.this);
+                checkUpdateNow();
             }
         });
         titleRow.addView(versionView, new LinearLayout.LayoutParams(-2, -2));
@@ -1523,6 +1524,33 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                         + "구장·선수 그림은 앱이 직접 그린 거예요. 실제 구단·선수와는 관계없어요.")
                 .setPositiveButton("닫기", null)
                 .show();
+    }
+
+    /** 1.4.12: tapping the version line looks for an update now and always says what it found. */
+    private void checkUpdateNow() {
+        onUpdateStatus("업데이트 확인 중...");
+        updater.check(true, new Updater.Result() {
+            @Override
+            public void done(String text, String tag, String url) {
+                if (isFinishing()) return;
+                onUpdateStatus(text);
+                if (tag != null && url != null) {
+                    updater.askNow(tag, url);
+                    return;
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("업데이트 확인")
+                        .setMessage("지금 버전: " + updater.currentVersion() + "\n" + text)
+                        .setPositiveButton("닫기", null)
+                        .setNeutralButton("앱 정보", new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int w) {
+                                showCredits(MainActivity.this);
+                            }
+                        })
+                        .show();
+            }
+        });
     }
 
     private String versionLine() {
