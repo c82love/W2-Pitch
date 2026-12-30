@@ -39,6 +39,31 @@ final class BatView extends View implements PitcherFigure.Projector {
     /** 1.4.8: seconds before or after the arrival that still hit, and that hit square (easy mode: wider) */
     float hitWin = 0.11f, goodWin = 0.035f;
     float batHeight = Float.NaN;
+    /** 1.4.9: the bat held level right now, as a height in the zone (0 bottom, 1 top); NaN = none */
+    float liveBat = Float.NaN;
+    boolean liveBarOn = true;
+    private long liveBatAt;
+
+    void setLiveBat(float h) {
+        boolean was = !Float.isNaN(liveBat);
+        if (Float.isNaN(h) && !was) return;
+        liveBat = h;
+        liveBatAt = System.nanoTime();
+        if (!animating()) invalidate();
+        if (!Float.isNaN(h)) {
+            removeCallbacks(liveBatGone);
+            postDelayed(liveBatGone, 600);
+        }
+    }
+
+    private final Runnable liveBatGone = new Runnable() {
+        public void run() {
+            if (System.nanoTime() - liveBatAt >= 550_000_000L && !Float.isNaN(liveBat)) {
+                liveBat = Float.NaN;
+                invalidate();
+            }
+        }
+    };
     // the card
     String cardTitle, cardLine1, cardLine2;
     int cardColor = Ui.GREEN;
@@ -288,6 +313,7 @@ final class BatView extends View implements PitcherFigure.Projector {
         }
         drawZone(c, true);
         if (arriveOn && pitch != null && hit == null && cardTitle == null && s <= 1.4f) drawArrive(c, s);
+        if (liveBarOn && !Float.isNaN(liveBat) && hit == null && cardTitle == null && now - liveBatAt < 600_000_000L) drawLiveBat(c);
         if (hit != null && hitView && hit.path.length > 0) {
             // the moment of contact, just before the raised camera
             park.plate(W, H);
@@ -582,6 +608,34 @@ final class BatView extends View implements PitcherFigure.Projector {
             c.drawLine(o[0], o[1], o2[0], o2[1], p);
         }
         p.setStyle(Paint.Style.FILL);
+    }
+
+    /** 1.4.9: the bat held level, as a bar across the zone at that height */
+    private void drawLiveBat(Canvas c) {
+        float y = BatPitch.ZB + liveBat * (BatPitch.ZT - BatPitch.ZB);
+        project(-BatPitch.ZW * 1.5f, y, 0, o);
+        project(BatPitch.ZW * 1.5f, y, 0, o2);
+        boolean in = liveBat >= 0 && liveBat <= 1;
+        float sw = Math.max(6f, H / 70f);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(sw + 4);
+        p.setColor(0x99000000);
+        c.drawLine(o[0], o[1], o2[0], o2[1], p);
+        p.setStrokeWidth(sw);
+        p.setColor(in ? 0xFF7CF5FF : 0xFFB0BEC5);
+        c.drawLine(o[0], o[1], o2[0], o2[1], p);
+        p.setStyle(Paint.Style.FILL);
+        String lab = !in ? (liveBat < 0 ? "배트 · 존보다 낮아요" : "배트 · 존보다 높아요")
+                : liveBat < 1 / 3f ? "배트 · 낮은 칸" : liveBat < 2 / 3f ? "배트 · 가운데 칸" : "배트 · 높은 칸";
+        float ts = Math.max(14f, H * 0.032f);
+        tp.setTextSize(ts);
+        tp.setTextAlign(Paint.Align.LEFT);
+        tp.setColor(in ? 0xFF7CF5FF : 0xFFB0BEC5);
+        tp.setShadowLayer(3, 0, 0, 0xFF000000);
+        c.drawText(lab, o2[0] + sw, o2[1] + ts * 0.35f, tp);
+        tp.clearShadowLayer();
     }
 
     /**

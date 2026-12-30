@@ -51,6 +51,8 @@ final class SwingMath {
         String note = "";
         /** 1.4.7: small camera pictures of this swing (same times as t; null = none). Kept in memory only, never saved. */
         android.graphics.Bitmap[] vid;
+        /** 1.4.9: what tee batting or rhythm batting said about this swing (memory only) */
+        String drill;
         float vidAspect = Float.NaN;
 
         int n() {
@@ -79,7 +81,7 @@ final class SwingMath {
         return s.p[f][j * 2 + 1];
     }
 
-    private static float mid(float a, float b) {
+    static float mid(float a, float b) {
         if (Float.isNaN(a)) return b;
         if (Float.isNaN(b)) return a;
         return (a + b) / 2;
