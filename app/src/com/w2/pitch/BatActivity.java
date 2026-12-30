@@ -650,7 +650,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             int w = Math.round(sw * (batFront ? (landscape() ? 0.36f : 0.62f) : (landscape() ? 0.24f : 0.42f)));
             lp = new FrameLayout.LayoutParams(w, Math.round(w * 0.75f), Gravity.BOTTOM | Gravity.LEFT);
             lp.leftMargin = Ui.dp(8);
-            lp.bottomMargin = Ui.dp(8);
+            // 1.4.7: held upright, the box sits under the game band and above the buttons (it covered the plate)
+            lp.bottomMargin = landscape() ? Ui.dp(8) : Ui.dp(72);
         }
         camBox.setLayoutParams(lp);
         camBox.setAlpha(how == 2 && !showInset && !batFront ? 0f : 1f);
@@ -3195,14 +3196,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (pos >= vidRel) {
             long rel = System.nanoTime() - (long) (pos - vidRel) * 1_000_000L;
             launch(cur, rel);
-            ui.postDelayed(new Runnable() {
-                public void run() {
-                    try {
-                        if (player != null && player.isPlaying()) player.pause();
-                    } catch (Exception ignored) {
-                    }
-                }
-            }, 900);
+            // 1.4.7: the video stops at the release, so the ball in the video does not fly beside the app's ball
+            try {
+                if (player.isPlaying()) player.pause();
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -3574,12 +3572,17 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }
         float w = vidTv.getWidth(), h = vidTv.getHeight();
         if (vw <= 0 || vh <= 0 || w <= 0 || h <= 0) return;
-        float s = Math.min(w / vw, h / vh);
+        // 1.4.7: into the game band (on a phone held upright, the TV-shaped band; else the whole screen)
+        float[] st = BatView.stageOf(w, h);
+        float bh = st[1];
+        float s = Math.min(w / vw, bh / vh);
         float dw = vw * s, dh = vh * s;
+        float left = (w - dw) / 2f, top = (bh - dh) / 2f; // in the band
         Matrix m = new Matrix();
-        m.setScale(dw / w, dh / h, w / 2f, h / 2f);
+        m.setScale(dw / w, dh / h);
+        m.postTranslate(left, st[0] + top);
         vidTv.setTransform(m);
-        batView.videoRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f);
+        batView.videoRect.set(left, top, left + dw, top + dh);
     }
 
     // ---------------------------------------------------------------- SUMMARY

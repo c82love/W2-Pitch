@@ -171,14 +171,42 @@ final class BatView extends View implements PitcherFigure.Projector {
         return fieldBg;
     }
 
+    /**
+     * 1.4.7: on a phone held upright, the game is drawn in a TV-shaped band (16:9) a little above the middle,
+     * the same band the pitcher video is put in, so the field, the plate and the video match (before, the
+     * field was stretched over the whole tall screen and the plate fell below the video, under the camera box).
+     * The line of counts goes above the band, the camera box and the buttons below it. On a TV or a phone
+     * lying down nothing changes. Returns {top, height}.
+     */
+    static float[] stageOf(float w, float h) {
+        if (h > w * 0.8f) {
+            float sh = Math.round(w * 9f / 16f);
+            return new float[]{Math.round(Math.max(0, (h - sh) * 0.38f)), sh};
+        }
+        return new float[]{0, h};
+    }
+
+    /** 1.4.7: where the game band starts (0 when it fills the view) */
+    float stageTop;
+
     @Override
     protected void onDraw(Canvas c) {
         W = getWidth();
-        H = getHeight();
-        if (W <= 0 || H <= 0) return;
+        float fullH = getHeight();
+        if (W <= 0 || fullH <= 0) return;
+        float[] st = stageOf(W, fullH);
+        stageTop = st[0];
+        H = st[1];
         if (flash != 0) {
             c.drawColor(flash == 2 ? 0xFFFFFFFF : 0xFF000000);
             return;
+        }
+        boolean tall = H < fullH;
+        if (tall) {
+            c.drawColor(0xFF000000);
+            c.save();
+            c.translate(0, stageTop);
+            c.clipRect(0, 0, W, H);
         }
         cx = W / 2f;
         // fit the plate area on any screen shape
@@ -188,8 +216,9 @@ final class BatView extends View implements PitcherFigure.Projector {
         long now = System.nanoTime();
         if (hit != null && hitView && hit.path.length > 0 && (now - hitAt) / 1e9f >= 0.15f) {
             drawHit(c, now);
-            drawTop(c);
             if (center != null) drawCenter(c, center);
+            if (tall) c.restore();
+            drawTop(c);
             if (animating()) postInvalidateOnAnimation();
             return;
         }
@@ -261,9 +290,10 @@ final class BatView extends View implements PitcherFigure.Projector {
         }
 
         if (showMark && pitch != null) drawMark(c);
-        drawTop(c);
         if (cardTitle != null) drawCard(c);
         if (center != null) drawCenter(c, center);
+        if (tall) c.restore();
+        drawTop(c);
         if (animating()) postInvalidateOnAnimation();
     }
 
@@ -500,27 +530,66 @@ final class BatView extends View implements PitcherFigure.Projector {
         p.setStyle(Paint.Style.FILL);
     }
 
+    /**
+     * The line of counts. 1.4.7: the three parts (counts, last pitch, next pitch) no longer run into each
+     * other on a narrow screen: when they do not fit on one line they go on two or three lines. On a phone
+     * held upright the line sits above the game band, sized by the screen width.
+     */
     private void drawTop(Canvas c) {
-        float th = Math.max(16f, H * 0.045f);
+        boolean tall = stageTop > 0;
+        float th = tall ? Math.max(16f, W * 0.042f) : Math.max(16f, H * 0.045f);
         tp.setTextSize(th);
         p.setShader(null);
-        p.setColor(0xAA0E1116);
-        c.drawRect(0, 0, W, th * 1.9f, p);
-        tp.setColor(0xFFFFFFFF);
-        tp.setTextAlign(Paint.Align.LEFT);
-        c.drawText(topLeft, th * 0.7f, th * 1.3f, tp);
-        tp.setTextAlign(Paint.Align.RIGHT);
-        tp.setColor(0xFFFFC93C);
-        c.drawText(topRight, W - th * 0.7f, th * 1.3f, tp);
-        if (preview != null) {
-            tp.setTextAlign(Paint.Align.CENTER);
-            tp.setColor(0xFFBFE3FF);
-            c.drawText(preview, W / 2f, th * 1.3f, tp);
+        String L = topLeft == null ? "" : topLeft, R = topRight == null ? "" : topRight;
+        float pad = th * 0.7f, dotW = camUsed ? th * 1.1f : 0, avail = W - 2 * pad;
+        float lw = tp.measureText(L), rw = tp.measureText(R), pw = preview == null ? 0 : tp.measureText(preview);
+        boolean one = lw + rw + (preview != null ? pw + th * 2 : 0) + th * 1.5f + dotW <= avail;
+        float row = th * 1.35f;
+        if (one) {
+            p.setColor(0xAA0E1116);
+            c.drawRect(0, 0, W, th * 1.9f, p);
+            tp.setColor(0xFFFFFFFF);
+            tp.setTextAlign(Paint.Align.LEFT);
+            c.drawText(L, pad, th * 1.3f, tp);
+            tp.setTextAlign(Paint.Align.RIGHT);
+            tp.setColor(0xFFFFC93C);
+            c.drawText(R, W - pad - dotW, th * 1.3f, tp);
+            if (preview != null) {
+                tp.setTextAlign(Paint.Align.CENTER);
+                tp.setColor(0xFFBFE3FF);
+                c.drawText(preview, W / 2f, th * 1.3f, tp);
+            }
+            if (camUsed) {
+                p.setColor(tipSeen ? 0xFF3DDC84 : 0x66FFFFFF);
+                c.drawCircle(W - pad - th * 0.4f, th * 0.95f, th * 0.28f, p);
+            }
+            return;
         }
+        boolean pvSame = preview != null && rw + pw + th * 1.5f <= avail;
+        int rows = 2 + (preview != null && !pvSame ? 1 : 0);
+        float barH = th * 0.45f + rows * row;
+        p.setColor(0xAA0E1116);
+        c.drawRect(0, 0, W, barH, p);
+        tp.setTextAlign(Paint.Align.LEFT);
+        float y = th * 0.25f + th * 1.05f;
+        tp.setColor(0xFFFFFFFF);
+        c.drawText(fit(L, avail - dotW), pad, y, tp);
         if (camUsed) {
-            // a dot that says the side camera sees the tape
             p.setColor(tipSeen ? 0xFF3DDC84 : 0x66FFFFFF);
-            c.drawCircle(W - th * 0.6f, th * 2.6f, th * 0.28f, p);
+            c.drawCircle(W - pad - th * 0.4f, y - th * 0.35f, th * 0.28f, p);
+        }
+        y += row;
+        tp.setColor(0xFFFFC93C);
+        c.drawText(fit(R, avail), pad, y, tp);
+        if (preview != null) {
+            tp.setColor(0xFFBFE3FF);
+            if (pvSame) {
+                tp.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(preview, W - pad, y, tp);
+            } else {
+                y += row;
+                c.drawText(fit(preview, avail), pad, y, tp);
+            }
         }
     }
 

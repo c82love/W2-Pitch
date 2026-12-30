@@ -145,6 +145,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         swFront = prefs.getBoolean("sw_front", false);
         camFps = prefs.getInt("batcam_fps", 30) >= 60 ? 60 : 30;
         refVideo = prefs.getBoolean("sw_ref_video", true);
+        flipLR = prefs.getBoolean("sw_flip", false);
         syncContactOnly = prefs.getBoolean("sw_sync_contact", false);
         tracker.wholeBat = wholeBat;
         if (prefs.contains("bat_cy")) tracker.setColor(prefs.getFloat("bat_cy", 0), prefs.getFloat("bat_cu", 0), prefs.getFloat("bat_cv", 0));
@@ -187,6 +188,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
             best = copyOf(today.get(0));
             shown = today.get(2);
+            fakeVid(shown);
             fakeRefs();
         }
         if (n.equals("compare_ref_empty")) {
@@ -210,6 +212,18 @@ public class SwingActivity extends Activity implements CameraController.Listener
             case "help": showHelp(); break;
             default: break;
         }
+    }
+
+    /** test build only: made-up camera pictures (plain shades) so the video-under-skeleton box can be looked at */
+    private static void fakeVid(SwingMath.Swing s) {
+        Bitmap[] v = new Bitmap[s.n()];
+        for (int i = 0; i < v.length; i++) {
+            Bitmap b = Bitmap.createBitmap(384, 216, Bitmap.Config.RGB_565);
+            new Canvas(b).drawColor(0xFF203040 + (i % 8) * 0x080808);
+            v[i] = b;
+        }
+        s.vid = v;
+        s.vidAspect = 384 / 216f;
     }
 
     /** test build only: two made-up references (no video, so the screen falls back to the skeleton) */
@@ -384,6 +398,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             tracker.anchorV = b[1];
         }
         pose.offer(image, camera.rot, ts);
+        keepPicture(image, camera.rot);
         setBatSearch();
         boolean took = tracker.process(image, ts);
         if (took) {
@@ -461,14 +476,16 @@ public class SwingActivity extends Activity implements CameraController.Listener
         float ay = Math.max(nz(b[SwingMath.LAN * 2 + 1]), nz(b[SwingMath.RAN * 2 + 1]));
         float ky = midOf(b, SwingMath.LKN, SwingMath.RKN, 1);
         boolean feetSeen = ay > 0;
-        boolean upright = feetSeen && sy < hy && hy < ay && (Float.isNaN(ky) || (ky > hy && ky < ay))
-                && (ky - hy > 0.06f * kidH || Float.isNaN(ky)); // knees well below the hips: not sitting
-        boolean feetOnLine = feetSeen && ay > A[2] - 0.18f && ay < A[2] + 0.15f;
-        boolean small = feetSeen && ay - sy <= 0.40f * kidH, big = feetSeen && ay - sy >= 1.4f * kidH;
+        // 1.4.7: looser, so a batter is picked up more easily (feet may be cut off at the bottom of the picture,
+        // the phone may stand a little nearer or farther than the guide); someone sitting still is left out
+        boolean upright = sy < hy && (!feetSeen || (hy < ay && (Float.isNaN(ky) || (ky > hy && ky < ay))
+                && (ky - hy > 0.06f * kidH || Float.isNaN(ky)))); // knees well below the hips: not sitting
+        boolean feetOnLine = !feetSeen || (ay > A[2] - 0.3f && ay < A[2] + 0.25f);
+        boolean small = feetSeen && ay - sy <= 0.30f * kidH, big = feetSeen && ay - sy >= 1.7f * kidH;
         boolean standing = inPlace && upright && feetOnLine && !small && !big;
         // 1.3.3: what is missing, in plain words, for the status line
         batterWhy = !seen ? "사람이 안 보여요" : !inPlace ? "회색 사람 안에 서 주세요"
-                : !feetSeen ? "발까지 보이게 서 주세요 (폰을 조금 뒤로)" : !upright ? "앉거나 숙이면 안 세요. 똑바로 서 주세요"
+                : !upright ? "앉거나 숙이면 안 세요. 똑바로 서 주세요"
                 : small ? "사람이 작게 보여요. 폰 쪽으로 조금 다가와요" : big ? "사람이 크게 보여요. 폰에서 조금 멀어져요"
                 : !feetOnLine ? "발을 회색 사람 발 높이에 맞춰 주세요" : "그대로 잠깐 서 있어요";
         if (!batterOn) {
@@ -492,8 +509,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
         }
         batterState = batterOn ? 3 : standing ? 3 : inPlace ? 2 : seen ? 1 : 0;
+        lastNear = near;
         return batterOn && near;
     }
+
+    /** 1.4.7: the last person seen stood near the batter's place */
+    private boolean lastNear;
 
     private static float nz(float v) {
         return Float.isNaN(v) ? -1 : v;
@@ -506,7 +527,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (screen != S_CAM) return;
         if (t0Nanos < 0) t0Nanos = t;
         float ts = (t - t0Nanos) / 1e9f;
-        if (!followBatter(body, ts)) return;
+        boolean follow = followBatter(body, ts);
+        if (!follow && !lastNear) return;
+        catcher.autoOn = follow;
         float[] p = new float[body.length];
         for (int i = 0; i < SwingMath.JOINTS; i++) {
             p[i * 2] = body[i * 2] * aspect;  // picture-height units
@@ -515,15 +538,141 @@ public class SwingActivity extends Activity implements CameraController.Listener
         float[] tip = null;
         if (tracker.hasColor() && Math.abs(tipAt - t) < 45_000_000L && !Float.isNaN(tipP)) tip = new float[]{tipP * aspect, tipQ};
         SwingMath.Swing s = catcher.add(ts, p, tip, rhb);
-        if (s != null) {
-            s.when = System.currentTimeMillis();
-            today.add(s);
-            saveToday();
-            shown = s;
-            toast("스윙을 찾았어요");
-            autoBack = camera.frontOpen();
-            autoLoops = 0;
-            show(S_REPLAY);
+        if (s != null) caught(s, "스윙을 찾았어요");
+    }
+
+    /** a swing to show: found by itself, or the last seconds asked for with '방금 것 보기' */
+    private void caught(SwingMath.Swing s, String msg) {
+        s.when = System.currentTimeMillis();
+        attachVideo(s);
+        today.add(s);
+        saveToday();
+        // 1.4.7: the pictures stay in memory for the last few swings only (the best one too)
+        int kept = 0;
+        for (int i = today.size() - 1; i >= 0; i--) {
+            SwingMath.Swing o = today.get(i);
+            if (o.vid == null) continue;
+            if (++kept > 3 && o != best) o.vid = null;
+        }
+        shown = s;
+        toast(msg);
+        autoBack = camera.frontOpen();
+        autoLoops = 0;
+        show(S_REPLAY);
+    }
+
+    /** 1.4.7: '방금 것 보기': the last seconds as a swing, even when it was not caught by itself */
+    private void showLastSeconds() {
+        SwingMath.Swing s = catcher.lastSeconds(rhb);
+        if (s == null) {
+            toast("방금 몇 초 동안 사람이 잘 안 보였어요. 회색 사람 안에 서서 다시 해 보세요");
+            return;
+        }
+        caught(s, "방금 휘두른 것을 보여 드려요");
+    }
+
+    // ---------------------------------------------------------------- 1.4.7: the camera pictures of the last seconds
+
+    private static final int VID_H = 216, VID_N = 110;
+    private final Bitmap[] vidRing = new Bitmap[VID_N];
+    private final long[] vidTs = new long[VID_N];
+    private int vidHead;
+    private long vidLastTs;
+    private int[] vidPx;
+    private final Object vidLock = new Object();
+
+    /** camera thread: a small upright copy of the picture (about 30 a second), for showing a caught swing on its video */
+    private void keepPicture(android.media.Image image, int rot) {
+        if (screen != S_CAM) return;
+        long ts = image.getTimestamp();
+        if (ts - vidLastTs < 30_000_000L && ts > vidLastTs) return;
+        try {
+            int iw = image.getWidth(), ih = image.getHeight();
+            boolean side = rot == 90 || rot == 270;
+            float asp = side ? ih / (float) iw : iw / (float) ih;
+            int oh = VID_H, ow = Math.max(2, Math.round(VID_H * asp));
+            android.media.Image.Plane[] pl = image.getPlanes();
+            java.nio.ByteBuffer Y = pl[0].getBuffer(), U = pl[1].getBuffer(), V = pl[2].getBuffer();
+            int ys = pl[0].getRowStride(), yp = pl[0].getPixelStride();
+            int us = pl[1].getRowStride(), up = pl[1].getPixelStride(), vs = pl[2].getRowStride(), vp = pl[2].getPixelStride();
+            if (vidPx == null || vidPx.length != ow * oh) vidPx = new int[ow * oh];
+            int[] px = vidPx;
+            for (int oy = 0; oy < oh; oy++) {
+                float q = (oy + 0.5f) / oh;
+                for (int ox = 0; ox < ow; ox++) {
+                    float pp = (ox + 0.5f) / ow, u, v;
+                    switch (rot) {
+                        case 90: u = q; v = 1 - pp; break;
+                        case 180: u = 1 - pp; v = 1 - q; break;
+                        case 270: u = 1 - q; v = pp; break;
+                        default: u = pp; v = q;
+                    }
+                    int x = Math.min(iw - 1, (int) (u * iw)), y = Math.min(ih - 1, (int) (v * ih));
+                    int yy = (Y.get(y * ys + x * yp) & 0xFF) - 16;
+                    int cx = x >> 1, cy = y >> 1;
+                    int uu = (U.get(cy * us + cx * up) & 0xFF) - 128, vv = (V.get(cy * vs + cx * vp) & 0xFF) - 128;
+                    int y1 = 1192 * Math.max(0, yy);
+                    int r = (y1 + 1634 * vv) >> 10, g = (y1 - 833 * vv - 400 * uu) >> 10, b = (y1 + 2066 * uu) >> 10;
+                    r = r < 0 ? 0 : r > 255 ? 255 : r;
+                    g = g < 0 ? 0 : g > 255 ? 255 : g;
+                    b = b < 0 ? 0 : b > 255 ? 255 : b;
+                    px[oy * ow + ox] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            synchronized (vidLock) {
+                Bitmap bm = vidRing[vidHead];
+                if (bm == null || bm.getWidth() != ow || bm.getHeight() != oh) {
+                    if (bm != null) bm.recycle();
+                    bm = Bitmap.createBitmap(ow, oh, Bitmap.Config.RGB_565);
+                    vidRing[vidHead] = bm;
+                }
+                bm.setPixels(px, 0, ow, 0, 0, ow, oh);
+                vidTs[vidHead] = ts;
+                vidHead = (vidHead + 1) % VID_N;
+            }
+            vidLastTs = ts;
+        } catch (Throwable ignored) {
+            // a picture that could not be read is simply not kept
+        }
+    }
+
+    /** main thread: copies of the kept pictures nearest to each moment of the swing */
+    private void attachVideo(SwingMath.Swing s) {
+        if (t0Nanos < 0 || s.n() == 0) return;
+        try {
+            Bitmap[] out = new Bitmap[s.n()];
+            java.util.HashMap<Integer, Bitmap> copies = new java.util.HashMap<Integer, Bitmap>();
+            int got = 0;
+            synchronized (vidLock) {
+                for (int i = 0; i < s.n(); i++) {
+                    long want = t0Nanos + (long) (s.t[i] * 1e9);
+                    int k = -1;
+                    long bestD = 45_000_000L;
+                    for (int j = 0; j < VID_N; j++) {
+                        if (vidRing[j] == null) continue;
+                        long d = Math.abs(vidTs[j] - want);
+                        if (d < bestD) {
+                            bestD = d;
+                            k = j;
+                        }
+                    }
+                    if (k >= 0) {
+                        Bitmap c = copies.get(k); // the same picture for two points is kept once
+                        if (c == null) {
+                            c = vidRing[k].copy(Bitmap.Config.RGB_565, false);
+                            copies.put(k, c);
+                        }
+                        out[i] = c;
+                        got++;
+                    }
+                }
+            }
+            if (got >= Math.max(3, s.n() / 3)) {
+                s.vid = out;
+                s.vidAspect = liveAspect;
+            }
+        } catch (Throwable e) {
+            s.vid = null;
         }
     }
 
@@ -671,8 +820,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (s != S_REPLAY) autoBack = false;
         screen = s;
         hideBars();
-        if (s != S_REF) dropRefFrames();
+        if (s != S_REF && s != S_COMPARE) dropRefFrames();
         else refBox = null;
+        ownBoxes.clear();
         holdAtT = Float.NaN;
         views.clear();
         seek = null;
@@ -997,7 +1147,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         bar.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(10));
         bar.setClickable(true);
         bar.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
-        TextView how = Ui.text(this, "회색 사람 그림에 몸을 맞춰 서서 준비 자세로 1초 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 오늘 한 스윙 " + today.size() + "번.",
+        TextView how = Ui.text(this, "회색 사람 그림 근처에 서서 준비 자세로 잠깐 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 안 뜨면 '방금 휘두른 것 보기'를 눌러요. 오늘 한 스윙 " + today.size() + "번.",
                 12, Ui.TEXT, false);
         if (land) {
             // lying down the words get what room is left and scroll if they need to
@@ -1023,18 +1173,28 @@ public class SwingActivity extends Activity implements CameraController.Listener
         });
         Button listB = Ui.secondary(this, "오늘 스윙 보기", v -> show(S_LIST));
         Button[] bs = {colorB, plateB, listB};
+        // 1.4.7: when a swing is not caught by itself, the last seconds can still be looked at
+        Button lastB = Ui.secondary(this, "▶ 방금 휘두른 것 보기", v -> showLastSeconds());
+        lastB.setTextColor(Ui.YELLOW);
+        lastB.setTextSize(land ? 13 : 14);
+        bar.addView(lastB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         if (land) {
-            for (int i = 0; i < bs.length; i++) {
-                bs[i].setTextSize(13);
-                bar.addView(bs[i], Ui.lpTop(-1, Ui.dp(Ui.H), i == 0 ? 8 : 6));
-            }
+            // 1.4.7: two of them share a row, so the words above keep their room
+            colorB.setTextSize(13);
+            bar.addView(colorB, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            LinearLayout r = new LinearLayout(this);
+            plateB.setTextSize(12);
+            listB.setTextSize(12);
+            r.addView(plateB, Ui.weight(1, 0));
+            r.addView(listB, Ui.weight(1, 6));
+            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         } else {
             LinearLayout r = new LinearLayout(this);
             for (int i = 0; i < bs.length; i++) {
                 bs[i].setTextSize(12);
                 r.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 6));
             }
-            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         }
         final int strip = Ui.dp(CAM_STRIP);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? strip : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
@@ -1357,11 +1517,20 @@ public class SwingActivity extends Activity implements CameraController.Listener
         LinearLayout left = Ui.vbox(this);
         FrameLayout box = new FrameLayout(this);
         box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
-        SwingView sv = new SwingView();
-        sv.add(s, s.ref ? Ui.GREEN : Ui.TEXT, true);
-        views.add(sv);
-        box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-        String lab = (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + " · " + speedName();
+        boolean onVid = hasVid(s) && refVideo;
+        if (onVid) {
+            // 1.4.7: the swing on its own camera pictures, the skeleton on top
+            OwnVidBox ob = new OwnVidBox(s, s, Ui.TEXT);
+            ownBoxes.add(ob);
+            views.add(ob.sv);
+            box.addView(ob, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            SwingView sv = new SwingView();
+            sv.add(s, s.ref ? Ui.GREEN : Ui.TEXT, true);
+            views.add(sv);
+            box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        }
+        String lab = (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + (onVid ? " · 영상 위에 뼈대" : "") + " · " + speedName();
         if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
         left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
@@ -1369,6 +1538,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
         LinearLayout right = Ui.vbox(this);
         right.addView(metrics(s, true));
+        if (hasVid(s)) {
+            LinearLayout vo = panel();
+            vo.addView(chips("보기", new String[]{"영상+뼈대", "뼈대만"}, refVideo ? 0 : 1, i -> {
+                refVideo = i == 0;
+                prefs.edit().putBoolean("sw_ref_video", refVideo).apply();
+                show(S_REPLAY);
+            }));
+            right.addView(vo, Ui.lpTop(-1, -2, 6));
+        } else if (!s.ref) {
+            right.addView(Ui.text(this, "이 스윙은 영상 장면이 없어서 뼈대만 보여요 (영상은 앱을 켠 동안 방금 스윙 몇 개만 남아요)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+        }
         right.addView(adjust(s), Ui.lpTop(-1, -2, 6));
         Button star = Ui.secondary(this, isBest(s) ? "⭐ 최고 스윙이에요" : "⭐ 최고 스윙으로 저장", v -> {
             if (s.ref) return;
@@ -1389,7 +1569,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     private static SwingMath.Swing copyOf(SwingMath.Swing s) {
         SwingMath.Swing o = SwingMath.fromLine(SwingMath.toLine(s));
-        return o == null ? s : o;
+        if (o == null) return s;
+        o.vid = s.vid; // 1.4.7: the pictures (memory only) go along
+        o.vidAspect = s.vidAspect;
+        return o;
     }
 
     private String speedName() {
@@ -1474,6 +1657,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     }
                 }
                 followRefVideo();
+                for (OwnVidBox ob : ownBoxes) ob.follow();
                 for (SwingView sv : views) sv.invalidate();
                 if (seek != null && tTo > tFrom) seek.setProgress(Math.round((tm - tFrom) / (tTo - tFrom) * 1000));
             }
@@ -1570,7 +1754,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         holdAtT = main.t[main.contact]; // playback rests a moment at the contact
         int mainColor = compareRef ? Ui.GREEN : Ui.YELLOW;
         String mainName = compareRef ? "기준 영상" : "최고 스윙";
-        String flip = main.rhb != rhb ? " (좌우 뒤집음)" : "";
+        String flip = flipped(main) ? " (좌우 뒤집음)" : "";
         LinearLayout left = Ui.vbox(this);
         if (overlayMode) {
             FrameLayout box = new FrameLayout(this);
@@ -1608,6 +1792,21 @@ public class SwingActivity extends Activity implements CameraController.Listener
             tm = -1;
             show(S_COMPARE);
         }));
+        if (main.rhb != rhb || other.rhb != rhb) {
+            opts.addView(chips("좌우", new String[]{"그대로", "뒤집기"}, flipLR ? 1 : 0, i -> {
+                flipLR = i == 1;
+                prefs.edit().putBoolean("sw_flip", flipLR).apply();
+                show(S_COMPARE);
+            }), Ui.lpTop(-1, -2, 6));
+        }
+        if (!overlayMode) {
+            opts.addView(chips("보기", new String[]{"영상+뼈대", "뼈대만"}, refVideo ? 0 : 1, i -> {
+                refVideo = i == 0;
+                if (refVideo) refVideoFailId = -1;
+                prefs.edit().putBoolean("sw_ref_video", refVideo).apply();
+                show(S_COMPARE);
+            }), Ui.lpTop(-1, -2, 6));
+        }
         right.addView(opts, Ui.lpTop(-1, -2, 6));
         LinearLayout r = new LinearLayout(this);
         r.addView(Ui.secondary(this, overlayMode ? "나란히 보기" : "겹쳐 보기", v -> {
@@ -1668,11 +1867,26 @@ public class SwingActivity extends Activity implements CameraController.Listener
         LinearLayout c = Ui.vbox(this);
         FrameLayout box = new FrameLayout(this);
         box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
-        SwingView sv = new SwingView();
-        if (s != main) sv.syncTo = main;
-        sv.add(s, color, s == main, color);
-        views.add(sv);
-        box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        RefEntry e = refSel;
+        boolean refVid = s.ref && s == ref && e != null && e.uri.length() > 0 && !Float.isNaN(e.aspect) && e.id != refVideoFailId;
+        if (refVideo && !flipped(s) && s == main && refVid) {
+            // 1.4.7: the reference video under its skeleton here too (it runs the playback clock)
+            RefVideoBox vb = new RefVideoBox(s, e.aspect);
+            views.add(vb.sv);
+            openRefVideo(vb, Uri.parse(e.uri));
+            box.addView(vb, new FrameLayout.LayoutParams(-1, -1));
+        } else if (refVideo && !flipped(s) && hasVid(s)) {
+            OwnVidBox ob = new OwnVidBox(s, main, color);
+            ownBoxes.add(ob);
+            views.add(ob.sv);
+            box.addView(ob, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            SwingView sv = new SwingView();
+            if (s != main) sv.syncTo = main;
+            sv.add(s, color, s == main, color);
+            views.add(sv);
+            box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        }
         c.addView(labeled(box, label, color), new LinearLayout.LayoutParams(-1, 0, 1));
         c.addView(metrics(s, true), Ui.lpTop(-1, -2, 4));
         return c;
@@ -1810,7 +2024,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         } else {
             startPlayback(ref);
             RefEntry e = refSel;
-            boolean flip = ref.rhb != rhb;
+            boolean flip = flipped(ref);
             boolean canVideo = e != null && e.uri.length() > 0 && !Float.isNaN(e.aspect) && e.id != refVideoFailId;
             View box;
             String label = "🎬 " + (e == null ? "기준 영상" : e.name);
@@ -1925,6 +2139,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private final List<RefEntry> refs = new ArrayList<RefEntry>();
     private RefEntry refSel;
     private boolean refVideo = true, syncContactOnly;
+    /** 1.4.7: a swing of the other hand is turned round to face the same way (off unless asked: it confused) */
+    private boolean flipLR;
+
+    private boolean flipped(SwingMath.Swing s) {
+        return flipLR && s.rhb != rhb;
+    }
     private long refVideoFailId = -1;
     private String refVideoMsg;
 
@@ -2066,6 +2286,74 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
     }
 
+    /** 1.4.7: the boxes showing a swing on its own camera pictures (updated from the tick) */
+    private final List<OwnVidBox> ownBoxes = new ArrayList<OwnVidBox>();
+
+    /** 1.4.7: a swing from this phone's camera on its own pictures, with its skeleton on top */
+    private final class OwnVidBox extends FrameLayout {
+        final FrameView fv;
+        final SwingView sv;
+        final SwingMath.Swing s, main;
+        final float[] crop;
+
+        /** main: the swing whose clock runs the playback (s itself, or the one it is compared with) */
+        OwnVidBox(SwingMath.Swing s, SwingMath.Swing main, int color) {
+            super(SwingActivity.this);
+            this.s = s;
+            this.main = main;
+            fv = new FrameView();
+            fv.showLoad = false;
+            addView(fv, new FrameLayout.LayoutParams(-1, -1));
+            sv = new SwingView();
+            sv.vid = true;
+            sv.add(s, color, true);
+            addView(sv, new FrameLayout.LayoutParams(-1, -1));
+            crop = cropOf(s, s.vidAspect);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            float W = r - l, H = b - t;
+            if (W <= 0 || H <= 0) return;
+            float cw = crop[2] - crop[0], ch = crop[3] - crop[1];
+            float k = Math.min(W / cw, H / ch);
+            float ox = (W - cw * k) / 2 - crop[0] * k, oy = (H - ch * k) / 2 - crop[1] * k;
+            fv.ox = ox;
+            fv.oy = oy;
+            fv.k = k;
+            sv.vox = ox;
+            sv.voy = oy;
+            sv.vk = k;
+            follow();
+        }
+
+        void follow() {
+            Bitmap[] v = s.vid;
+            if (v == null) return;
+            float t = main == null || main == s ? tm
+                    : syncContactOnly ? s.t[s.contact] + (tm - main.t[main.contact]) : SwingMath.syncTime(main, tm, s);
+            int i = nearestIndex(s, t), k = -1;
+            for (int d = 0; d < v.length && k < 0; d++) {
+                if (i - d >= 0 && v[i - d] != null) k = i - d;
+                else if (i + d < v.length && v[i + d] != null) k = i + d;
+            }
+            Bitmap b = k < 0 ? null : v[k];
+            float vt = k < 0 ? Float.NaN : s.t[k];
+            if (b != fv.bmp || !(vt == sv.vidT)) {
+                fv.bmp = b;
+                sv.vidT = vt;
+                fv.invalidate();
+                sv.invalidate();
+            }
+        }
+    }
+
+    /** 1.4.7: the swing's own camera pictures can be shown under it */
+    private static boolean hasVid(SwingMath.Swing s) {
+        return s != null && s.vid != null && !Float.isNaN(s.vidAspect) && s.vid.length == s.n();
+    }
+
     /** the part of the video the batter and bat move in, with some room around (video-height units) */
     private static float[] cropOf(SwingMath.Swing s, float aspect) {
         float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
@@ -2121,6 +2409,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private final class FrameView extends View {
         Bitmap bmp;
         float ox, oy, k = 1;
+        boolean showLoad = true;
         final Paint fp = new Paint(Paint.FILTER_BITMAP_FLAG);
         final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
         final android.graphics.Matrix m = new android.graphics.Matrix();
@@ -2141,7 +2430,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 c.drawBitmap(b, m, fp);
             }
             RefFrames rf = refFrames;
-            if (rf != null && !rf.done && rf.img != null)
+            if (showLoad && rf != null && !rf.done && rf.img != null)
                 c.drawText("영상 장면 불러오는 중 " + rf.loaded + "/" + rf.img.length, Ui.dp(10), getHeight() - Ui.dp(10), tp);
         }
     }
@@ -2191,7 +2480,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 nf.done = true;
                 ui.post(() -> {
                     if (refFrames != nf) return;
-                    if (nf.failed && screen == S_REF) refVideoFail();
+                    if (nf.failed && (screen == S_REF || screen == S_COMPARE)) refVideoFail();
                     else if (refBox != null) refBox.fv.invalidate();
                 });
             }
@@ -2203,7 +2492,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         refVideoFailId = refSel == null ? -1 : refSel.id;
         refVideoMsg = "원본 영상을 못 열어서 뼈대만 보여요 (옮기거나 지웠을 수 있어요)";
         ui.post(() -> {
-            if (screen == S_REF) show(S_REF);
+            if (screen == S_REF || screen == S_COMPARE) show(screen);
         });
     }
 
@@ -2216,7 +2505,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void followRefVideo() {
         RefVideoBox box = refBox;
         RefFrames rf = refFrames;
-        if (box == null || rf == null || rf.s != ref || screen != S_REF || ref == null || rf.img.length != ref.n()) return;
+        if (box == null || rf == null || rf.s != ref || (screen != S_REF && screen != S_COMPARE) || ref == null || rf.img.length != ref.n()) return;
         int i = nearestIndex(ref, tm);
         int k = -1; // while loading: the nearest picture already there, and its own skeleton
         for (int d = 0; d < rf.img.length && k < 0; d++) {
@@ -2636,7 +2925,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     SwingMath.Swing s = sw.get(i);
                     float ts = s == m ? now : syncContactOnly ? s.t[s.contact] + (now - m.t[m.contact]) : SwingMath.syncTime(m, now, s);
                     float[] fr = SwingMath.frameOf(s);
-                    drawOne(c, s, colors.get(i), trails.get(i), ts, fr[0], fr[1], ox, oy, scale / fr[2], scale, s.rhb != rhb, sw.size() > 1 && i > 0);
+                    drawOne(c, s, colors.get(i), trails.get(i), ts, fr[0], fr[1], ox, oy, scale / fr[2], scale, flipped(s), sw.size() > 1 && i > 0);
                 }
             }
             // where we are in the swing

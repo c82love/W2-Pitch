@@ -162,6 +162,23 @@ final class CameraController {
     private volatile int hsWantFps = 120;
     private final List<Range<Integer>> hsPlanRange = new ArrayList<Range<Integer>>();
     private int hsTry;
+    /**
+     * 1.4.7: the fast mode froze, would not start or was refused in this run of the app. Every later start
+     * (the zone screen, the judging screen, coming back from settings) then opens at normal speed at once,
+     * instead of trying the fast mode again and leaving the picture frozen for many seconds each time.
+     * Only '고속 다시 시도' (or turning the fast mode on again in the settings) clears it.
+     */
+    private static volatile boolean sHsGaveUp;
+    private static volatile String sHsGaveUpWhy;
+    /** 1.4.7: tries to open again after the camera would not open or was lost; full restarts after it got stuck */
+    private int openRetries, hardRestarts;
+    private volatile long startAt;
+
+    /** 1.4.7: try the fast mode again on the next start (the '고속 다시 시도' button, or the user turned it on) */
+    static void allowHighSpeedAgain() {
+        sHsGaveUp = false;
+        sHsGaveUpWhy = null;
+    }
     private final List<String> hsLog = new ArrayList<String>();
     private volatile String hsOkNote;
     private GlReader glReader;
@@ -383,10 +400,22 @@ final class CameraController {
         hsStallRetries = 0;
         fpsWindowStart = 0;
         // 1.4.3: every start tries the fast mode again, unless the phone itself refused every way last time
-        hsFailed = hsRefused;
+        hsFailed = hsRefused || sHsGaveUp;
         hsTry = 0;
         hsAllRefusals = true;
-        hsReason = hsRefused ? "폰이 고속 방법을 모두 거절했어요" : null;
+        hsReason = hsRefused ? "폰이 고속 방법을 모두 거절했어요" : sHsGaveUp ? "아까 고속이 안 돼서 보통 속도로 켰어요" : null;
+        openRetries = 0;
+        hardRestarts = 0;
+        startAt = SystemClock.uptimeMillis();
+        if (wantHighSpeed && sHsGaveUp) {
+            final String w = hsReason;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (running) listener.onHighSpeedFailed(w);
+                }
+            });
+        }
         bg = camThread();
         bg.post(new Runnable() {
             @Override
@@ -585,7 +614,7 @@ final class CameraController {
         if (op != null) op.release();
         if (hsGuardSet) setGuard(false);
         if (!running) return;
-        if (reopenTries++ < 1) {
+        if (reopenTries++ < 3) {
             if (hsActive) {
                 // the fast mode may be what upset the camera: the second try is at normal speed
                 // (1.4.3: for this time only; the next start tries the fast mode again)
@@ -600,7 +629,7 @@ final class CameraController {
                 public void run() {
                     if (running && gen == gg) open();
                 }
-            }, 800);
+            }, 800L * reopenTries);
         } else {
             fail(why + ". 홈으로 갔다가 다시 들어오거나, 안 되면 폰을 다시 켜 보세요");
         }
@@ -609,6 +638,8 @@ final class CameraController {
     /** Camera thread: go on at normal speed for this start, and tell the screen why. */
     private void normalNow(String why) {
         hsFailed = true;
+        sHsGaveUp = true;
+        sHsGaveUpWhy = why;
         final String w = why + thermalNote();
         hsReason = w;
         useHighSpeedSizes(false);
@@ -737,12 +768,70 @@ final class CameraController {
                 throw e;
             }
         } catch (CameraAccessException e) {
-            fail("카메라를 열지 못했어요");
+            retryOpen("카메라를 열지 못했어요");
         } catch (SecurityException e) {
             fail("카메라 권한이 필요해요");
         } catch (RuntimeException e) {
-            fail("카메라를 열지 못했어요");
+            retryOpen("카메라를 열지 못했어요");
         }
+    }
+
+    /**
+     * 1.4.7: the camera would not open (often: still let go by the screen before). Before, the picture
+     * stayed black until the app was closed; now it tries again a few times, at normal speed.
+     */
+    private void retryOpen(String why) {
+        opening = false;
+        if (!running) return;
+        if (openRetries++ < 3) {
+            if (wantHighSpeed && !hsFailed) {
+                hsAllRefusals = false;
+                normalNow("고속으로 카메라가 안 열렸어요");
+            }
+            fail(why + ". 다시 켜요");
+            final int gg = gen;
+            final Handler h = bg;
+            if (h != null) h.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (running && gen == gg) open();
+                }
+            }, 1000L * openRetries);
+        } else {
+            fail(why + ". 홈으로 갔다가 다시 들어오거나, 안 되면 폰을 다시 켜 보세요");
+        }
+    }
+
+    /**
+     * 1.4.7: the camera is stuck (opening, closing or setting up never finished, no frame for seconds):
+     * let go of everything and open it again from the start at normal speed, a few times at most.
+     */
+    private void hardRestart(String why) {
+        long now = SystemClock.uptimeMillis();
+        if (hardRestarts++ >= 3) {
+            startAt = sessionAt = now + 3_600_000L; // said once; quiet until the screen starts it again
+            fail("카메라가 계속 멈춰요. 홈으로 갔다가 다시 들어오거나, 안 되면 폰을 다시 켜 보세요");
+            return;
+        }
+        if (wantHighSpeed && !hsFailed) {
+            hsAllRefusals = false;
+            normalNow("고속 시작 중에 카메라가 멈췄어요");
+        }
+        if (recorder != null) endRecording(null);
+        closeAll();
+        final int g = ++gen;
+        startAt = now;
+        lastProgressAt = 0;
+        fail(why);
+        final Handler h = bg;
+        if (h == null) return;
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (running && gen == g) open();
+            }
+        }, 700L * hardRestarts);
+        h.postDelayed(new Watchdog(g), 1500);
     }
 
     private void fail(final String msg) {
@@ -812,11 +901,62 @@ final class CameraController {
             hsPlanRange.add(br.get(i));
             hsPlanMethod.add(M_GL);
         }
+        // 1.4.7: the way that worked last time goes first, alone: if it does not start now, normal speed at
+        // once (before, every way was tried again on each screen, 4 s each, with the picture frozen)
+        String good = goodPlan();
+        if (good != null) for (int i = 0; i < hsPlanSize.size(); i++) {
+            hsSize = hsPlanSize.get(i);
+            hsRange = hsPlanRange.get(i);
+            hsMethod = hsPlanMethod.get(i);
+            if (!good.equals(planName())) continue;
+            Size gs = hsSize;
+            Range<Integer> gr = hsRange;
+            int gm = hsMethod;
+            hsPlanSize.clear();
+            hsPlanRange.clear();
+            hsPlanMethod.clear();
+            hsPlanSize.add(gs);
+            hsPlanRange.add(gr);
+            hsPlanMethod.add(gm);
+            usingGoodPlan = true;
+            break;
+        }
         if (hsTry >= hsPlanSize.size()) hsTry = 0;
         if (!hsPlanSize.isEmpty()) {
             hsSize = hsPlanSize.get(hsTry);
             hsRange = hsPlanRange.get(hsTry);
             hsMethod = hsPlanMethod.get(hsTry);
+        }
+    }
+
+    private boolean usingGoodPlan;
+    private boolean goodSaved;
+
+    private String goodPlan() {
+        usingGoodPlan = false;
+        try {
+            return guardPrefs().getString("hs_good_" + hsWantFps, null);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void rememberGoodPlan() {
+        if (goodSaved) return;
+        goodSaved = true;
+        try {
+            guardPrefs().edit().putString("hs_good_" + hsWantFps, planName()).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** the remembered way did not start this time: next time every way is tried again */
+    private void forgetGoodPlan() {
+        if (!usingGoodPlan) return;
+        usingGoodPlan = false;
+        try {
+            guardPrefs().edit().remove("hs_good_" + hsWantFps).apply();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -925,6 +1065,7 @@ final class CameraController {
             return;
         }
         if (hsGuardSet) setGuard(false);
+        if (!why0.startsWith("고속 중에")) forgetGoodPlan(); // a stall after it ran is not the way's fault
         int n = hsPlanSize.size();
         String why;
         if (hsAllRefusals) {
@@ -1216,8 +1357,14 @@ final class CameraController {
         public void run() {
             if (!running || gen != g) return;
             camThread().postDelayed(this, 1500);
-            if (session == null || opening || closingSession != null) return;
             long now = SystemClock.uptimeMillis();
+            // 1.4.7: stuck before any picture came (the camera never opened, or setting up never finished)
+            long seen = Math.max(Math.max(lastProgressAt, sessionAt), startAt);
+            if ((session == null || opening || closingSession != null) && now - seen > 7000) {
+                hardRestart("카메라가 켜지지 않아서 처음부터 다시 켜요");
+                return;
+            }
+            if (session == null || opening || closingSession != null) return;
             long since = Math.max(lastProgressAt, sessionAt);
             if (hsActive && lastProgressAt < sessionAt) return; // starting: checkHighSpeedStart looks
             long limit = hsActive ? 2000 : 5000;
@@ -1253,8 +1400,7 @@ final class CameraController {
                     }
                 });
             } else {
-                sessionAt = now + 3_600_000L; // said once; quiet until it is set up again
-                fail("카메라 화면이 오지 않아요. 홈으로 갔다가 다시 들어와 보세요");
+                hardRestart("카메라 화면이 오지 않아서 처음부터 다시 켜요"); // 1.4.7 (was: only said so)
             }
         }
     }
@@ -1827,6 +1973,7 @@ final class CameraController {
             if (hsActive) {
                 hsOkNote = planName() + ": 켜짐";
                 hsReason = null;
+                rememberGoodPlan();
             }
             if (!hsActive && wantHighSpeed && hsFailed && hsOkNote == null)
                 hsOkNote = "보통 모드 " + (fpsRange == null || triedFallback ? "기본" : rangeName(fpsRange)) + "fps로 받는 중: 실제 " + Math.round(fps) + "fps";
