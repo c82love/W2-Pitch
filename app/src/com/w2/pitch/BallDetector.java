@@ -94,7 +94,7 @@ final class BallDetector {
      */
     static float BUSY_FRAC = 0.03f;
     static long BUSY_NS = 1_000_000_000L;
-    static int BUSY_LUMPS = 4, BUSY_AREA = 3;
+    static int BUSY_AREA = 3;
     /** Slowest pitch, in zone sizes per second, for strict / normal / lenient (0.8.0 test: arm 2~4, ball 9+). */
     static float[] MIN_SPEED = {4.5f, 3.5f, 2.5f};
     /** How much bigger the ball may grow before it counts as one coming back (strict / normal / lenient). */

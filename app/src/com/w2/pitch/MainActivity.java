@@ -125,8 +125,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private Button colorBtn;
     private TextView ignoreStatus;
     private Button ignoreClearBtn;
-    private Button entryBtn;
-    private static final String[] ENTRY_NAMES = {"아래", "위", "왼쪽", "오른쪽"};
 
     // camera moved notice
     private LinearLayout movedPanel;
@@ -1491,15 +1489,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return v;
     }
 
-    /** a small one-line button for the start screen's rows */
-    private void compact(Button b) {
-        b.setTextSize(13);
-        b.setAllCaps(false);
-        b.setSingleLine(true);
-        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        b.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
-    }
-
     /** credits for what the app uses (also opened from the batting pitcher setup) */
     static void showCredits(android.app.Activity a) {
         new android.app.AlertDialog.Builder(a)
@@ -1524,27 +1513,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     public void onUpdateStatus(String status) {
         updateStatus = status;
         if (versionView != null) versionView.setText(versionLine());
-    }
-
-    private View camCard(final String id, String label, String desc) {
-        boolean on = id.equals(cam);
-        LinearLayout c = Ui.vbox(this);
-        c.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
-        c.setBackground(Ui.ripple(Ui.round(on ? Ui.CARD_ON : Ui.PANEL, on ? Ui.YELLOW : Ui.BORDER, 14, 2)));
-        c.addView(Ui.text(this, label, 15, Ui.TEXT, true));
-        c.addView(Ui.text(this, desc, 12, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
-        c.setClickable(true);
-        c.setContentDescription(label + (on ? ", 선택됨" : ""));
-        c.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                cam = id;
-                prefs.edit().putString("cam", cam).apply();
-                loadZone();
-                showStart();
-            }
-        });
-        return c;
     }
 
     /** 1.4.2: a whole screen that scrolls and keeps its place when drawn again after a button press */
@@ -1574,7 +1542,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
         Ui.tidy(v);
         keepAwake();
-        updateNav();
     }
 
     // the screen must never go dark while the app is open (0.7.2 test: it did). Set it three ways,
@@ -2646,7 +2613,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (auxMode) overlay.plateCam = -1; // the side camera has its own guide lines
         updateGuideSensor();
         applyCalUi();
-        updateNav();
         updateTopButtons();
         updateChip();
         if (live) refreshLive();
@@ -3272,11 +3238,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         pushGate();
     }
 
-    private String optionsSummary() {
-        return (gateOn ? "입구 띠 켬" : "입구 띠 끔") + " · " + (watchAll ? "화면 전체" : "존 주변") + " · " + (judgeCross ? "네모 지날 때" : "잡은 자리")
-                + " · " + LEVEL_NAMES[level] + " · " + (buttonMode ? "버튼 후 4초" : "자동") + (auxOn ? " · 보조 카메라" : "");
-    }
-
     /** 1.4.3: in a few words: is a side phone set up (it has linked once), and is it linked now */
     private String auxStatus() {
         boolean conn = remote != null && remote.auxConnected();
@@ -3830,10 +3791,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             ignoreClearBtn.setEnabled(n > 0);
             ignoreClearBtn.setAlpha(n > 0 ? 1f : 0.4f);
         }
-    }
-
-    private void updateEntryUi() {
-        if (entryBtn != null) entryBtn.setText("공 들어오는 쪽: " + ENTRY_NAMES[entrySide()] + " (바꾸기)");
     }
 
     @Override
@@ -5240,11 +5197,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     // ---------------------------------------------------------------- 0.8.5: moving between screens, zone from the remote, upside down
 
-    static final String[] NAV_NAMES = {"처음", "존 맞추기", "판정"};
-    private Button[] navBtns;
-    // 1.0.0: the row of screen buttons at the very bottom (where the phone's own buttons are)
     private FrameLayout outer;
-    private LinearLayout navBar;
     private int insetL, insetR, insetB;
     private boolean flip180;
     /** Between onResume and onPause: the camera and sensors run only then. */
@@ -5275,85 +5228,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
-    private void updateNav() {
-        if (navBtns == null) return;
-        layoutBars();
-        int cur = screen == SCR_ZONE ? 1 : screen == SCR_LIVE ? 2 : 0;
-        for (int i = 0; i < 3; i++) {
-            boolean on = i == cur;
-            navBtns[i].setText(i == 2 && auxMode ? "보조 시작" : NAV_NAMES[i]);
-            navBtns[i].setTextColor(on ? Ui.DARK_TEXT : Ui.TEXT);
-            navBtns[i].setBackground(Ui.round(on ? Ui.YELLOW : 0xE61E2530, on ? Ui.YELLOW : Ui.LINE, 10, 1));
-            navBtns[i].setContentDescription((on ? "지금 화면: " : "") + navBtns[i].getText());
-        }
-    }
-
-    /** The bottom row: 처음 / 존 맞추기 / 판정, the same on the start screen and the camera screens. */
-    private void buildNavBar() {
-        navBar = new LinearLayout(this);
-        navBar.setOrientation(LinearLayout.HORIZONTAL);
-        navBar.setGravity(Gravity.CENTER);
-        navBar.setBackgroundColor(Ui.BG);
-        navBtns = new Button[3];
-        for (int i = 0; i < 3; i++) {
-            final int k = i;
-            navBtns[i] = Ui.secondary(this, NAV_NAMES[i], new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    navTo(k);
-                }
-            });
-            navBtns[i].setTextSize(13);
-            navBtns[i].setPadding(Ui.dp(6), 0, Ui.dp(6), 0);
-            navBtns[i].setMinHeight(0);
-            navBtns[i].setMinimumHeight(0);
-            Ui.fitLine(navBtns[i]);
-            LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(Ui.dp(104), -1);
-            nl.leftMargin = nl.rightMargin = Ui.dp(4);
-            nl.topMargin = nl.bottomMargin = Ui.dp(3);
-            navBar.addView(navBtns[i], nl);
-        }
-        outer.addView(navBar, new FrameLayout.LayoutParams(-1, Ui.dp(46), Gravity.BOTTOM));
-    }
-
-    /** Shown on the start screen and the camera screens (not while the glove height is being set). */
-    private boolean navWanted() {
-        return (screen == SCR_START || isCamScreen()) && calStep == 0 && viewer == null;
-    }
-
-    /** The content keeps the room above the bottom row; the row sits in the phone's button strip. */
+    /** The content stops above the phone's own buttons (the window insets). */
     private void layoutBars() {
         if (root == null) return;
-        if (navBar == null) {
-            // the window already stops above the phone's own buttons
-            FrameLayout.LayoutParams rp = (FrameLayout.LayoutParams) root.getLayoutParams();
-            if (rp != null && (rp.leftMargin != insetL || rp.rightMargin != insetR || rp.bottomMargin != insetB)) {
-                rp.leftMargin = insetL;
-                rp.rightMargin = insetR;
-                rp.bottomMargin = insetB;
-                root.setLayoutParams(rp);
-            }
-            return;
-        }
-        boolean show = navWanted();
-        int band = Math.max(insetB, Ui.dp(46));
         FrameLayout.LayoutParams rp = (FrameLayout.LayoutParams) root.getLayoutParams();
-        int bottom = show ? band : insetB;
-        if (rp.leftMargin != insetL || rp.rightMargin != insetR || rp.bottomMargin != bottom) {
+        if (rp != null && (rp.leftMargin != insetL || rp.rightMargin != insetR || rp.bottomMargin != insetB)) {
             rp.leftMargin = insetL;
             rp.rightMargin = insetR;
-            rp.bottomMargin = bottom;
+            rp.bottomMargin = insetB;
             root.setLayoutParams(rp);
         }
-        FrameLayout.LayoutParams np = (FrameLayout.LayoutParams) navBar.getLayoutParams();
-        if (np.height != band || np.leftMargin != insetL || np.rightMargin != insetR) {
-            np.height = band;
-            np.leftMargin = insetL;
-            np.rightMargin = insetR;
-            navBar.setLayoutParams(np);
-        }
-        navBar.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) navBar.bringToFront();
     }
 
     /** 1.0.0: batting practice runs in its own screen; this phone's little server stops so that one can start. */
@@ -6046,8 +5930,4 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
-    @SuppressWarnings("unused")
-    private static void removeFromParent(View v) {
-        if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
-    }
 }

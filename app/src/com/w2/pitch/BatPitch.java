@@ -12,7 +12,6 @@ import java.util.Random;
 final class BatPitch {
     static final int FAST = 0, CURVE = 1, CHANGE = 2, SLIDER = 3;
     static final String[] NAMES = {"직구", "커브", "체인지업", "슬라이더"};
-    static final String[] SHORT = {"직", "커", "체", "슬"};
     /** speed of each kind against the fastball */
     static final float[] SPEED_MUL = {1f, 0.80f, 0.84f, 0.90f};
 

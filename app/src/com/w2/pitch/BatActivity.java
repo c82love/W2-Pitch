@@ -965,16 +965,6 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "판정 단어 · 효과음", "하나마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.");
     }
 
-    private View orderButton() {
-        Button b = Ui.secondary(this, orderText(maker.order), click(new Runnable() {
-            public void run() {
-                editOrder();
-            }
-        }));
-        b.setTextSize(13);
-        return b;
-    }
-
     private void editOrder() {
         final List<Integer> seq = new ArrayList<Integer>();
         for (int k : maker.order) seq.add(k);
