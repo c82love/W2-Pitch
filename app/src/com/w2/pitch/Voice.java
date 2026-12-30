@@ -24,8 +24,9 @@ import java.util.Locale;
  * 1.2.3: the calls and sound effects, each of which can be swapped for the user's own sound.
  * <p>
  * A word plays the user's own file (recorded in the app or picked from the phone) when there is one,
- * otherwise the phone's voice (TTS) reads it. Mitt and bat sounds are made in code (no sound files
- * from anywhere else); the crowd has no sound of its own until the user gives it one.
+ * otherwise the phone's voice (TTS) reads it. 1.4.0: mitt and bat sounds are real recordings from Kenney's
+ * "Impact Sounds" (CC0, free for any use, listed in the help and README), in assets/sfx; the crowd is a
+ * cheer the app's makers generated themselves (no recording from anywhere else). Any of them can be swapped.
  * <p>
  * The user's files are kept only inside the app on the phone (files/voice/), never in the repository
  * or the app package.
@@ -57,7 +58,7 @@ final class Voice {
     private TextToSpeech tts;
     private boolean ttsReady;
     private MediaPlayer wordPlayer, fxPlayer;
-    private AudioTrack mitt, bat;
+    private AudioTrack mitt, bat, crowd;
     private int gen;
     private MediaRecorder rec;
     private File recTmp;
@@ -252,7 +253,7 @@ final class Voice {
     // ---------------------------------------------------------------- sound effects
 
     /** Plays a sound effect: the user's file, or the app's own mitt / bat sound. False if it has none. */
-    boolean fx(String key) {
+    boolean fx(String key, float vol) {
         if (has(key)) {
             try {
                 if (fxPlayer != null) fxPlayer.release();
@@ -260,6 +261,7 @@ final class Voice {
                 mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                 mp.setDataSource(file(key).getPath());
                 mp.prepare();
+                mp.setVolume(vol, vol);
                 mp.start();
                 fxPlayer = mp;
                 final MediaPlayer started = mp;
@@ -281,25 +283,69 @@ final class Voice {
             }
         }
         if (FX_MITT.equals(key)) {
-            if (mitt == null) mitt = track(synthMitt());
-            return replay(mitt);
+            if (mitt == null) mitt = asset("sfx/mitt.wav", false);
+            return replay(mitt, vol);
         }
         if (FX_BAT.equals(key)) {
-            if (bat == null) bat = track(synthBat());
-            return replay(bat);
+            if (bat == null) bat = asset("sfx/bat.wav", false);
+            return replay(bat, vol);
+        }
+        if (FX_CROWD.equals(key)) {
+            if (crowd == null) crowd = asset("sfx/crowd.wav", true);
+            return replay(crowd, vol);
         }
         return false;
     }
 
+    /** 1.4.0: the app's own sound from assets (16-bit PCM WAV); the old made-in-code sound if it can't be read. */
+    private AudioTrack asset(String name, boolean isCrowd) {
+        try {
+            InputStream in = ctx.getAssets().open(name);
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int k;
+            while ((k = in.read(b)) > 0) bo.write(b, 0, k);
+            in.close();
+            byte[] d = bo.toByteArray();
+            int rate = RATE, pos = 12, dataAt = -1, dataLen = 0, ch = 1, bits = 16;
+            while (pos + 8 <= d.length) {
+                String id = new String(d, pos, 4, "US-ASCII");
+                int len = (d[pos + 4] & 255) | (d[pos + 5] & 255) << 8 | (d[pos + 6] & 255) << 16 | (d[pos + 7] & 255) << 24;
+                if ("fmt ".equals(id)) {
+                    ch = (d[pos + 10] & 255) | (d[pos + 11] & 255) << 8;
+                    rate = (d[pos + 12] & 255) | (d[pos + 13] & 255) << 8 | (d[pos + 14] & 255) << 16 | (d[pos + 15] & 255) << 24;
+                    bits = (d[pos + 22] & 255) | (d[pos + 23] & 255) << 8;
+                } else if ("data".equals(id)) {
+                    dataAt = pos + 8;
+                    dataLen = Math.min(len, d.length - dataAt);
+                    break;
+                }
+                pos += 8 + len + (len & 1);
+            }
+            if (dataAt < 0 || bits != 16 || ch != 1) throw new java.io.IOException("not mono 16-bit");
+            short[] pcm = new short[dataLen / 2];
+            for (int i = 0; i < pcm.length; i++) pcm[i] = (short) ((d[dataAt + 2 * i] & 255) | d[dataAt + 2 * i + 1] << 8);
+            return track(pcm, rate);
+        } catch (Exception e) {
+            if (isCrowd) return null;
+            return track(name.contains("mitt") ? synthMitt() : synthBat(), RATE);
+        }
+    }
+
+    /** 1.4.0: a sound effect at a share of full volume (the crowd is softer for a hit than a home run). */
+    boolean fx(String key) {
+        return fx(key, 1f);
+    }
+
     private static final int RATE = 44100;
 
-    private static AudioTrack track(short[] pcm) {
+    private static AudioTrack track(short[] pcm, int rate) {
         try {
             AudioTrack t = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_GAME)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
+                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                     .setBufferSizeInBytes(pcm.length * 2)
@@ -312,10 +358,11 @@ final class Voice {
         }
     }
 
-    private static boolean replay(AudioTrack t) {
+    private static boolean replay(AudioTrack t, float vol) {
         if (t == null) return false;
         try {
             t.stop();
+            t.setVolume(Math.max(0f, Math.min(1f, vol)));
             t.reloadStaticData();
             t.play();
             return true;
@@ -530,7 +577,8 @@ final class Voice {
         fxPlayer = null;
         if (mitt != null) mitt.release();
         if (bat != null) bat.release();
-        mitt = bat = null;
+        if (crowd != null) crowd.release();
+        mitt = bat = crowd = null;
         if (tts != null) tts.shutdown();
         tts = null;
         ttsReady = false;

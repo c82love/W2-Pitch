@@ -50,6 +50,14 @@
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
 
+        <!-- 1.4.0: pitching distance with ARCore (optional: phones without it type the distance in) -->
+        <activity
+            android:name=".MeasureActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+
         <provider
             android:name=".ApkProvider"
             android:authorities="com.w2.pitch.apk"

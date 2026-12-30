@@ -192,6 +192,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         auxOn = prefs.getBoolean("auxOn", false);
         hs120 = prefs.getBoolean("hs120", false);
         hsFps = prefs.getInt("hs_fps", 120) == 240 ? 240 : 120;
+        loadSpeedPrefs();
         applyOrientation();
         detector.debugOn = debugOn;
         applyOptions();
@@ -1071,6 +1072,42 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     setCalOn(i == 1);
                 }
             }, calB));
+            // 1.4.0: pitch speed
+            cells.add(optCell("속도 표시", new String[]{"끔", "켬"}, new Opt() {
+                public int get() {
+                    return speedOn ? 1 : 0;
+                }
+
+                public void set(int i) {
+                    speedOn = i == 1;
+                    prefs.edit().putBoolean("speed_on", speedOn).apply();
+                    applySpeed();
+                    refreshOptions();
+                    if (speedOn && !hs120)
+                        Toast.makeText(MainActivity.this, "속도는 고급 탭 '카메라 속도'를 120fps로 했을 때만 재요", Toast.LENGTH_LONG).show();
+                }
+            }));
+            final Button distB = Ui.cellButton(this, "", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    editPitchDist();
+                }
+            });
+            distB.setContentDescription("투구 거리 직접 넣기");
+            Button measB = Ui.cellButton(this, "거리 재기", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    startMeasure();
+                }
+            });
+            Runnable dr = new Runnable() {
+                public void run() {
+                    distB.setText(fmtDist(pitchDist) + " m");
+                }
+            };
+            optRefresh.add(dr);
+            dr.run();
+            cells.add(Ui.cell(this, "투구 거리", distB, measB));
         } else {
             cells.add(optCell("입구 띠", new String[]{"켬", "끔"}, new Opt() {
                 public int get() {
@@ -1157,6 +1194,58 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 public void set(int i) {
                     setDebug(i == 1);
                     refreshOptions();
+                }
+            }));
+            // 1.4.0: pitch speed details
+            cells.add(optCell("속도 단위", new String[]{"km/h", "mph"}, new Opt() {
+                public int get() {
+                    return speedUnit;
+                }
+
+                public void set(int i) {
+                    setSpeedPref("speed_unit", i);
+                }
+            }));
+            cells.add(optCell("속도 시작 기준", new String[]{"공이 처음 보일 때", "투수 팔 동작"}, new Opt() {
+                public int get() {
+                    return speedStart;
+                }
+
+                public void set(int i) {
+                    setSpeedPref("speed_start", i);
+                }
+            }));
+            final Button corrV = Ui.cellButton(this, "", null);
+            corrV.setClickable(false);
+            Button corrM = Ui.cellButton(this, "－", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setSpeedPref("speed_corr", Math.max(-30, speedCorr - 2));
+                }
+            });
+            corrM.setContentDescription("속도 보정 줄이기");
+            Button corrP = Ui.cellButton(this, "＋", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setSpeedPref("speed_corr", Math.min(30, speedCorr + 2));
+                }
+            });
+            corrP.setContentDescription("속도 보정 늘리기");
+            Runnable cr = new Runnable() {
+                public void run() {
+                    corrV.setText(speedCorr == 0 ? "보정 없음" : (speedCorr > 0 ? "+" : "") + speedCorr + "%");
+                }
+            };
+            optRefresh.add(cr);
+            cr.run();
+            cells.add(Ui.cell(this, "속도 보정", corrM, corrV, corrP));
+            cells.add(optCell("속도를 못 잴 때", new String[]{"— 표시", "숨기기"}, new Opt() {
+                public int get() {
+                    return speedNone;
+                }
+
+                public void set(int i) {
+                    setSpeedPref("speed_none", i);
                 }
             }));
             for (int i = 0; i < cells.size(); i++) wide.add(false);
@@ -1286,6 +1375,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요.",
                 "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
                 "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
+                "속도 표시", "켜면 판정 화면 점수판 옆에 방금 공의 속도가 나와요. 재미로 보는 대략의 값이에요 (보통 ±5km/h쯤 틀려요). 고급 탭 '카메라 속도'가 120fps일 때만 재고, 처리한 장수가 1초에 100장보다 적었던 공은 '—'로 둬요. 판정에는 아무 영향이 없어요.",
+                "투구 거리 · 거리 재기", "투수가 공을 놓는 곳부터 홈플레이트 앞까지의 거리예요 (기본 4.5m). 숫자를 눌러 직접 넣거나, '거리 재기'로 폰 카메라(AR)를 써서 바닥의 두 곳을 눌러 잴 수 있어요. AR을 못 쓰는 폰은 줄자로 잰 값을 넣어 주세요.",
                 "#고급", "",
                 "입구 띠", "켜면 초록 띠에서 나타난 것만 공으로 봐요.",
                 "지켜보는 범위", "존 주변(기본) 또는 화면 전체. 화면 전체는 사람이 움직이면 헛판정이 늘 수 있어요.",
@@ -1295,8 +1386,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "존 자동 그리기", "포수 얼굴 위치로 존을 먼저 그려요.",
                 "화면 180도", "폰을 거꾸로 붙였을 때 켜요.",
                 "공 들어오는 쪽", "이쪽에서 존까지 날아온 공만 판정해요.",
+                "속도 단위", "km/h 또는 mph.",
+                "속도 시작 기준", "'공이 처음 보일 때'는 판정이 끝난 뒤 지난 장면을 거꾸로 따라가 공이 손을 떠나 처음 보인 때부터 재요. '투수 팔 동작'은 사람 인식으로 투수 손목이 가장 빨리 움직인 때부터 재요 (투수 몸이 화면에 다 보여야 해요).",
+                "속도 보정", "늘 조금 빠르거나 느리게 나오면 2%씩 맞춰요.",
+                "속도를 못 잴 때", "'— 표시' 또는 아예 숨기기.",
                 "#음성", "",
-                "판정 단어 · 효과음", "하나마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.");
+                "판정 단어 · 효과음", "하나마다 ▶ 듣기, 녹음(최대 5초), 파일 변경, 기본으로가 있어요. 넣은 소리는 이 폰 안에만 저장돼요.",
+                "기본 소리 출처", "배트·미트 소리는 Kenney의 Impact Sounds(CC0, 누구나 무료로 쓸 수 있음)예요. 관중 함성은 이 앱에서 직접 만든 소리예요. 모두 내 파일로 바꿀 수 있어요.",
+                "거리 재기", "Google ARCore(무료)를 써요. 폰에 'Google Play 서비스(AR)'가 없으면 설치나 업데이트를 물어볼 수 있어요.");
     }
 
     /** 1.3.5: what fast camera modes this phone gives the app, and how the 120fps request went. */
@@ -1522,6 +1619,34 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         cards.addView(Ui.row(this, 8, statCard("던진 공", String.valueOf(total), Ui.TEXT),
                 statCard("스트 비율", ratio, Ui.YELLOW), statCard("삼진", String.valueOf(k), Ui.RED),
                 statCard("볼넷", String.valueOf(bb), Ui.GREEN)));
+        // 1.4.0: rough speeds of today's pitches
+        float[] spd = speedStats(game.all);
+        if (spd != null) {
+            cards.addView(Ui.text(this, "속도 (대략)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+            cards.addView(Ui.row(this, 8, statCard("평균", speedText(spd[1], true), Ui.YELLOW),
+                    statCard("최고", speedText(spd[2], true), Ui.YELLOW),
+                    statCard("잰 공", (int) spd[0] + "개", Ui.TEXT)), Ui.lpTop(-1, -2, 6));
+            SpannableStringBuilder per = new SpannableStringBuilder();
+            for (int g = 1; g <= games; g++) {
+                List<Game.Pitch> ps = game.ofGame(g);
+                boolean any = false;
+                for (Game.Pitch p : ps) if (!Float.isNaN(p.kmh)) any = true;
+                if (!any) continue;
+                if (per.length() > 0) per.append("\n");
+                int st = per.length();
+                per.append(g + "경기  ");
+                per.setSpan(new ForegroundColorSpan(Ui.SUB), st, per.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                int i = 0;
+                for (Game.Pitch p : ps) {
+                    i++;
+                    if (Float.isNaN(p.nx)) continue;
+                    per.append(i + "구 " + (Float.isNaN(p.kmh) ? "—" : speedText(p.kmh, false)) + "  ");
+                }
+            }
+            TextView pt = Ui.text(this, "", 12, Ui.SUB2, false);
+            pt.setText(per);
+            cards.addView(pt, Ui.lpTop(-1, -2, 6));
+        }
         cards.addView(Ui.text(this, "타석 결과", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         if (gameRows.getChildCount() == 0) {
             cards.addView(Ui.text(this, "아직 던진 공이 없어요", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
@@ -1859,6 +1984,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_MEASURE) {
+            if (resultCode == RESULT_OK && data != null) {
+                float m = data.getFloatExtra(MeasureActivity.EXTRA_METERS, Float.NaN);
+                if (!Float.isNaN(m)) {
+                    setPitchDist(m);
+                    Toast.makeText(this, "투구 거리를 " + fmtDist(pitchDist) + "m로 맞췄어요", Toast.LENGTH_LONG).show();
+                }
+            }
+            return;
+        }
         VoicePanel.onResult(this, requestCode, resultCode, data);
     }
 
@@ -2770,6 +2905,179 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         detector.judgeCross = judgeCross;
         detector.watchAll = watchAll;
         pushGate();
+        applySpeed();
+    }
+
+    // ---------------------------------------------------------------- 1.4.0: pitch speed
+
+    static final int REQ_MEASURE = 41;
+    private boolean speedOn;
+    private float pitchDist = 4.5f;
+    private int speedUnit, speedStart, speedCorr, speedNone;
+    private SpeedMeter speedMeter;
+    /** the last pitch's speed (km/h, NaN = could not measure) */
+    private float lastKmh = Float.NaN;
+    /** UI thread: the speed of the pitch just detected, for the next addPitch */
+    private float nextKmh = Float.NaN;
+    private TextView speedBig;
+
+    private void loadSpeedPrefs() {
+        speedOn = prefs.getBoolean("speed_on", false);
+        pitchDist = prefs.getFloat("pitch_dist", 4.5f);
+        speedUnit = prefs.getInt("speed_unit", 0);
+        speedStart = prefs.getInt("speed_start", 0);
+        speedCorr = prefs.getInt("speed_corr", 0);
+        speedNone = prefs.getInt("speed_none", 0);
+    }
+
+    private void applySpeed() {
+        if (speedOn && !auxMode) {
+            if (speedMeter == null) speedMeter = new SpeedMeter();
+            speedMeter.startMode = speedStart;
+            speedMeter.rotation = camera == null ? 90 : camera.rot;
+            detector.speed = speedMeter;
+        } else {
+            detector.speed = null;
+            if (speedMeter != null) {
+                final SpeedMeter old = speedMeter;
+                speedMeter = null;
+                // the camera thread may still be using it for a moment
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        old.close();
+                    }
+                }, 500);
+            }
+        }
+    }
+
+    private void setSpeedPref(String key, int v) {
+        prefs.edit().putInt(key, v).apply();
+        loadSpeedPrefs();
+        applySpeed();
+        refreshOptions();
+        refreshLive();
+    }
+
+    /** km/h in the unit the user picked, as text ("62km/h", "39mph"), or the '—' / "" when there is none. */
+    private String speedText(float kmh, boolean withUnit) {
+        if (Float.isNaN(kmh)) return speedNone == 0 ? "—" : "";
+        int v = Math.round(speedUnit == 1 ? kmh / 1.609344f : kmh);
+        return withUnit ? v + (speedUnit == 1 ? "mph" : "km/h") : String.valueOf(v);
+    }
+
+    private String unitName() {
+        return speedUnit == 1 ? "mph" : "km/h";
+    }
+
+    /** Camera thread, right after a call: the speed from the flight the detector timed, or NaN. */
+    private float flightKmh() {
+        if (!speedOn || detector.speed == null) return Float.NaN;
+        long st = detector.lastFlightStart, en = detector.lastFlightEnd;
+        float fps = detector.lastFlightFps;
+        if (st <= 0 || en <= st) return Float.NaN;
+        // too few pictures: the time is too rough to mean anything
+        if (fps < 100f) return Float.NaN;
+        float secs = (en - st) / 1e9f;
+        if (secs < 0.06f || secs > 2.5f) return Float.NaN;
+        float kmh = pitchDist / secs * 3.6f * (1f + speedCorr / 100f);
+        if (kmh < 8f || kmh > 180f) return Float.NaN;
+        return kmh;
+    }
+
+    private void editPitchDist() {
+        final android.widget.EditText e = new android.widget.EditText(this);
+        e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        e.setText(fmtDist(pitchDist));
+        e.setSelectAllOnFocus(true);
+        e.setTextColor(Ui.TEXT);
+        LinearLayout box = Ui.vbox(this);
+        box.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), 0);
+        box.addView(Ui.text(this, "투수가 공을 놓는 곳부터 홈플레이트 앞까지 (m)", 13, Ui.SUB2, false));
+        box.addView(e, Ui.lpTop(-1, -2, 6));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("투구 거리")
+                .setView(box)
+                .setPositiveButton("저장", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        try {
+                            setPitchDist(Float.parseFloat(e.getText().toString().trim().replace(',', '.')));
+                        } catch (NumberFormatException ex) {
+                            Toast.makeText(MainActivity.this, "숫자로 넣어 주세요 (예: 4.5)", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private void setPitchDist(float m) {
+        if (Float.isNaN(m) || m < 1f || m > 25f) {
+            Toast.makeText(this, "1m에서 25m 사이로 넣어 주세요", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pitchDist = Math.round(m * 100f) / 100f;
+        prefs.edit().putFloat("pitch_dist", pitchDist).apply();
+        refreshOptions();
+    }
+
+    static String fmtDist(float m) {
+        float r = Math.round(m * 100f) / 100f;
+        if (r == Math.round(r * 10f) / 10f) return String.valueOf(Math.round(r * 10f) / 10f);
+        return String.valueOf(r);
+    }
+
+    private void startMeasure() {
+        if (!MeasureActivity.supported(this)) {
+            Toast.makeText(this, "이 폰은 AR 거리 재기를 못 써요. 줄자로 잰 거리를 넣어 주세요", Toast.LENGTH_LONG).show();
+            editPitchDist();
+            return;
+        }
+        stopCamera();
+        try {
+            startActivityForResult(new Intent(this, MeasureActivity.class), REQ_MEASURE);
+        } catch (Exception ex) {
+            Toast.makeText(this, "거리 재기를 열지 못했어요. 직접 넣어 주세요", Toast.LENGTH_LONG).show();
+            editPitchDist();
+        }
+    }
+
+    /** today's measured pitches: {count, average, max} in km/h, or null when none */
+    private float[] speedStats(List<Game.Pitch> ps) {
+        int n = 0;
+        float sum = 0, max = 0;
+        for (Game.Pitch p : ps) {
+            if (Float.isNaN(p.kmh)) continue;
+            n++;
+            sum += p.kmh;
+            max = Math.max(max, p.kmh);
+        }
+        return n == 0 ? null : new float[]{n, sum / n, max};
+    }
+
+    private void refreshSpeedBig() {
+        if (speedBig == null) return;
+        if (!speedOn) {
+            speedBig.setVisibility(View.GONE);
+            return;
+        }
+        List<Game.Pitch> cur = game.current();
+        float last = cur.isEmpty() ? Float.NaN : cur.get(cur.size() - 1).kmh;
+        String big = cur.isEmpty() ? "" : speedText(last, false);
+        if (big.isEmpty() && speedNone == 1) {
+            speedBig.setVisibility(View.GONE);
+            return;
+        }
+        speedBig.setVisibility(View.VISIBLE);
+        float[] st = speedStats(game.all);
+        SpannableStringBuilder sb = new SpannableStringBuilder(big.isEmpty() ? "—" : big);
+        sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int a = sb.length();
+        sb.append("\n").append(unitName());
+        if (st != null) sb.append("\n최고 ").append(speedText(st[2], false));
+        sb.setSpan(new android.text.style.RelativeSizeSpan(0.42f), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new ForegroundColorSpan(Ui.SUB2), a, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        speedBig.setText(sb);
     }
 
     /** Entry band depth for this camera spot: part of the shown picture from the pitcher's edge (0..1). */
@@ -3486,9 +3794,22 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         board.addView(inningText);
         countView = new BoardViews.CountView(this);
         countView.scale = scale;
+        // 1.4.0: the last pitch's speed beside the count
+        LinearLayout cr = new LinearLayout(this);
+        cr.setOrientation(LinearLayout.HORIZONTAL);
+        cr.setGravity(Gravity.CENTER_VERTICAL);
+        cr.addView(countView, new LinearLayout.LayoutParams(-2, -2));
+        speedBig = Ui.text(this, "", Math.round(30 * scale), Ui.YELLOW, true);
+        speedBig.setGravity(Gravity.CENTER);
+        speedBig.setIncludeFontPadding(false);
+        speedBig.setLineSpacing(0, 0.95f);
+        speedBig.setMinWidth(Ui.dp(64));
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-2, -2);
+        sbp.leftMargin = Ui.dp(14);
+        cr.addView(speedBig, sbp);
         LinearLayout.LayoutParams cp = Ui.lpTop(-2, -2, 6);
         cp.gravity = Gravity.CENTER_HORIZONTAL;
-        board.addView(countView, cp);
+        board.addView(cr, cp);
         // 0.8.4: the pitch count is big; the rest of today's numbers are one small line beside it
         LinearLayout pr = new LinearLayout(this);
         pr.setOrientation(LinearLayout.HORIZONTAL);
@@ -3553,6 +3874,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         pitchBig.setText("투구 " + t.total);
         int abN = cur.size() - Math.min(t.curStart, cur.size());
         totalsText.setText("이 타석 " + abN + "구 · 스트라이크 " + ratio + " · 삼진 " + t.k + " · 볼넷 " + t.bb);
+        refreshSpeedBig();
         boolean any = !cur.isEmpty();
         fixBtn.setEnabled(any);
         fixBtn.setAlpha(any ? 1f : 0.45f);
@@ -3671,6 +3993,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         p.est = est;
         p.nx = nx;
         p.ny = ny;
+        // 1.4.0: the speed timed for this pitch (none for one typed in by hand)
+        p.kmh = Float.isNaN(nx) ? Float.NaN : nextKmh;
+        nextKmh = Float.NaN;
+        lastKmh = p.kmh;
         Game.Call c = game.add(p);
         if (voiceOn && voice != null && VoicePanel.fxOn(prefs)) voice.fx(Voice.FX_MITT); // 1.2.3
         lastAddAt = SystemClock.uptimeMillis();
@@ -3678,6 +4004,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.postDelayed(freshBoard, AT_BAT_HOLD_MS + 50);
         if (note != null) c = new Game.Call(c.text, (c.sub == null ? "" : c.sub + " · ") + note, c.color, c.say);
         if (est) c = new Game.Call(c.text, (c.sub == null ? "" : c.sub + " · ") + "추정 (공이 잠깐 보임)", c.color, c.say);
+        if (speedOn && !Float.isNaN(nx)) {
+            String sp = speedText(p.kmh, true);
+            if (!sp.isEmpty()) c = new Game.Call(c.text, (c.sub == null ? "" : c.sub + " · ") + "약 " + sp, c.color, c.say);
+        }
         game.save(prefs);
         announce(c);
         refreshLive();
@@ -3764,6 +4094,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void speak(Game.Call c) {
+        // 1.4.0: the crowd cheers a strikeout
+        if (c.text != null && c.text.startsWith("삼진") && voiceOn && voice != null && VoicePanel.fxOn(prefs))
+            voice.fx(Voice.FX_CROWD, 0.8f);
         if (callVoice) {
             // 1.2.3: the user's own sounds for these words, or the phone's voice reading the same line as before
             if (voice != null && voice.say(c.say, callKeys(c))) return;
@@ -4693,10 +5026,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     public void onPitchDetected(final float u, final float v, final float[] track) {
         final boolean est = detector.lastEstimated; // same thread, set just before this call
         final boolean bounce = detector.lastBounce;
+        final float kmh = flightKmh(); // 1.4.0, same thread, timed just before this call
         ui.post(new Runnable() {
             @Override
             public void run() {
                 if (screen != SCR_LIVE || zone == null || camera == null || !camera.mapReady()) return;
+                nextKmh = kmh;
                 RectF z = zoneOnView();
                 PointF pt = camera.toView(u, v);
                 float nx = (pt.x - z.left) / z.width();
@@ -5416,6 +5751,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // which way the screen's down is in the camera picture (for the bounce check)
         int r = camera == null ? 0 : camera.rot;
         detector.downAxis = r == 90 ? 2 : r == 180 ? 1 : r == 270 ? 3 : 0;
+        if (speedMeter != null) speedMeter.rotation = r;
         ensureZone();
         pushZoneToDetector();
         updateZoomText();

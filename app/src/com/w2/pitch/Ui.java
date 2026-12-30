@@ -321,16 +321,103 @@ final class Ui {
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         v.addView(t);
-        LinearLayout r = new LinearLayout(c);
-        r.setOrientation(LinearLayout.HORIZONTAL);
+        // 1.4.0: buttons that don't fit side by side go to a second row instead of being squashed
+        WrapRow r = new WrapRow(c);
         for (int i = 0; i < buttons.length; i++) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1);
-            if (i > 0) p.leftMargin = dp(5);
             if (buttons[i] instanceof TextView) fit((TextView) buttons[i]);
-            r.addView(buttons[i], p);
+            r.addView(buttons[i]);
         }
         v.addView(r, lpTop(-1, dp(H), 4));
         return v;
+    }
+
+    /**
+     * 1.4.0: a row of equally wide buttons that wraps. As many go side by side as fit with their words
+     * readable (each at least its words' width at a slightly smaller size); the rest go on the next row,
+     * which is shared out evenly too. Its own height (set by the cell) is the height of one row.
+     */
+    static final class WrapRow extends android.view.ViewGroup {
+        private int cols = 1, rows = 1;
+
+        WrapRow(Context c) {
+            super(c);
+        }
+
+        private int rowH() {
+            android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+            return lp != null && lp.height > 0 ? lp.height : dp(H);
+        }
+
+        private static int natural(View v) {
+            if (!(v instanceof TextView)) return dp(56);
+            TextView t = (TextView) v;
+            String s = t.getText().toString();
+            android.graphics.Paint p = new android.graphics.Paint(t.getPaint());
+            p.setTextSize(t.getTextSize() * 0.86f);
+            float wmax = 0;
+            String[] parts = s.split("\n");
+            for (String part : parts) {
+                // a long label may break at its space onto two lines
+                float whole = p.measureText(part);
+                int sp = part.indexOf(' ', part.length() / 3);
+                if (sp > 0 && parts.length == 1) {
+                    whole = Math.min(whole, Math.max(p.measureText(part.substring(0, sp)), p.measureText(part.substring(sp + 1))));
+                }
+                wmax = Math.max(wmax, whole);
+            }
+            return Math.max(dp(52), Math.round(wmax) + t.getPaddingLeft() + t.getPaddingRight() + dp(10));
+        }
+
+        @Override
+        protected void onMeasure(int ws, int hs) {
+            int n = 0;
+            for (int i = 0; i < getChildCount(); i++) if (getChildAt(i).getVisibility() != GONE) n++;
+            int w = MeasureSpec.getSize(ws);
+            int gap = dp(5);
+            int need = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View ch = getChildAt(i);
+                if (ch.getVisibility() != GONE) need = Math.max(need, natural(ch));
+            }
+            cols = Math.max(1, n);
+            if (w > 0) {
+                while (cols > 1 && (w - gap * (cols - 1)) / cols < need) cols--;
+            }
+            rows = n == 0 ? 1 : (n + cols - 1) / cols;
+            // even rows: 5 buttons in rows of 3 + 2 rather than 4 + 1
+            if (rows > 1) cols = (n + rows - 1) / rows;
+            int rh = rowH();
+            int vgap = dp(5);
+            int idx = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View ch = getChildAt(i);
+                if (ch.getVisibility() == GONE) continue;
+                int row = idx / cols;
+                int inRow = Math.min(cols, n - row * cols);
+                int cw = Math.max(1, (w - gap * (inRow - 1)) / inRow);
+                ch.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(rh, MeasureSpec.EXACTLY));
+                idx++;
+            }
+            setMeasuredDimension(w, rows * rh + (rows - 1) * vgap);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int n = 0;
+            for (int i = 0; i < getChildCount(); i++) if (getChildAt(i).getVisibility() != GONE) n++;
+            int w = r - l, gap = dp(5), vgap = dp(5), rh = rowH();
+            int idx = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View ch = getChildAt(i);
+                if (ch.getVisibility() == GONE) continue;
+                int row = idx / cols, col = idx % cols;
+                int inRow = Math.min(cols, n - row * cols);
+                int cw = Math.max(1, (w - gap * (inRow - 1)) / inRow);
+                int x = col * (cw + gap), y = row * (rh + vgap);
+                ch.layout(x, y, x + cw, y + rh);
+                idx++;
+            }
+        }
     }
 
     static final String CELL = "w2cell";

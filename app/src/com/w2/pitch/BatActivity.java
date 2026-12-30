@@ -3157,7 +3157,11 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (voice == null) return;
         boolean fx = VoicePanel.fxOn(prefs);
         if (fx && res <= 2) voice.fx(Voice.FX_BAT);
-        if (fx && bh != null && "홈런".equals(bh.result)) voice.fx(Voice.FX_CROWD);
+        // 1.4.0: the crowd for every hit (louder for a home run) and a strikeout
+        if (fx && bh != null && "홈런".equals(bh.result)) voice.fx(Voice.FX_CROWD, 1f);
+        else if (fx && bh != null && bh.kind != BatHit.FOUL && ("안타".equals(bh.result) || "2루타".equals(bh.result) || "3루타".equals(bh.result)))
+            voice.fx(Voice.FX_CROWD, 0.6f);
+        else if (fx && "삼진".equals(abEnd)) voice.fx(Voice.FX_CROWD, 0.8f);
         if (!VoicePanel.batVoiceOn(prefs)) return;
         final List<String> k = new ArrayList<String>();
         if ("볼넷".equals(abEnd)) k.add("bb");

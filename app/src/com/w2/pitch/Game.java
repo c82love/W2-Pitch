@@ -23,6 +23,8 @@ final class Game {
         float ny = Float.NaN;
         /** called from a short sighting of the ball: a guess, shown with a dashed ring */
         boolean est;
+        /** 1.4.0: rough speed in km/h, NaN when not measured */
+        float kmh = Float.NaN;
 
         boolean hasPos() {
             return !Float.isNaN(nx) && !Float.isNaN(ny);
@@ -188,6 +190,7 @@ final class Game {
             sb.append(p.hasPos() ? Float.toString(p.nx) : "n").append(',');
             sb.append(p.hasPos() ? Float.toString(p.ny) : "n");
             if (p.est) sb.append(",e");
+            if (!Float.isNaN(p.kmh)) sb.append(",v").append(Math.round(p.kmh * 10f) / 10f);
         }
         prefs.edit().putString("day", day).putInt("gameNo", gameNo).putString("pitches", sb.toString()).apply();
     }
@@ -200,12 +203,15 @@ final class Game {
         if (s.length() > 0) {
             for (String part : s.split(";")) {
                 String[] f = part.split(",");
-                if (f.length != 4 && f.length != 5) continue;
+                if (f.length < 4) continue;
                 try {
                     Pitch p = new Pitch();
                     p.game = Integer.parseInt(f[0]);
                     p.strike = "S".equals(f[1]);
-                    p.est = f.length == 5 && "e".equals(f[4]);
+                    for (int k = 4; k < f.length; k++) {
+                        if ("e".equals(f[k])) p.est = true;
+                        else if (f[k].startsWith("v")) p.kmh = Float.parseFloat(f[k].substring(1));
+                    }
                     if (!"n".equals(f[2]) && !"n".equals(f[3])) {
                         p.nx = Float.parseFloat(f[2]);
                         p.ny = Float.parseFloat(f[3]);

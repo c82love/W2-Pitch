@@ -145,6 +145,11 @@ final class BallDetector {
     private volatile int gateAxis = 1;
     /** Option (0.8.3): watch the whole picture instead of the area around the zone. */
     volatile boolean watchAll;
+    /** 1.4.0: keeps small pictures for the pitch speed (null when 속도 표시 is off) */
+    volatile SpeedMeter speed;
+    /** 1.4.0: set just before onPitchDetected: flight start and end (ns) and the camera fps over it; 0 = none */
+    volatile long lastFlightStart, lastFlightEnd;
+    volatile float lastFlightFps;
 
     /** Trajectory check (0.8.3): fit x(t), y(t) with a parabola; returns the RMS miss in pixels, or -1 with under 4 points. */
     static float trajMiss(List<float[]> p) {
@@ -441,6 +446,8 @@ final class BallDetector {
             frames = 0;
         }
         readLuma(planes[0]);
+        SpeedMeter spd = speed;
+        if (spd != null) spd.push(cur, w, h, timestamp);
         dbgN = 0;
         Snap sn = snap;
         if (sn != null) {
@@ -1675,6 +1682,29 @@ final class BallDetector {
         for (int i = 0; i < pts.size(); i++) {
             track[i * 2] = pts.get(i)[0] / w;
             track[i * 2 + 1] = pts.get(i)[1] / h;
+        }
+        lastFlightStart = lastFlightEnd = 0;
+        lastFlightFps = 0;
+        SpeedMeter spd = speed;
+        if (spd != null && !replay) {
+            // 1.4.0: only reads the track; nothing above (the call) depends on it
+            int n = pts.size();
+            float[] xs = new float[n], ys = new float[n];
+            long[] tt = new long[n];
+            for (int i = 0; i < n; i++) {
+                xs[i] = pts.get(i)[0];
+                ys[i] = pts.get(i)[1];
+                tt[i] = trackStart + (long) pts.get(i)[3];
+            }
+            try {
+                long st = spd.measure(xs, ys, tt, n, ballD);
+                if (st > 0) {
+                    lastFlightStart = st;
+                    lastFlightEnd = tt[n - 1];
+                    lastFlightFps = spd.fpsBetween(Math.min(st, tt[0]), tt[n - 1]);
+                }
+            } catch (RuntimeException ignored) {
+            }
         }
         pts.clear();
         restUntil = now + REST_NS;

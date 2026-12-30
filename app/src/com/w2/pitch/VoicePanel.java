@@ -201,7 +201,7 @@ final class VoicePanel {
                 if (recNow) s = "녹음 중… (최대 5초)";
                 else if (src == 1) s = "내 녹음";
                 else if (src == 2) s = "내 파일";
-                else if (effect) s = Voice.FX_CROWD.equals(key) ? "기본: 소리 없음" : "기본: 앱이 만든 소리";
+                else if (effect) s = Voice.FX_CROWD.equals(key) ? "기본: 앱 함성 (안타·홈런·삼진)" : "기본: 실제 녹음 (무료 CC0)";
                 else s = "기본: 폰 목소리";
                 if (!recNow && Voice.notYet(key)) s += " · 앱에 아직 이 결과가 없어요";
                 state.setText(s);

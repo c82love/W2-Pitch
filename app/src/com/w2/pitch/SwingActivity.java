@@ -108,7 +108,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
     // playback
     private float tm, tFrom, tTo;
     private boolean playing = true, overlayMode;
-    private long lastTick;
+    private long lastTick, holdUntil;
+    private float holdAtT = Float.NaN;
     private final List<SwingView> views = new ArrayList<SwingView>();
     private SeekBar seek;
     private Button playB;
@@ -134,6 +135,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         plateOn = prefs.getBoolean("plate_show", true);
         wholeBat = prefs.getBoolean("bat_whole", true);
         speedIdx = prefs.getInt("sw_speed", 1);
+        refVideo = prefs.getBoolean("sw_ref_video", true);
+        syncContactOnly = prefs.getBoolean("sw_sync_contact", false);
         tracker.wholeBat = wholeBat;
         if (prefs.contains("bat_cy")) tracker.setColor(prefs.getFloat("bat_cy", 0), prefs.getFloat("bat_cu", 0), prefs.getFloat("bat_cv", 0));
         applyOrientation();
@@ -175,8 +178,13 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
             best = copyOf(today.get(0));
             shown = today.get(2);
-            ref = Shot.fakeSwing(!rhb);
-            ref.ref = true;
+            fakeRefs();
+        }
+        if (n.equals("compare_ref_empty")) {
+            today.clear();
+            best = null;
+            shown = null;
+            fakeRefs();
         }
         switch (n) {
             case "place": show(S_PLACE); break;
@@ -186,11 +194,33 @@ public class SwingActivity extends Activity implements CameraController.Listener
             case "compare_over": compareRef = false; overlayMode = true; show(S_COMPARE); break;
             case "compare_ref": compareRef = true; overlayMode = false; show(S_COMPARE); break;
             case "list": show(S_LIST); break;
-            case "ref": ref = null; show(S_REF); break;
+            case "ref": refs.clear(); selectRef(null); show(S_REF); break;
+            case "compare_ref_empty": compareRef = true; overlayMode = false; show(S_COMPARE); break;
             case "ref_done": show(S_REF); break;
             case "help": showHelp(); break;
             default: break;
         }
+    }
+
+    /** test build only: two made-up references (no video, so the screen falls back to the skeleton) */
+    private void fakeRefs() {
+        refs.clear();
+        RefEntry a = new RefEntry();
+        a.id = 1;
+        a.name = "AI 타자 영상";
+        a.uri = "content://w2pitch.test/none";
+        a.aspect = 0.5625f;
+        a.s = Shot.fakeSwing(!rhb);
+        a.s.ref = true;
+        refs.add(a);
+        RefEntry b = new RefEntry();
+        b.id = 2;
+        b.name = "내 스윙 연습";
+        b.s = Shot.fakeSwing(rhb);
+        b.s.ref = true;
+        refs.add(b);
+        refSel = a;
+        ref = a.s;
     }
 
     @Override
@@ -200,6 +230,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         applyOrientation();
         hideBars();
         if (screen == S_CAM) startCamera();
+        if (screen == S_REF && page.getChildCount() > 0) show(S_REF); // the video opens again
         ui.removeCallbacks(tick);
         ui.post(tick);
     }
@@ -208,6 +239,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     protected void onPause() {
         resumed = false;
         camera.stop();
+        releaseRefPlayer();
         ui.removeCallbacks(tick);
         super.onPause();
     }
@@ -507,9 +539,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
         List<String> b = readLines(new File(dir(), "best.txt"));
         best = b.isEmpty() ? null : SwingMath.fromLine(b.get(0));
-        List<String> r = readLines(new File(dir(), "ref.txt"));
-        ref = r.isEmpty() ? null : SwingMath.fromLine(r.get(0));
-        if (ref != null) ref.ref = true;
+        loadRefs(); // 1.4.0: several references, each with its saved skeleton
     }
 
     private static List<String> readLines(File f) {
@@ -547,13 +577,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
     }
 
     private void saveRef() {
-        File f = new File(dir(), "ref.txt");
-        if (ref == null) f.delete();
-        else {
-            List<String> l = new ArrayList<String>();
-            l.add(SwingMath.toLine(ref));
-            writeLines(f, l);
-        }
+        if (refSel == null || ref == null || refSel.s != ref) return;
+        List<String> l = new ArrayList<String>();
+        l.add(SwingMath.toLine(ref));
+        writeLines(refFile(refSel.id), l);
     }
 
     /** after start or contact was moved by hand */
@@ -588,6 +615,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void show(int s) {
         screen = s;
         hideBars();
+        releaseRefPlayer();
+        holdAtT = Float.NaN;
         views.clear();
         seek = null;
         playB = null;
@@ -694,7 +723,33 @@ public class SwingActivity extends Activity implements CameraController.Listener
         } else {
             body.setOrientation(LinearLayout.VERTICAL);
             body.addView(left, new LinearLayout.LayoutParams(-1, 0, 1));
-            body.addView(right, Ui.lpTop(-1, -2, 8));
+            if (scrollRight && right instanceof LinearLayout) {
+                // 1.4.0: standing up, the controls scroll in at most about 4 tenths of the screen, so the
+                // picture keeps its room; the main buttons stay under them, always in view
+                LinearLayout rl = (LinearLayout) right;
+                int k = rl.getChildCount();
+                while (k > 0 && MAIN.equals(rl.getChildAt(k - 1).getTag())) k--;
+                java.util.List<View> moved = new java.util.ArrayList<>();
+                while (rl.getChildCount() > k) {
+                    View m = rl.getChildAt(k);
+                    rl.removeViewAt(k);
+                    moved.add(m);
+                }
+                final int cap = Math.round(getResources().getDisplayMetrics().heightPixels * (moved.isEmpty() ? 0.46f : 0.38f));
+                ScrollView sv = new ScrollView(this) {
+                    @Override
+                    protected void onMeasure(int w, int h) {
+                        int mode = View.MeasureSpec.getMode(h), size = View.MeasureSpec.getSize(h);
+                        int lim = mode == View.MeasureSpec.UNSPECIFIED ? cap : Math.min(cap, size);
+                        super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(lim, View.MeasureSpec.AT_MOST));
+                    }
+                };
+                sv.addView(right);
+                body.addView(sv, Ui.lpTop(-1, -2, 8));
+                for (View m : moved) body.addView(m, m.getLayoutParams());
+            } else if (right.getClass() == View.class) {
+                // an empty right side takes no room (a bare View would fill the rest and hide the left)
+            } else body.addView(right, Ui.lpTop(-1, -2, 8));
         }
         outer.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         return outer;
@@ -1222,13 +1277,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         sv.add(s, s.ref ? Ui.GREEN : Ui.TEXT, true);
         views.add(sv);
         box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-        TextView tag = Ui.text(this, (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + " · " + speedName(), 12, Ui.TEXT, true);
-        tag.setBackground(Ui.round(0xCC0E1116, 0, 8, 0));
-        tag.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-        tl.setMargins(Ui.dp(8), Ui.dp(8), 0, 0);
-        box.addView(tag, tl);
-        left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+        left.addView(labeled(box, (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + " · " + speedName(), Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
         left.addView(Ui.text(this, "파랑: 배트 끝(준비) · 노랑: 맞는 구간 · 빨강: 마무리 · 초록: 손 · 노란 점선: 처음 머리 자리", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
@@ -1319,10 +1368,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float dt = Math.min(0.1f, (now - lastTick) / 1000f);
             lastTick = now;
             if (!views.isEmpty()) {
-                if (playing) {
+                if (playing && now >= holdUntil) {
+                    float before = tm;
                     tm += dt * SPEEDS[speedIdx];
+                    // 1.4.0: comparing, the playback rests a moment at the contact so both can be seen there
+                    if (!Float.isNaN(holdAtT) && before < holdAtT && tm >= holdAtT) {
+                        tm = holdAtT;
+                        holdUntil = now + 700;
+                    }
                     if (tm > tTo) tm = tFrom;
                 }
+                followRefVideo();
                 for (SwingView sv : views) sv.invalidate();
                 if (seek != null && tTo > tFrom) seek.setProgress(Math.round((tm - tFrom) / (tTo - tFrom) * 1000));
             }
@@ -1352,60 +1408,112 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     // ---------------------------------------------------------------- 4. compare
 
+    /** 1.4.0: a swing with too few seen points is not offered for comparing (it would show an empty screen) */
+    private static boolean usable(SwingMath.Swing s) {
+        if (s == null || s.n() < 6 || s.start < 0 || s.contact <= s.start || s.contact >= s.n()) return false;
+        int seen = 0;
+        for (int f = s.start; f <= s.contact; f++)
+            if (!Float.isNaN(SwingMath.x(s, f, SwingMath.LSH)) || !Float.isNaN(SwingMath.x(s, f, SwingMath.RSH))) seen++;
+        return seen >= 2;
+    }
+
     private SwingMath.Swing compareOther() {
-        // the swing to compare against the best: the one shown, or the newest that is not the best
-        if (shown != null && !shown.ref && !isBest(shown)) return shown;
-        for (int i = today.size() - 1; i >= 0; i--) if (!isBest(today.get(i))) return today.get(i);
+        // the swing to compare against the best or the reference: the one shown, or the newest that is not the best
+        if (shown != null && !shown.ref && (compareRef || !isBest(shown)) && usable(shown)) return shown;
+        for (int i = today.size() - 1; i >= 0; i--) if ((compareRef || !isBest(today.get(i))) && usable(today.get(i))) return today.get(i);
+        if (compareRef && usable(best)) return best;
         return null;
     }
 
     private boolean compareRef;
+    private static final int OWN_COLOR = 0xFF6FB3FF;
 
     private View compareScreen() {
         SwingMath.Swing main = compareRef ? ref : best;
         SwingMath.Swing other = compareOther();
         String title = compareRef ? "기준 영상과 비교" : "최고 스윙과 비교";
-        if (main == null || other == null) {
+        if (main == null || other == null || !usable(main)) {
+            // 1.4.0: a clear message instead of an empty screen
+            String head, sub, btn;
+            int go;
+            if (main == null || !usable(main)) {
+                head = compareRef ? "아직 기준 영상이 없어요" : "아직 최고 스윙이 없어요";
+                sub = compareRef ? "기준 영상을 넣으면 내 스윙과 나란히 보여 드려요." : "마음에 드는 스윙에서 ⭐를 누르면 여기서 비교할 수 있어요.";
+                btn = compareRef ? "기준 영상 넣기" : "스윙하러 가기";
+                go = compareRef ? S_REF : S_CAM;
+            } else {
+                head = compareRef ? "비교할 내 스윙이 아직 없어요" : "비교할 다른 스윙이 아직 없어요";
+                sub = compareRef ? "스윙 연습에서 한 번 휘두르면, 기준 영상과 같은 순간끼리 맞춰서 같이 보여 드려요."
+                        : "한 번 더 스윙하면 최고 스윙과 나란히 보여 드려요.";
+                btn = "스윙하러 가기";
+                go = S_CAM;
+            }
             LinearLayout c = Ui.vbox(this);
             c.setGravity(Gravity.CENTER);
-            String msg = compareRef ? (ref == null ? "아직 기준 영상이 없어요. 먼저 영상을 넣어 주세요." : "아직 오늘 스윙이 없어요. 먼저 스윙해 주세요.")
-                    : (best == null ? "아직 최고 스윙이 없어요. 마음에 드는 스윙에서 ⭐를 눌러 주세요." : "비교할 다른 스윙이 아직 없어요. 한 번 더 스윙해 주세요.");
-            TextView t = Ui.text(this, msg, 14, Ui.SUB2, false);
-            t.setGravity(Gravity.CENTER);
-            c.addView(t);
-            c.addView(Ui.longButton(this, compareRef && ref == null ? "기준 영상 넣기" : "스윙하러 가기", false,
-                    v -> show(compareRef && ref == null ? S_REF : S_CAM)), Ui.lpTop(-1, -2, 12));
-            return frame(title, c, new View(this), false);
+            c.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
+            c.setPadding(Ui.dp(24), Ui.dp(20), Ui.dp(24), Ui.dp(20));
+            c.addView(Ui.text(this, compareRef ? "🎬" : "⚾", 40, Ui.TEXT, false));
+            TextView t1 = Ui.text(this, head, 18, Ui.TEXT, true);
+            t1.setGravity(Gravity.CENTER);
+            c.addView(t1, Ui.lpTop(-2, -2, 10));
+            TextView t2 = Ui.text(this, sub, 13, Ui.SUB2, false);
+            t2.setGravity(Gravity.CENTER);
+            c.addView(t2, Ui.lpTop(-2, -2, 6));
+            final int target = go;
+            c.addView(Ui.longButton(this, btn, false, v -> show(target)), Ui.lpTop(-1, -2, 16));
+            LinearLayout left = Ui.vbox(this);
+            left.addView(c, new LinearLayout.LayoutParams(-1, 0, 1));
+            return frame(title, left, Ui.vbox(this), false);
         }
         startPlayback(main);
+        if (syncContactOnly) {
+            // the other swing may start earlier: begin early enough to see its start too
+            float need = main.t[main.contact] - (other.t[other.contact] - other.t[other.start]) - 0.25f;
+            tFrom = Math.min(tFrom, need);
+            if (tm < tFrom || tm > tTo) tm = tFrom;
+        }
+        holdAtT = main.t[main.contact]; // playback rests a moment at the contact
         int mainColor = compareRef ? Ui.GREEN : Ui.YELLOW;
+        String mainName = compareRef ? "기준 영상" : "최고 스윙";
+        String flip = main.rhb != rhb ? " (좌우 뒤집음)" : "";
         LinearLayout left = Ui.vbox(this);
         if (overlayMode) {
             FrameLayout box = new FrameLayout(this);
             box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
             SwingView sv = new SwingView();
-            sv.add(main, mainColor, true);
-            sv.add(other, 0xFF6FB3FF, false);
+            sv.add(main, mainColor, true, mainColor);
+            sv.add(other, OWN_COLOR, false, OWN_COLOR);
             views.add(sv);
             box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-            TextView tag = Ui.text(this, (compareRef ? "초록: 기준 영상" : "노랑: 최고") + " · 파랑: 방금", 12, Ui.TEXT, true);
-            tag.setBackground(Ui.round(0xCC0E1116, 0, 8, 0));
-            tag.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-            FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-            tl.setMargins(Ui.dp(8), Ui.dp(8), 0, 0);
-            box.addView(tag, tl);
-            left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+            android.text.SpannableStringBuilder lg = new android.text.SpannableStringBuilder();
+            legend(lg, "● " + mainName + flip, mainColor);
+            lg.append("    ");
+            legend(lg, "● 방금 스윙", OWN_COLOR);
+            left.addView(labeled(box, lg, Ui.TEXT), new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             LinearLayout two = new LinearLayout(this);
-            two.addView(pane(main, mainColor, compareRef ? "🎬 기준 영상" : "⭐ 최고 스윙", main), new LinearLayout.LayoutParams(0, -1, 1));
+            two.addView(pane(main, mainColor, (compareRef ? "🎬 " : "⭐ ") + mainName + flip, main), new LinearLayout.LayoutParams(0, -1, 1));
             LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, -1, 1);
             p2.leftMargin = Ui.dp(8);
-            two.addView(pane(other, 0xFF6FB3FF, "방금 스윙", main), p2);
+            two.addView(pane(other, OWN_COLOR, "방금 스윙", main), p2);
             left.addView(two, new LinearLayout.LayoutParams(-1, 0, 1));
         }
-        left.addView(controls(false), Ui.lpTop(-1, -2, 6));
+        left.addView(controls(true), Ui.lpTop(-1, -2, 6));
 
         LinearLayout right = Ui.vbox(this);
+        // 1.4.0: the difference in one line, measured against each one's own body (never cm)
+        TextView diff = Ui.text(this, diffLine(main, other, compareRef ? "기준" : "최고"), 14, Ui.YELLOW, true);
+        diff.setBackground(Ui.round(Ui.PANEL, Ui.LINE, 12, 1));
+        diff.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
+        right.addView(diff);
+        LinearLayout opts = panel();
+        opts.addView(chips("맞추기", new String[]{"시작·맞는 순간", "맞는 순간만"}, syncContactOnly ? 1 : 0, i -> {
+            syncContactOnly = i == 1;
+            prefs.edit().putBoolean("sw_sync_contact", syncContactOnly).apply();
+            tm = -1;
+            show(S_COMPARE);
+        }));
+        right.addView(opts, Ui.lpTop(-1, -2, 6));
         LinearLayout r = new LinearLayout(this);
         r.addView(Ui.secondary(this, overlayMode ? "나란히 보기" : "겹쳐 보기", v -> {
             overlayMode = !overlayMode;
@@ -1415,22 +1523,43 @@ public class SwingActivity extends Activity implements CameraController.Listener
             compareRef = !compareRef;
             show(S_COMPARE);
         }), Ui.weight(1, 6));
-        right.addView(r, new LinearLayout.LayoutParams(-1, Ui.dp(Ui.H)));
-        SwingMath.Result mm = SwingMath.measure(main), mo = SwingMath.measure(other);
-        String times = String.format(Locale.US, "스윙 시간(시작→맞는 순간): %s %.2f초 · 방금 %.2f초",
-                compareRef ? "기준" : "최고", mm.swingTime, mo.swingTime);
-        right.addView(hint(land() && overlayMode ? times
-                : "두 스윙의 시작과 맞는 순간을 맞춰서 같이 재생해요. 스윙이 더 빠르거나 느려도 같은 단계끼리 보여요. "
-                + "몸 크기는 어깨~엉덩이 길이로 맞췄어요. " + times), Ui.lpTop(-1, -2, 8));
-        if (compareRef) {
-            String flip = ref.rhb != rhb ? " 영상 속 타자가 " + (ref.rhb ? "우타" : "좌타") + "라서 좌우를 뒤집었어요." : "";
-            right.addView(hint("AI 영상은 손이나 배트 움직임이 어색할 때가 있어요. 값이 이상하면 직접 찍은 스윙을 기준으로 써 보세요." + flip), Ui.lpTop(-1, -2, 6));
-        }
+        right.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         if (land() && overlayMode) {
-            right.addView(metricsTitled(compareRef ? "기준 영상" : "최고 스윙", main), Ui.lpTop(-1, -2, 4));
+            right.addView(metricsTitled(mainName, main), Ui.lpTop(-1, -2, 6));
             right.addView(metricsTitled("방금 스윙", other), Ui.lpTop(-1, -2, 4));
         }
         return frame(title, left, right, true);
+    }
+
+    private static void legend(android.text.SpannableStringBuilder b, String s, int color) {
+        int a = b.length();
+        b.append(s);
+        b.setSpan(new android.text.style.ForegroundColorSpan(color), a, b.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** hand height at contact: hips = 0, shoulders = 100 (so a child and an adult can be compared) */
+    private static float handLevel(SwingMath.Swing s) {
+        int f = s.contact;
+        float hy = SwingMath.handY(s, f);
+        float sy = SwingMath.shoulderMid(s, f)[1], py = SwingMath.hipMid(s, f)[1];
+        if (Float.isNaN(hy) || Float.isNaN(sy) || Float.isNaN(py) || py - sy < 1e-4f) return Float.NaN;
+        return (py - hy) / (py - sy) * 100;
+    }
+
+    private static String diffLine(SwingMath.Swing a, SwingMath.Swing b, String an) {
+        StringBuilder sb = new StringBuilder();
+        float ha = handLevel(a), hb = handLevel(b);
+        if (!Float.isNaN(ha) && !Float.isNaN(hb)) {
+            int pa = Math.round(ha), pb = Math.round(hb), d = pb - pa;
+            sb.append("맞는 순간 손 높이 ").append(an).append(' ').append(pa).append(" · 나 ").append(pb)
+                    .append(Math.abs(d) < 8 ? " (비슷)" : d > 0 ? " (더 높음)" : " (더 낮음)");
+        }
+        float ta = a.t[a.contact] - a.t[a.start], tb = b.t[b.contact] - b.t[b.start];
+        if (sb.length() > 0) sb.append("  |  ");
+        float d = tb - ta;
+        sb.append(String.format(Locale.US, "시작→맞는 순간 %s %.2f초 · 나 %.2f초", an, ta, tb))
+                .append(Math.abs(d) < 0.03f ? " (비슷)" : String.format(Locale.US, d > 0 ? " (%.2f초 느림)" : " (%.2f초 빠름)", Math.abs(d)));
+        return sb.toString();
     }
 
     private View metricsTitled(String title, SwingMath.Swing s) {
@@ -1446,16 +1575,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
         SwingView sv = new SwingView();
         if (s != main) sv.syncTo = main;
-        sv.add(s, color, s == main);
+        sv.add(s, color, s == main, color);
         views.add(sv);
         box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-        TextView tag = Ui.text(this, label, 12, color, true);
-        tag.setBackground(Ui.round(0xCC0E1116, 0, 8, 0));
-        tag.setPadding(Ui.dp(6), Ui.dp(2), Ui.dp(6), Ui.dp(2));
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-        tl.setMargins(Ui.dp(6), Ui.dp(6), 0, 0);
-        box.addView(tag, tl);
-        c.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+        c.addView(labeled(box, label, color), new LinearLayout.LayoutParams(-1, 0, 1));
         c.addView(metrics(s, true), Ui.lpTop(-1, -2, 4));
         return c;
     }
@@ -1555,10 +1678,6 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private View refScreen() {
         LinearLayout left = Ui.vbox(this);
         LinearLayout right = Ui.vbox(this);
-        LinearLayout req = panel();
-        req.addView(Ui.text(this, "이런 영상이 좋아요", 12, Ui.SUB, false));
-        req.addView(Ui.text(this, "스윙 연습 폰 자리와 같은 각도(타자 앞쪽 대각선, 투수 쪽)에서. 머리부터 발, 배트 끝까지 다 보이게. 카메라는 고정, 확대 없이. 스윙 한 번.",
-                12, Ui.TEXT, false), Ui.lpTop(-1, -2, 4));
         if (extracting) {
             LinearLayout box = Ui.vbox(this);
             box.setGravity(Gravity.CENTER);
@@ -1569,75 +1688,98 @@ public class SwingActivity extends Activity implements CameraController.Listener
             progBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             progBar.setMax(100);
             box.addView(progBar, Ui.lpTop(-1, Ui.dp(14), 8));
-            box.addView(Ui.text(this, "처음 한 번만 해요. 다 되면 영상 대신 뼈대만 써요.", 12, Ui.SUB, false), Ui.lpTop(-2, -2, 8));
+            box.addView(Ui.text(this, "영상마다 처음 한 번만 해요. 뽑은 뼈대는 저장해 두고 다시 뽑지 않아요.", 12, Ui.SUB, false), Ui.lpTop(-2, -2, 8));
             left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
-            right.addView(req);
-            right.addView(Ui.secondary(this, "그만두기", v -> cancelExtract = true), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            right.addView(Ui.secondary(this, "그만두기", v -> cancelExtract = true), new LinearLayout.LayoutParams(-1, Ui.dp(Ui.H)));
         } else if (ref == null) {
             LinearLayout box = Ui.vbox(this);
             box.setGravity(Gravity.CENTER);
             box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
-            TextView em = Ui.text(this, "🎬", 34, Ui.TEXT, false);
-            box.addView(em);
-            box.addView(Ui.text(this, extractMsg != null ? extractMsg : "아직 기준 영상이 없어요", 13, extractMsg != null ? Ui.YELLOW : Ui.SUB, false), Ui.lpTop(-2, -2, 6));
+            box.setPadding(Ui.dp(20), Ui.dp(16), Ui.dp(20), Ui.dp(16));
+            box.addView(Ui.text(this, "🎬", 34, Ui.TEXT, false));
+            TextView t = Ui.text(this, extractMsg != null ? extractMsg : "아직 기준 영상이 없어요", 15, extractMsg != null ? Ui.YELLOW : Ui.TEXT, true);
+            t.setGravity(Gravity.CENTER);
+            box.addView(t, Ui.lpTop(-2, -2, 6));
+            TextView t2 = Ui.text(this, "좋은 영상 조건은 ⓘ 연습 설명에 있어요", 12, Ui.SUB2, false);
+            t2.setGravity(Gravity.CENTER);
+            box.addView(t2, Ui.lpTop(-2, -2, 6));
             left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
-            right.addView(req);
-            right.addView(hint("영상은 이 폰 안에만 두고, 앱이나 인터넷으로 올라가지 않아요. 뽑은 뼈대만 이 앱 안에 저장해요."), Ui.lpTop(-1, -2, 8));
-            right.addView(main(Ui.longButton(this, "폰에서 영상 고르기", false, v -> pickVideo())), Ui.lpTop(-1, -2, 10));
+            right.addView(main(Ui.longButton(this, "폰에서 영상 고르기", false, v -> pickVideo())));
         } else {
             startPlayback(ref);
-            FrameLayout box = new FrameLayout(this);
+            RefEntry e = refSel;
+            boolean flip = ref.rhb != rhb;
+            boolean canVideo = e != null && e.uri.length() > 0 && !Float.isNaN(e.aspect) && e.id != refVideoFailId;
+            View box;
+            String label = "🎬 " + (e == null ? "기준 영상" : e.name);
+            if (canVideo && refVideo) {
+                RefVideoBox vb = new RefVideoBox(ref, e.aspect);
+                views.add(vb.sv);
+                openRefVideo(vb, Uri.parse(e.uri));
+                box = vb;
+                label += " · 영상 위에 뼈대";
+            } else {
+                FrameLayout fb = new FrameLayout(this);
+                SwingView sv = new SwingView();
+                sv.add(ref, Ui.GREEN, true);
+                views.add(sv);
+                fb.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+                box = fb;
+                label += " · 뼈대" + (flip ? " (좌우 뒤집음)" : "");
+            }
             box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
-            SwingView sv = new SwingView();
-            sv.add(ref, Ui.GREEN, true);
-            views.add(sv);
-            box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-            TextView tag = Ui.text(this, "🎬 기준 영상에서 뽑은 뼈대", 12, Ui.GREEN, true);
-            tag.setBackground(Ui.round(0xCC0E1116, 0, 8, 0));
-            tag.setPadding(Ui.dp(8), Ui.dp(3), Ui.dp(8), Ui.dp(3));
-            FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-            tl.setMargins(Ui.dp(8), Ui.dp(8), 0, 0);
-            box.addView(tag, tl);
-            left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+            left.addView(labeled(box, label, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
             left.addView(controls(true), Ui.lpTop(-1, -2, 6));
+            if (refVideoMsg != null && e != null && e.id == refVideoFailId)
+                left.addView(Ui.text(this, refVideoMsg, 12, Ui.YELLOW, false), Ui.lpTop(-1, -2, 4));
+
+            // which reference: names to pick from, add another, remove this one
+            String[] names = new String[refs.size()];
+            int sel = 0;
+            for (int i = 0; i < refs.size(); i++) {
+                names[i] = refs.get(i).name;
+                if (refs.get(i) == e) sel = i;
+            }
+            LinearLayout pickP = panel();
+            pickP.addView(chips("기준 영상 고르기", names, sel, i -> {
+                selectRef(refs.get(i));
+                show(S_REF);
+            }));
+            LinearLayout r = new LinearLayout(this);
+            r.addView(Ui.secondary(this, "＋ 영상 추가", v -> {
+                if (refs.size() >= MAX_REFS) toast("기준 영상은 " + MAX_REFS + "개까지예요. 하나 지우고 넣어 주세요");
+                else pickVideo();
+            }), Ui.weight(1, 0));
+            r.addView(Ui.secondary(this, "이 영상 지우기", v -> new AlertDialog.Builder(this)
+                    .setMessage("'" + (e == null ? "기준 영상" : e.name) + "'의 뼈대를 지울까요? 폰에 있는 원래 영상은 그대로 있어요.")
+                    .setPositiveButton("지우기", (d, w) -> {
+                        deleteRef();
+                        show(S_REF);
+                    })
+                    .setNegativeButton("취소", null).show()), Ui.weight(1, 6));
+            pickP.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            right.addView(pickP);
 
             LinearLayout hand = panel();
+            if (e != null && e.uri.length() > 0 && !Float.isNaN(e.aspect))
+                hand.addView(chips("보기", new String[]{"영상+뼈대", "뼈대만"}, refVideo ? 0 : 1, i -> {
+                    refVideo = i == 0;
+                    if (refVideo) refVideoFailId = -1; // try opening the video again
+                    prefs.edit().putBoolean("sw_ref_video", refVideo).apply();
+                    show(S_REF);
+                }), new LinearLayout.LayoutParams(-1, -2));
             hand.addView(chips("영상 속 타자", new String[]{"우타", "좌타"}, ref.rhb ? 0 : 1, i -> {
                 ref.rhb = i == 0;
                 saveRef();
                 show(S_REF);
-            }));
-            hand.addView(Ui.text(this, "지금 설정은 " + (rhb ? "우타" : "좌타") + "라서 " + (ref.rhb == rhb ? "그대로 써요." : "좌우를 뒤집어서 써요."), 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
+            }), Ui.lpTop(-1, -2, hand.getChildCount() > 0 ? 6 : 0));
+            // 1.4.0: only a short warning stays here; how the angle is judged is in the ⓘ help
             SwingMath.Result rm = SwingMath.measure(ref);
             SwingMath.Swing mine = best != null ? best : today.isEmpty() ? null : today.get(today.size() - 1);
-            String angle;
-            int ac = Ui.SUB2;
-            if (mine == null || Float.isNaN(rm.shoulderRatio)) angle = "각도: 내 스윙을 찍으면 내 폰 자리와 비교해 알려줘요";
-            else {
-                float d = Math.abs(rm.shoulderRatio - SwingMath.measure(mine).shoulderRatio);
-                if (d < 0.18f) {
-                    angle = "각도: 내 폰 자리와 비슷해요 (어깨가 보이는 폭으로 비교)";
-                    ac = Ui.GREEN;
-                } else {
-                    angle = "각도: 내 폰 자리와 많이 달라요. 같은 각도로 찍은 영상이 비교에 좋아요";
-                    ac = Ui.YELLOW;
-                }
-            }
-            hand.addView(Ui.text(this, angle, 12, ac, false), Ui.lpTop(-1, -2, 4));
-            right.addView(hand);
+            if (mine != null && !Float.isNaN(rm.shoulderRatio) && Math.abs(rm.shoulderRatio - SwingMath.measure(mine).shoulderRatio) >= 0.18f)
+                hand.addView(Ui.text(this, "각도가 내 폰 자리와 많이 달라요", 12, Ui.YELLOW, false), Ui.lpTop(-1, -2, 6));
+            right.addView(hand, Ui.lpTop(-1, -2, 6));
             right.addView(adjust(ref), Ui.lpTop(-1, -2, 6));
-            if (!land()) // lying down there is no room; the same words are in the ⓘ help
-                right.addView(hint("손이 가장 빨라지는 때를 맞는 순간으로, 거기서 거꾸로 가며 손이 멈춰 있던 마지막 때를 시작으로 잡아요. "
-                        + "앞의 기다리는 시간과 편집으로 끊긴 부분은 빼요."), Ui.lpTop(-1, -2, 6));
-            LinearLayout r = new LinearLayout(this);
-            r.addView(Ui.secondary(this, "다른 영상으로", v -> pickVideo()), Ui.weight(1, 0));
-            r.addView(Ui.secondary(this, "지우기", v -> {
-                ref = null;
-                saveRef();
-                extractMsg = null;
-                show(S_REF);
-            }), Ui.weight(1, 6));
-            right.addView(main(r), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
             right.addView(main(Ui.longButton(this, "기준 영상과 비교", false, v -> {
                 compareRef = true;
                 show(S_COMPARE);
@@ -1646,10 +1788,330 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return frame("기준 영상", left, right, true);
     }
 
+    /** 1.4.0: a picture box with its name in a strip above it, so the name never covers the figure */
+    private LinearLayout labeled(View box, CharSequence label, int color) {
+        LinearLayout c = Ui.vbox(this);
+        TextView t = Ui.text(this, "", 12, color, true);
+        t.setText(label);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setBackground(Ui.round(0xFF16263A, 0, 8, 0));
+        t.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(10), Ui.dp(4));
+        c.addView(t, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams bl = Ui.lpTop(-1, 0, 4);
+        bl.weight = 1;
+        c.addView(box, bl);
+        return c;
+    }
+
+    // ---------------------------------------------------------------- 1.4.0: several reference videos
+
+    private static final int MAX_REFS = 8;
+
+    /** one reference video: where it is on the phone (the video itself is never copied), and its skeleton */
+    private static final class RefEntry {
+        long id;
+        String uri = "", name = "";
+        float aspect = Float.NaN; // picture width / height, as the skeleton was taken
+        SwingMath.Swing s;
+    }
+
+    private final List<RefEntry> refs = new ArrayList<RefEntry>();
+    private RefEntry refSel;
+    private boolean refVideo = true, syncContactOnly;
+    private long refVideoFailId = -1;
+    private String refVideoMsg;
+
+    private File refFile(long id) {
+        return new File(dir(), "ref-" + id + ".txt");
+    }
+
+    private void loadRefs() {
+        refs.clear();
+        File idx = new File(dir(), "refs.txt");
+        File old = new File(dir(), "ref.txt");
+        if (!idx.exists() && old.exists()) {
+            // from 1.3.x: one reference, skeleton only (where the video was is not known)
+            List<String> r = readLines(old);
+            SwingMath.Swing s = r.isEmpty() ? null : SwingMath.fromLine(r.get(0));
+            if (s != null) {
+                RefEntry e = new RefEntry();
+                e.id = s.when > 0 ? s.when : System.currentTimeMillis();
+                e.name = "기준 영상 1";
+                e.s = s;
+                refs.add(e);
+                List<String> l = new ArrayList<String>();
+                l.add(SwingMath.toLine(s));
+                writeLines(refFile(e.id), l);
+                saveRefIndex();
+                prefs.edit().putLong("sw_ref_id", e.id).apply();
+                refs.clear();
+            }
+            old.delete();
+        }
+        for (String l : readLines(idx)) {
+            String[] f = l.split("\t", -1);
+            if (f.length < 4) continue;
+            RefEntry e = new RefEntry();
+            e.id = parseLong(f[0], 0);
+            e.uri = f[1];
+            e.name = f[2];
+            try {
+                e.aspect = Float.parseFloat(f[3]);
+            } catch (Exception ignored) {
+            }
+            List<String> sl = readLines(refFile(e.id));
+            e.s = sl.isEmpty() ? null : SwingMath.fromLine(sl.get(0));
+            if (e.s == null) continue;
+            e.s.ref = true;
+            refs.add(e);
+        }
+        long sel = prefs.getLong("sw_ref_id", -1);
+        refSel = null;
+        for (RefEntry e : refs) if (e.id == sel) refSel = e;
+        if (refSel == null && !refs.isEmpty()) refSel = refs.get(refs.size() - 1);
+        ref = refSel == null ? null : refSel.s;
+    }
+
+    private void saveRefIndex() {
+        List<String> l = new ArrayList<String>();
+        for (RefEntry e : refs)
+            l.add(e.id + "\t" + e.uri.replace('\t', ' ') + "\t" + e.name.replace('\t', ' ').replace('\n', ' ') + "\t" + (Float.isNaN(e.aspect) ? "" : String.valueOf(e.aspect)));
+        writeLines(new File(dir(), "refs.txt"), l);
+    }
+
+    private void selectRef(RefEntry e) {
+        refSel = e;
+        ref = e == null ? null : e.s;
+        prefs.edit().putLong("sw_ref_id", e == null ? -1 : e.id).apply();
+        tm = -1;
+    }
+
+    private void deleteRef() {
+        RefEntry e = refSel;
+        if (e == null) return;
+        refs.remove(e);
+        refFile(e.id).delete();
+        if (e.uri.length() > 0) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(e.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+        }
+        saveRefIndex();
+        extractMsg = null;
+        selectRef(refs.isEmpty() ? null : refs.get(refs.size() - 1));
+    }
+
+    /** the file name of the picked video, shortened, to tell the references apart */
+    private String videoName(Uri u) {
+        String n = null;
+        try (android.database.Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) n = c.getString(0);
+        } catch (Exception ignored) {
+        }
+        if (n == null) n = "";
+        int dot = n.lastIndexOf('.');
+        if (dot > 0) n = n.substring(0, dot);
+        n = n.replace('\t', ' ').replace('\n', ' ').trim();
+        if (n.length() > 14) n = n.substring(0, 14) + "…";
+        if (n.isEmpty()) n = "기준 영상 " + (refs.size() + 1);
+        return n;
+    }
+
+    // ---------------------------------------------------------------- 1.4.0: the original video under the skeleton
+
+    /** The reference video with its skeleton on top, zoomed in on the batter. */
+    private final class RefVideoBox extends FrameLayout {
+        final TextureView tv;
+        final SwingView sv;
+        final float aspect;
+        final float[] crop;
+
+        RefVideoBox(SwingMath.Swing s, float aspect) {
+            super(SwingActivity.this);
+            this.aspect = aspect;
+            tv = new TextureView(SwingActivity.this);
+            addView(tv, new FrameLayout.LayoutParams(-1, -1));
+            sv = new SwingView();
+            sv.vid = true;
+            sv.add(s, Ui.GREEN, true);
+            addView(sv, new FrameLayout.LayoutParams(-1, -1));
+            crop = cropOf(s, aspect);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            float W = r - l, H = b - t;
+            if (W <= 0 || H <= 0) return;
+            float cw = crop[2] - crop[0], ch = crop[3] - crop[1];
+            float k = Math.min(W / cw, H / ch);
+            float ox = (W - cw * k) / 2 - crop[0] * k, oy = (H - ch * k) / 2 - crop[1] * k;
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.setScale(aspect * k / W, k / H);
+            m.postTranslate(ox, oy);
+            tv.setTransform(m);
+            sv.vox = ox;
+            sv.voy = oy;
+            sv.vk = k;
+            sv.invalidate();
+        }
+    }
+
+    /** the part of the video the batter and bat move in, with some room around (video-height units) */
+    private static float[] cropOf(SwingMath.Swing s, float aspect) {
+        float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
+        for (int f = 0; f < s.n(); f++) {
+            for (int j = 0; j < SwingMath.JOINTS; j++) {
+                float x = s.p[f][j * 2], y = s.p[f][j * 2 + 1];
+                if (Float.isNaN(x) || Float.isNaN(y)) continue;
+                x0 = Math.min(x0, x);
+                x1 = Math.max(x1, x);
+                y0 = Math.min(y0, y);
+                y1 = Math.max(y1, y);
+            }
+            float tx = s.tip[f][0], ty = s.tip[f][1];
+            if (!Float.isNaN(tx) && !Float.isNaN(ty)) {
+                x0 = Math.min(x0, tx);
+                x1 = Math.max(x1, tx);
+                y0 = Math.min(y0, ty);
+                y1 = Math.max(y1, ty);
+            }
+        }
+        if (x1 <= x0 || y1 <= y0) return new float[]{0, 0, aspect, 1};
+        float px = (x1 - x0) * 0.22f + 0.04f, py = (y1 - y0) * 0.12f + 0.04f;
+        x0 = Math.max(0, x0 - px);
+        x1 = Math.min(aspect, x1 + px);
+        y0 = Math.max(0, y0 - py);
+        y1 = Math.min(1, y1 + py);
+        if (y1 - y0 < 0.35f) {
+            float c = (y0 + y1) / 2;
+            y0 = Math.max(0, c - 0.175f);
+            y1 = Math.min(1, c + 0.175f);
+        }
+        return new float[]{x0, y0, x1, y1};
+    }
+
+    private android.media.MediaPlayer refMp;
+    private RefVideoBox refMpBox;
+    private boolean refMpReady, refMpBusy;
+    private long refMpBusyAt;
+    private float refSought = Float.NaN, refPending = Float.NaN;
+    private static java.lang.reflect.Method seekClosest;
+
+    private void openRefVideo(final RefVideoBox box, final Uri uri) {
+        box.tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
+                startRefPlayer(box, new android.view.Surface(st), uri);
+            }
+
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
+            }
+
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) {
+                if (refMpBox == box) releaseRefPlayer();
+                return true;
+            }
+
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {
+            }
+        });
+    }
+
+    /** The video is never played on its own: it is moved to the skeleton's time, picture by picture, so both stay together. */
+    private void startRefPlayer(final RefVideoBox box, android.view.Surface surface, Uri uri) {
+        releaseRefPlayer();
+        final android.media.MediaPlayer mp = new android.media.MediaPlayer();
+        refMp = mp;
+        refMpBox = box;
+        try {
+            mp.setSurface(surface);
+            mp.setDataSource(this, uri);
+            mp.setVolume(0, 0);
+            mp.setOnPreparedListener(x -> {
+                if (refMp != mp) return;
+                refMpReady = true;
+                try {
+                    mp.start(); // some phones show nothing until the video has been started once
+                    mp.pause();
+                } catch (Exception ignored) {
+                }
+                refSought = Float.NaN;
+            });
+            mp.setOnSeekCompleteListener(x -> {
+                if (refMp != mp) return;
+                refMpBusy = false;
+                box.sv.vidT = refPending;
+                box.sv.invalidate();
+            });
+            mp.setOnErrorListener((x, a, b) -> {
+                if (refMp == mp) refVideoFail();
+                return true;
+            });
+            mp.prepareAsync();
+        } catch (Exception e) {
+            refVideoFail();
+        }
+    }
+
+    private void refVideoFail() {
+        releaseRefPlayer();
+        refVideoFailId = refSel == null ? -1 : refSel.id;
+        refVideoMsg = "원본 영상을 못 열어서 뼈대만 보여요 (옮기거나 지웠을 수 있어요)";
+        ui.post(() -> {
+            if (screen == S_REF) show(S_REF);
+        });
+    }
+
+    private void releaseRefPlayer() {
+        android.media.MediaPlayer mp = refMp;
+        refMp = null;
+        refMpBox = null;
+        refMpReady = false;
+        refMpBusy = false;
+        refSought = Float.NaN;
+        if (mp != null) {
+            try {
+                mp.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** from the tick: move the video to the skeleton's time when the shown picture is a frame or more behind */
+    private void followRefVideo() {
+        android.media.MediaPlayer mp = refMp;
+        if (mp == null || !refMpReady || screen != S_REF || ref == null) return;
+        long now = SystemClock.uptimeMillis();
+        if (refMpBusy && now - refMpBusyAt < 700) return;
+        float want = tm;
+        float step = 0.5f / Math.max(10f, ref.fps);
+        if (!Float.isNaN(refSought) && Math.abs(want - refSought) < step) return;
+        refMpBusy = true;
+        refMpBusyAt = now;
+        refSought = want;
+        refPending = want;
+        try {
+            long ms = Math.max(0, (long) (want * 1000));
+            if (seekClosest == null) {
+                try {
+                    seekClosest = android.media.MediaPlayer.class.getMethod("seekTo", long.class, int.class);
+                } catch (Exception ignored) {
+                }
+            }
+            if (seekClosest != null) seekClosest.invoke(mp, ms, 3 /* SEEK_CLOSEST: the exact picture, Android 8+ */);
+            else mp.seekTo((int) ms);
+        } catch (Exception e) {
+            refMpBusy = false;
+        }
+    }
+
     private void pickVideo() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("video/*");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
             startActivityForResult(i, PICK_VIDEO);
         } catch (Exception e) {
@@ -1661,7 +2123,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (code != PICK_VIDEO || result != RESULT_OK || data == null || data.getData() == null) return;
-        extract(data.getData());
+        Uri u = data.getData();
+        try { // 1.4.0: keep the right to open the video later (it stays where it is on the phone)
+            getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        extract(u);
     }
 
     /** Pulls the body points out of the picked video, once, on a background thread. The video is only read. */
@@ -1672,6 +2139,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         extractProg = 0;
         extractMsg = null;
         show(S_REF);
+        final String name = videoName(uri);
+        final float[] asp = {Float.NaN};
         new Thread(() -> {
             String err = null;
             SwingMath.Swing out = null;
@@ -1680,6 +2149,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
             try {
                 mr.setDataSource(SwingActivity.this, uri);
                 long durMs = parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION), 0);
+                int rot = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION), 0);
+                int vw = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), 0);
+                int vh = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT), 0);
                 int frames = (int) parseLong(mr.extractMetadata(32 /* METADATA_KEY_VIDEO_FRAME_COUNT, Android 9+ */), 0);
                 float fps = frames > 0 && durMs > 0 ? frames * 1000f / durMs : 30;
                 if (fps < 10 || fps > 240) fps = 30;
@@ -1708,6 +2180,15 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     if (b == null) b = mr.getFrameAtTime((long) (idx / fps * 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST);
                     extractProg = (i + 1f) / n;
                     if (b == null) continue;
+                    if ((rot == 90 || rot == 270) && vw != vh && b.getWidth() == vw && b.getHeight() == vh) {
+                        // 1.4.0: turn the picture the way the video is watched, so the skeleton fits the video
+                        android.graphics.Matrix mx = new android.graphics.Matrix();
+                        mx.postRotate(rot);
+                        Bitmap rb = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), mx, true);
+                        b.recycle();
+                        b = rb;
+                    }
+                    if (Float.isNaN(asp[0])) asp[0] = b.getWidth() / (float) b.getHeight();
                     if (b.getHeight() > 720) {
                         Bitmap sb = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * 720f / b.getHeight()), 720, true);
                         b.recycle();
@@ -1768,8 +2249,16 @@ public class SwingActivity extends Activity implements CameraController.Listener
             ui.post(() -> {
                 extracting = false;
                 if (res != null) {
-                    ref = res;
+                    RefEntry e = new RefEntry();
+                    e.id = System.currentTimeMillis();
+                    e.uri = uri.toString();
+                    e.name = name;
+                    e.aspect = asp[0];
+                    e.s = res;
+                    refs.add(e);
+                    selectRef(e);
                     saveRef();
+                    saveRefIndex();
                     extractMsg = null;
                     tm = -1;
                     toast(res.note.isEmpty() ? "기준 영상의 뼈대를 뽑았어요" : "기준 영상의 뼈대를 뽑았어요 (" + res.note + ")");
@@ -1808,8 +2297,21 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "플레이트 보이기", "카메라 화면에 홈플레이트 모양을 겹쳐 그려요. 진짜 플레이트가 그 모양에 겹치게 폰을 옮기면 매번 같은 자리, 같은 각도로 찍을 수 있어요.",
                 "최고 스윙", "마음에 드는 스윙에 ⭐를 누르면 저장돼요. 비교 화면에서 방금 스윙과 나란히, 또는 겹쳐서 볼 수 있어요.",
                 "폰 자리", "타자 앞쪽 대각선(투수 쪽으로 45도, 약 3m)이에요. TV 타격 연습은 지금처럼 홈플레이트 건너편 정면이에요.",
-                "기준 영상", "스윙 연습과 같은 각도로 찍은 영상이어야 해요. 폰에서 골라 넣으면 처음 한 번 뼈대를 뽑아 두고, 영상은 이 폰 안 원래 자리에 그대로 있어요. 영상 속 타자가 반대 손이면 좌우를 뒤집어요. AI 영상은 손이나 배트 움직임이 어색할 때가 있어서 값이 틀어질 수 있어요.",
-                "기록", "스윙은 영상이 아니라 뼈대로 이 폰에만 저장돼요. 오늘 것과 최고 스윙만 남아요.");
+                "기록", "스윙은 영상이 아니라 뼈대로 이 폰에만 저장돼요. 오늘 것과 최고 스윙만 남아요.",
+                "#기준 영상", "",
+                "좋은 기준 영상", "스윙 연습 폰 자리와 같은 각도(타자 앞쪽 대각선, 투수 쪽)에서 찍은 영상이 좋아요. 머리부터 발, 배트 끝까지 다 보이게, 카메라는 고정하고 확대 없이, 스윙 한 번이 들어 있으면 돼요.",
+                "여러 개 넣고 고르기", "기준 영상은 " + MAX_REFS + "개까지 넣어 두고 '기준 영상 고르기'에서 골라 써요. 뼈대는 영상마다 처음 넣을 때 한 번만 뽑아 저장해서, 바꿔 골라도 다시 뽑지 않아요.",
+                "영상은 폰에 그대로", "영상은 이 폰 안 원래 자리에 그대로 있고, 앱은 그 위치와 뽑은 뼈대만 기억해요. 영상을 옮기거나 지우면 뼈대만 보여요. 인터넷으로 올라가는 것은 없어요.",
+                "영상+뼈대 · 뼈대만", "영상+뼈대는 원래 영상 위에 뽑은 뼈대를 겹쳐서, 타자가 있는 쪽을 크게 보여 줘요. 뼈대만은 몸 크기를 맞춘 막대 그림만 보여요.",
+                "영상 속 타자 · 좌우 뒤집기", "영상 속 타자가 지금 설정(우타·좌타)과 반대 손이면 비교할 때 좌우를 뒤집어서 같은 방향으로 맞춰요. 영상+뼈대 화면은 영상 그대로 보여요.",
+                "각도 확인", "어깨가 보이는 폭으로 기준 영상과 내 폰 자리가 비슷한 각도인지 봐요. 많이 다르면 노란 글씨로 알려 줘요. 같은 각도로 찍은 영상이 비교에 좋아요.",
+                "AI 영상", "AI로 만든 영상은 손이나 배트 움직임이 어색할 때가 있어서 값이 틀어질 수 있어요. 이상하면 직접 찍은 스윙을 기준으로 써 보세요.",
+                "#비교 화면", "",
+                "맞추기", "'시작·맞는 순간'은 두 스윙의 시작과 맞는 순간을 맞춰서 같은 단계끼리 보여 줘요. '맞는 순간만'은 맞는 순간만 맞추고 나머지는 실제 시간대로 보여서, 누가 더 일찍 시작했는지 보여요. 둘 다 맞는 순간에서 잠깐 멈춰요.",
+                "차이 한 줄", "맞는 순간 손 높이는 엉덩이를 0, 어깨를 100으로 친 값이라 키가 달라도 비교돼요. 시작→맞는 순간은 걸린 시간(초)이에요. cm로는 비교하지 않아요.",
+                "색", "기준 영상은 초록, 최고 스윙은 노랑, 방금 스윙은 파랑이에요. 배트 끝과 손이 지나간 길도 같은 색으로 그려요.",
+                "#소리", "",
+                "배트·미트·함성", "배트·미트 소리는 Kenney의 Impact Sounds(CC0, 무료)예요. 함성은 앱에서 직접 만든 소리예요. 설정의 음성 탭에서 내 파일로 바꿀 수 있어요.");
     }
 
     // ---------------------------------------------------------------- the stick figure player
@@ -1817,11 +2319,16 @@ public class SwingActivity extends Activity implements CameraController.Listener
     /** Draws one or more swings as stick figures, played together (starts and contacts lined up). */
     private final class SwingView extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path path = new Path();
         final List<SwingMath.Swing> sw = new ArrayList<SwingMath.Swing>();
         final List<Integer> colors = new ArrayList<Integer>();
+        final List<Integer> trails = new ArrayList<Integer>();
         final List<Boolean> mains = new ArrayList<Boolean>();
         /** for a side-by-side pane: the swing whose clock runs the playback */
         SwingMath.Swing syncTo;
+        /** 1.4.0: drawn over the original video (points in video-height units, put at vox + x * vk), at the shown picture's time */
+        boolean vid;
+        float vox, voy, vk = 1, vidT = Float.NaN;
 
         SwingView() {
             super(SwingActivity.this);
@@ -1830,9 +2337,15 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
 
         void add(SwingMath.Swing s, int color, boolean main) {
+            add(s, color, main, 0);
+        }
+
+        /** trail = colour of this swing's bat and hand paths (0 = by phase: getting ready, contact, finish) */
+        void add(SwingMath.Swing s, int color, boolean main, int trail) {
             sw.add(s);
             colors.add(color);
             mains.add(main);
+            trails.add(trail);
         }
 
         private SwingMath.Swing master() {
@@ -1846,72 +2359,70 @@ public class SwingActivity extends Activity implements CameraController.Listener
             SwingMath.Swing m = master();
             if (m == null) return;
             float W = getWidth(), H = getHeight();
-            float scale = Math.min(W / 6f, H / 5.4f);
-            float ox = W / 2, oy = H * 0.42f;
-            for (int i = 0; i < sw.size(); i++) {
-                SwingMath.Swing s = sw.get(i);
-                float ts = s == m ? tm : SwingMath.syncTime(m, tm, s);
-                drawOne(c, s, colors.get(i), ts, ox, oy, scale, sw.size() > 1 && i > 0);
+            float now = vid && !Float.isNaN(vidT) ? vidT : tm;
+            if (vid) {
+                SwingMath.Swing s = sw.get(0);
+                float L = SwingMath.frameOf(s)[2];
+                drawOne(c, s, colors.get(0), trails.get(0), now, 0, 0, vox, voy, vk, vk * L, false, false);
+            } else {
+                float scale = Math.min(W / 6f, H / 5.4f);
+                float ox = W / 2, oy = H * 0.42f;
+                for (int i = 0; i < sw.size(); i++) {
+                    SwingMath.Swing s = sw.get(i);
+                    float ts = s == m ? now : syncContactOnly ? s.t[s.contact] + (now - m.t[m.contact]) : SwingMath.syncTime(m, now, s);
+                    float[] fr = SwingMath.frameOf(s);
+                    drawOne(c, s, colors.get(i), trails.get(i), ts, fr[0], fr[1], ox, oy, scale / fr[2], scale, s.rhb != rhb, sw.size() > 1 && i > 0);
+                }
             }
             // where we are in the swing
             p.setStyle(Paint.Style.FILL);
             p.setTextSize(Ui.dp(12));
             p.setTextAlign(Paint.Align.RIGHT);
-            float rel = tm - m.t[m.contact];
-            String phase = tm < m.t[m.start] ? "준비" : tm < m.t[m.contact] - 0.02f ? "스윙" : Math.abs(rel) <= 0.04f ? "맞는 순간" : "마무리";
+            float rel = now - m.t[m.contact];
+            String phase = now < m.t[m.start] ? "준비" : now < m.t[m.contact] - 0.02f ? "스윙" : Math.abs(rel) <= 0.04f ? "맞는 순간" : "마무리";
             p.setColor(Math.abs(rel) <= 0.04f ? Ui.YELLOW : Ui.SUB2);
             c.drawText(phase, W - Ui.dp(8), Ui.dp(20), p);
         }
 
-        private void drawOne(Canvas c, SwingMath.Swing s, int color, float ts, float ox, float oy, float scale, boolean second) {
-            float[] fr = SwingMath.frameOf(s);
-            boolean mirror = s.rhb != rhb;
-            float k = scale / fr[2];
-            // to the screen
+        /**
+         * One swing at time ts. A point (x, y) goes to (ox ± (x - fx) * k, oy + (y - fy) * k); unit = one torso length on
+         * the screen (sizes of the head and the head box).
+         */
+        private void drawOne(Canvas c, SwingMath.Swing s, int color, int trail, float ts, float fx, float fy, float ox, float oy,
+                             float k, float unit, boolean mirror, boolean second) {
+            ToScreen mp = new ToScreen(fx, fy, ox, oy, k, mirror);
             float[] tip = new float[2];
             float[] now = SwingMath.at(s, ts, tip);
             // head box at the start
             float hx0 = SwingMath.x(s, s.start, SwingMath.NOSE), hy0 = SwingMath.y(s, s.start, SwingMath.NOSE);
             if (!second && !Float.isNaN(hx0)) {
-                float X = sx(hx0, fr, ox, k, mirror), Y = sy(hy0, fr, oy, k);
+                float X = mp.x(hx0), Y = mp.y(hy0);
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(Ui.dp(1.5f));
                 p.setColor(0x88FFC93C);
                 p.setPathEffect(new DashPathEffect(new float[]{Ui.dp(4), Ui.dp(4)}, 0));
-                float r = 0.3f * scale;
+                float r = 0.3f * unit;
                 c.drawRect(X - r, Y - r * 1.15f, X + r, Y + r * 1.15f, p);
                 p.setPathEffect(null);
             }
-            // paths up to now: bat tip (by phase) and hands
-            p.setStyle(Paint.Style.STROKE);
-            for (int f = 1; f < s.n() && s.t[f] <= ts; f++) {
-                float ax = s.tip[f - 1][0], ay = s.tip[f - 1][1], bx = s.tip[f][0], by = s.tip[f][1];
-                if (Float.isNaN(ax) || Float.isNaN(bx)) continue;
-                p.setStrokeWidth(Ui.dp(3));
-                p.setColor(f < s.contact - 1 ? 0xAA6FB3FF : f <= s.contact + 1 ? 0xFFFFC93C : 0xAAFF6B5E);
-                c.drawLine(sx(ax, fr, ox, k, mirror), sy(ay, fr, oy, k), sx(bx, fr, ox, k, mirror), sy(by, fr, oy, k), p);
-            }
-            p.setStrokeWidth(Ui.dp(1.5f));
-            p.setColor(second ? 0x886FB3FF : 0x883DDC84);
-            for (int f = Math.max(1, s.start); f < s.n() && s.t[f] <= ts; f++) {
-                float ax = SwingMath.handX(s, f - 1), ay = SwingMath.handY(s, f - 1), bx = SwingMath.handX(s, f), by = SwingMath.handY(s, f);
-                if (Float.isNaN(ax) || Float.isNaN(bx)) continue;
-                c.drawLine(sx(ax, fr, ox, k, mirror), sy(ay, fr, oy, k), sx(bx, fr, ox, k, mirror), sy(by, fr, oy, k), p);
-            }
+            // paths up to now, smoothed: bat tip and hands
+            trail(c, s, true, 0, ts, mp, trail, second, Ui.dp(trail != 0 ? 3.5f : 3));
+            trail(c, s, false, Math.max(0, s.start), ts, mp, trail, second, Ui.dp(trail != 0 ? 2.5f : 1.5f));
             // body
+            p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Ui.dp(4));
             p.setColor(color);
             for (int[] b : SwingMath.BONES) {
                 float x1 = now[b[0] * 2], y1 = now[b[0] * 2 + 1], x2 = now[b[1] * 2], y2 = now[b[1] * 2 + 1];
                 if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
-                c.drawLine(sx(x1, fr, ox, k, mirror), sy(y1, fr, oy, k), sx(x2, fr, ox, k, mirror), sy(y2, fr, oy, k), p);
+                c.drawLine(mp.x(x1), mp.y(y1), mp.x(x2), mp.y(y2), p);
             }
             // hip line in yellow
             float hx1 = now[SwingMath.LHIP * 2], hx2 = now[SwingMath.RHIP * 2];
             if (!Float.isNaN(hx1) && !Float.isNaN(hx2) && !second) {
                 p.setStrokeWidth(Ui.dp(6));
                 p.setColor(Ui.YELLOW);
-                c.drawLine(sx(hx1, fr, ox, k, mirror), sy(now[SwingMath.LHIP * 2 + 1], fr, oy, k), sx(hx2, fr, ox, k, mirror), sy(now[SwingMath.RHIP * 2 + 1], fr, oy, k), p);
+                c.drawLine(mp.x(hx1), mp.y(now[SwingMath.LHIP * 2 + 1]), mp.x(hx2), mp.y(now[SwingMath.RHIP * 2 + 1]), p);
             }
             // neck to head, and the head
             float nx = now[0], ny = now[1];
@@ -1923,9 +2434,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (!Float.isNaN(nx)) {
                 p.setStrokeWidth(Ui.dp(3));
                 p.setColor(color);
-                float HX = sx(nx, fr, ox, k, mirror), HY = sy(ny, fr, oy, k);
-                if (!Float.isNaN(sh[0])) c.drawLine(sx(sh[0], fr, ox, k, mirror), sy(sh[1], fr, oy, k), HX, HY + 0.15f * scale, p);
-                c.drawCircle(HX, HY, 0.22f * scale, p);
+                float HX = mp.x(nx), HY = mp.y(ny);
+                if (!Float.isNaN(sh[0])) c.drawLine(mp.x(sh[0]), mp.y(sh[1]), HX, HY + 0.15f * unit, p);
+                c.drawCircle(HX, HY, 0.22f * unit, p);
             }
             // bat from the hands to the tip
             float hx = (Float.isNaN(now[SwingMath.LWR * 2]) || Float.isNaN(now[SwingMath.RWR * 2])) ? Float.NaN
@@ -1934,27 +2445,125 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (!Float.isNaN(tip[0]) && !Float.isNaN(hx)) {
                 p.setStrokeWidth(Ui.dp(6));
                 p.setColor(0xFFC98B4A);
-                c.drawLine(sx(hx, fr, ox, k, mirror), sy(hy, fr, oy, k), sx(tip[0], fr, ox, k, mirror), sy(tip[1], fr, oy, k), p);
+                c.drawLine(mp.x(hx), mp.y(hy), mp.x(tip[0]), mp.y(tip[1]), p);
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Ui.YELLOW);
-                c.drawCircle(sx(tip[0], fr, ox, k, mirror), sy(tip[1], fr, oy, k), Ui.dp(5), p);
+                c.drawCircle(mp.x(tip[0]), mp.y(tip[1]), Ui.dp(5), p);
             }
             // joints
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
             for (int j = 1; j < SwingMath.JOINTS; j++) {
                 if (Float.isNaN(now[j * 2])) continue;
-                c.drawCircle(sx(now[j * 2], fr, ox, k, mirror), sy(now[j * 2 + 1], fr, oy, k), Ui.dp(3.5f), p);
+                c.drawCircle(mp.x(now[j * 2]), mp.y(now[j * 2 + 1]), Ui.dp(3.5f), p);
             }
         }
 
-        private float sx(float x, float[] fr, float ox, float k, boolean mirror) {
-            float d = (x - fr[0]) * k;
+        /**
+         * 1.4.0: the bat tip (tip = true) or hands path from frame `from` up to time ts, smoothed (weighted average
+         * of 5 frames) and drawn as curves through the middles of the points, so it does not zigzag.
+         */
+        private void trail(Canvas c, SwingMath.Swing s, boolean tip, int from, float ts, ToScreen mp, int trail, boolean second, float width) {
+            int n = s.n();
+            int last = from - 1;
+            while (last + 1 < n && s.t[last + 1] <= ts) last++;
+            if (last <= from) return;
+            int m = last - from + 1;
+            boolean extra = last + 1 < n && s.t[last + 1] > s.t[last];
+            float[] rx = new float[m + 1], ry = new float[m + 1];
+            int[] fi = new int[m + 1];
+            for (int i = 0; i < m; i++) {
+                int f = from + i;
+                rx[i] = tip ? s.tip[f][0] : SwingMath.handX(s, f);
+                ry[i] = tip ? s.tip[f][1] : SwingMath.handY(s, f);
+                fi[i] = f;
+            }
+            int cnt = m;
+            if (extra) {
+                // the bit from the last frame to now
+                float a = (ts - s.t[last]) / (s.t[last + 1] - s.t[last]);
+                float nx = tip ? s.tip[last + 1][0] : SwingMath.handX(s, last + 1);
+                float ny = tip ? s.tip[last + 1][1] : SwingMath.handY(s, last + 1);
+                if (a > 0.02f && !Float.isNaN(nx) && !Float.isNaN(rx[m - 1])) {
+                    rx[m] = rx[m - 1] + (nx - rx[m - 1]) * a;
+                    ry[m] = ry[m - 1] + (ny - ry[m - 1]) * a;
+                    fi[m] = last;
+                    cnt = m + 1;
+                }
+            }
+            float[] xs = new float[cnt], ys = new float[cnt];
+            int[] col = new int[cnt];
+            final int[] w = {1, 2, 3, 2, 1};
+            for (int i = 0; i < cnt; i++) {
+                col[i] = trail != 0 ? (tip ? trail : (trail & 0x00FFFFFF) | 0xAA000000)
+                        : tip ? (fi[i] < s.contact - 1 ? 0xAA6FB3FF : fi[i] <= s.contact + 1 ? 0xFFFFC93C : 0xAAFF6B5E)
+                        : (second ? 0x886FB3FF : 0x883DDC84);
+                if (Float.isNaN(rx[i]) || Float.isNaN(ry[i])) {
+                    xs[i] = Float.NaN;
+                    ys[i] = Float.NaN;
+                    continue;
+                }
+                float sx = 0, sy = 0, sw = 0;
+                for (int d = -2; d <= 2; d++) {
+                    int q = i + d;
+                    if (q < 0 || q >= cnt || Float.isNaN(rx[q]) || Float.isNaN(ry[q])) continue;
+                    sx += rx[q] * w[d + 2];
+                    sy += ry[q] * w[d + 2];
+                    sw += w[d + 2];
+                }
+                if (i == cnt - 1) { // the newest point stays where it is, so the path reaches the bat
+                    sx = rx[i];
+                    sy = ry[i];
+                    sw = 1;
+                }
+                xs[i] = mp.x(sx / sw);
+                ys[i] = mp.y(sy / sw);
+            }
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(width);
+            int i = 0;
+            while (i < cnt) {
+                if (Float.isNaN(xs[i])) {
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j + 1 < cnt && !Float.isNaN(xs[j + 1]) && col[j + 1] == col[i]) j++;
+                int e = j + 1 < cnt && !Float.isNaN(xs[j + 1]) ? j + 1 : j; // joined to the next colour's first point
+                if (e > i) {
+                    path.reset();
+                    path.moveTo(xs[i], ys[i]);
+                    for (int q = i + 1; q < e; q++) path.quadTo(xs[q], ys[q], (xs[q] + xs[q + 1]) / 2, (ys[q] + ys[q + 1]) / 2);
+                    path.lineTo(xs[e], ys[e]);
+                    p.setColor(col[i]);
+                    c.drawPath(path, p);
+                }
+                i = j + 1;
+            }
+        }
+    }
+
+    /** where a skeleton point goes on the screen */
+    private static final class ToScreen {
+        final float fx, fy, ox, oy, k;
+        final boolean mirror;
+
+        ToScreen(float fx, float fy, float ox, float oy, float k, boolean mirror) {
+            this.fx = fx;
+            this.fy = fy;
+            this.ox = ox;
+            this.oy = oy;
+            this.k = k;
+            this.mirror = mirror;
+        }
+
+        float x(float x) {
+            float d = (x - fx) * k;
             return ox + (mirror ? -d : d);
         }
 
-        private float sy(float y, float[] fr, float oy, float k) {
-            return oy + (y - fr[1]) * k;
+        float y(float y) {
+            return oy + (y - fy) * k;
         }
     }
 }
