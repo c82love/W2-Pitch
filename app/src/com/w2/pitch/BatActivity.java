@@ -557,14 +557,20 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         return r;
     }
 
+    private int pageScreen = -1;
+
     private void setPage(View v, boolean scroll) {
         hideBars();
         page.removeAllViews();
+        // 1.4.2: drawn again after a button press = the same place; another screen = from the top
+        if (screen != pageScreen) Ui.forgetScroll("bpg");
+        pageScreen = screen;
         if (v == null) return;
         if (scroll) {
             ScrollView sv = new ScrollView(this);
             sv.setFillViewport(true);
             sv.addView(v);
+            Ui.keepScroll(sv, "bpg" + screen + (getResources().getConfiguration().orientation == 2 ? "L" : "P"));
             v = sv;
         }
         page.addView(v, new FrameLayout.LayoutParams(-1, -1));
@@ -1101,6 +1107,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             ol.leftMargin = Ui.dp(14);
             ScrollView sv = new ScrollView(this);
             sv.addView(opts);
+            Ui.keepScroll(sv, "bpgopts" + screen);
             row.addView(sv, ol);
             v = row;
             setPage(v, false);

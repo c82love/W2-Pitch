@@ -1504,6 +1504,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return c;
     }
 
+    /** 1.4.2: a whole screen that scrolls and keeps its place when drawn again after a button press */
+    private View pageScroll(View body) {
+        View v = scroll(body, false);
+        if (v instanceof ScrollView) Ui.keepScroll((ScrollView) v, "mpg" + screen + "t" + statsTab + (getResources().getConfiguration().orientation == 2 ? "L" : "P"));
+        return v;
+    }
+
     private View scroll(View body, boolean center) {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
@@ -1515,7 +1522,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return sv;
     }
 
+    private int pageScreen = -1;
+
     private void setScreen(View v) {
+        if (screen != pageScreen) Ui.forgetScroll("mpg"); // 1.4.2: another screen starts from the top
+        pageScreen = screen;
         root.removeAllViews();
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
         Ui.tidy(v);
@@ -1718,7 +1729,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             body.addView(buttons, Ui.lpTop(-1, -2, 12));
             body.addView(clear, Ui.lpTop(-1, Ui.dp(44), 10));
         }
-        setScreen(scroll(body, false));
+        setScreen(pageScroll(body));
     }
 
     private int countGames() {
@@ -1817,7 +1828,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }), Ui.lpTop(-1, Ui.dp(44), 10));
         }
-        setScreen(scroll(body, false));
+        setScreen(pageScroll(body));
     }
 
     private File swingToday() {
@@ -1909,7 +1920,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }), Ui.lpTop(-1, Ui.dp(44), 10));
         }
-        setScreen(scroll(body, false));
+        setScreen(pageScroll(body));
     }
 
     private void confirmClear() {
@@ -2501,6 +2512,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout.LayoutParams zip = new LinearLayout.LayoutParams(land ? 0 : Ui.dp(64), Ui.dp(48), land ? 1 : 0);
         zoomOut.setLayoutParams(zop);
         zoomIn.setLayoutParams(zip);
+        final int panelY = panelScroll.getScrollY(); // 1.4.2: the zone panel keeps its place when drawn again
         panelScroll.removeAllViews();
         if (live) {
             panelScroll.setVisibility(View.GONE);
@@ -2509,6 +2521,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         } else {
             panelScroll.setVisibility(zonePanelOpen ? View.VISIBLE : View.GONE);
             panelScroll.addView(buildZonePanel(), new ScrollView.LayoutParams(-1, -2));
+            if (panelY > 0) panelScroll.post(() -> panelScroll.scrollTo(0, panelY));
             updateZoomText();
             board.setVisibility(View.GONE);
             callView.setVisibility(View.GONE);

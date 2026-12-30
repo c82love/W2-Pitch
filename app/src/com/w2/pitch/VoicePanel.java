@@ -79,6 +79,7 @@ final class VoicePanel {
 
         ScrollView sv = new ScrollView(a);
         sv.addView(box, new ScrollView.LayoutParams(-1, -2));
+        Ui.keepScroll(sv, (batting ? "bat" : "set") + "V" + (land ? "L" : "P")); // 1.4.2: a button press keeps the place
         return sv;
     }
 

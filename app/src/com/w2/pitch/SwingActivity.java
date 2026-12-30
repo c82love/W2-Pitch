@@ -241,7 +241,6 @@ public class SwingActivity extends Activity implements CameraController.Listener
     protected void onPause() {
         resumed = false;
         camera.stop();
-        releaseRefPlayer();
         ui.removeCallbacks(tick);
         super.onPause();
     }
@@ -249,6 +248,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     @Override
     protected void onDestroy() {
         cancelExtract = true;
+        dropRefFrames();
         ui.removeCallbacksAndMessages(null);
         if (pose != null) pose.close();
         super.onDestroy();
@@ -615,9 +615,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
     // ---------------------------------------------------------------- screens
 
     private void show(int s) {
+        if (s != screen) Ui.forgetScroll("sw"); // 1.4.2: another screen starts from the top; a button press keeps the place
         screen = s;
         hideBars();
-        releaseRefPlayer();
+        if (s != S_REF) dropRefFrames();
+        else refBox = null;
         holdAtT = Float.NaN;
         views.clear();
         seek = null;
@@ -717,6 +719,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 ScrollView sv = new ScrollView(this);
                 sv.setFillViewport(true);
                 sv.addView(right);
+                Ui.keepScroll(sv, "sw" + screen + "L");
                 r = sv;
             }
             LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Ui.dp(340), -1);
@@ -747,6 +750,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     }
                 };
                 sv.addView(right);
+                Ui.keepScroll(sv, "sw" + screen + "P");
                 body.addView(sv, Ui.lpTop(-1, -2, 8));
                 for (View m : moved) body.addView(m, m.getLayoutParams());
             } else if (right.getClass() == View.class) {
@@ -1649,6 +1653,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         list.addView(refB, Ui.lpTop(-1, Ui.dp(52), 10));
         ScrollView sv = new ScrollView(this);
         sv.addView(list);
+        Ui.keepScroll(sv, "sw" + screen + "list" + (land() ? "L" : "P"));
         c.addView(sv, Ui.lpTop(-1, 0, 6));
         ((LinearLayout.LayoutParams) sv.getLayoutParams()).weight = 1;
         LinearLayout right = Ui.vbox(this);
@@ -1936,7 +1941,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     /** The reference video with its skeleton on top, zoomed in on the batter. */
     private final class RefVideoBox extends FrameLayout {
-        final TextureView tv;
+        final FrameView fv;
         final SwingView sv;
         final float aspect;
         final float[] crop;
@@ -1944,8 +1949,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         RefVideoBox(SwingMath.Swing s, float aspect) {
             super(SwingActivity.this);
             this.aspect = aspect;
-            tv = new TextureView(SwingActivity.this);
-            addView(tv, new FrameLayout.LayoutParams(-1, -1));
+            fv = new FrameView();
+            addView(fv, new FrameLayout.LayoutParams(-1, -1));
             sv = new SwingView();
             sv.vid = true;
             sv.add(s, Ui.GREEN, true);
@@ -1961,10 +1966,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float cw = crop[2] - crop[0], ch = crop[3] - crop[1];
             float k = Math.min(W / cw, H / ch);
             float ox = (W - cw * k) / 2 - crop[0] * k, oy = (H - ch * k) / 2 - crop[1] * k;
-            android.graphics.Matrix m = new android.graphics.Matrix();
-            m.setScale(aspect * k / W, k / H);
-            m.postTranslate(ox, oy);
-            tv.setTransform(m);
+            fv.ox = ox;
+            fv.oy = oy;
+            fv.k = k;
+            fv.invalidate();
             sv.vox = ox;
             sv.voy = oy;
             sv.vk = k;
@@ -2006,70 +2011,106 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return new float[]{x0, y0, x1, y1};
     }
 
-    private android.media.MediaPlayer refMp;
-    private RefVideoBox refMpBox;
-    private boolean refMpReady, refMpBusy;
-    private long refMpBusyAt;
-    private float refSought = Float.NaN, refPending = Float.NaN;
-    private static java.lang.reflect.Method seekClosest;
-
-    private void openRefVideo(final RefVideoBox box, final Uri uri) {
-        box.tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
-                startRefPlayer(box, new android.view.Surface(st), uri);
-            }
-
-            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
-            }
-
-            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) {
-                if (refMpBox == box) releaseRefPlayer();
-                return true;
-            }
-
-            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {
-            }
-        });
+    /**
+     * 1.4.2: the reference video is no longer played by the phone's player and followed. The player's own clock
+     * and seeking could not be trusted to show the picture of the skeleton's time (on the phone the skeleton came
+     * after the video). Now the very pictures the skeleton was read from are taken out of the video again, the same
+     * way, kept in memory only while this screen is open, and each skeleton is drawn on its own picture.
+     */
+    private static final class RefFrames {
+        RefEntry entry;
+        SwingMath.Swing s;
+        Bitmap[] img;
+        volatile int loaded;
+        volatile boolean done, failed;
     }
 
-    /** The video is never played on its own: it is moved to the skeleton's time, picture by picture, so both stay together. */
-    private void startRefPlayer(final RefVideoBox box, android.view.Surface surface, Uri uri) {
-        releaseRefPlayer();
-        final android.media.MediaPlayer mp = new android.media.MediaPlayer();
-        refMp = mp;
-        refMpBox = box;
-        try {
-            mp.setSurface(surface);
-            mp.setDataSource(this, uri);
-            mp.setVolume(0, 0);
-            mp.setOnPreparedListener(x -> {
-                if (refMp != mp) return;
-                refMpReady = true;
-                try {
-                    mp.start(); // some phones show nothing until the video has been started once
-                    mp.pause();
-                } catch (Exception ignored) {
-                }
-                refSought = Float.NaN;
-            });
-            mp.setOnSeekCompleteListener(x -> {
-                if (refMp != mp) return;
-                refMpBusy = false;
-                box.sv.vidT = refPending;
-                box.sv.invalidate();
-            });
-            mp.setOnErrorListener((x, a, b) -> {
-                if (refMp == mp) refVideoFail();
-                return true;
-            });
-            mp.prepareAsync();
-        } catch (Exception e) {
-            refVideoFail();
+    private RefFrames refFrames;
+    private RefVideoBox refBox;
+
+    /** draws one taken-out picture, placed like the skeleton (video-height units at ox + x * k) */
+    private final class FrameView extends View {
+        Bitmap bmp;
+        float ox, oy, k = 1;
+        final Paint fp = new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.Matrix m = new android.graphics.Matrix();
+
+        FrameView() {
+            super(SwingActivity.this);
+            tp.setColor(Ui.SUB);
+            tp.setTextSize(Ui.dp(12));
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            Bitmap b = bmp;
+            if (b != null && !b.isRecycled()) {
+                float sc = k / b.getHeight();
+                m.setScale(sc, sc);
+                m.postTranslate(ox, oy);
+                c.drawBitmap(b, m, fp);
+            }
+            RefFrames rf = refFrames;
+            if (rf != null && !rf.done && rf.img != null)
+                c.drawText("영상 장면 불러오는 중 " + rf.loaded + "/" + rf.img.length, Ui.dp(10), getHeight() - Ui.dp(10), tp);
         }
     }
 
+    private void openRefVideo(final RefVideoBox box, final Uri uri) {
+        refBox = box;
+        RefFrames rf = refFrames;
+        if (rf != null && rf.entry == refSel && rf.s == ref && rf.img != null && rf.img.length == ref.n()) {
+            followRefVideo(); // drawn again after a button press: the pictures are already here
+            return;
+        }
+        final RefFrames nf = new RefFrames();
+        nf.entry = refSel;
+        nf.s = ref;
+        nf.img = new Bitmap[ref.n()];
+        refFrames = nf;
+        final float[] t = ref.t.clone();
+        new Thread(() -> {
+            Grabber g = null;
+            try {
+                g = new Grabber(uri);
+                long budget = Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 5);
+                int th = 0, tw = 0;
+                for (int i = 0; i < t.length && refFrames == nf; i++) {
+                    long us = Math.round(t[i] * 1_000_000.0);
+                    Bitmap b = g.grab(g.indexAt(us), us);
+                    if (b == null) continue;
+                    if (th == 0) {
+                        // size: at most 720 high, and all the pictures together within the memory budget
+                        float asp = b.getWidth() / (float) b.getHeight();
+                        double per = budget / (double) Math.max(1, t.length);
+                        th = (int) Math.min(Math.min(720, b.getHeight()), Math.sqrt(per / (2 * asp)));
+                        th = Math.max(120, th);
+                        tw = Math.max(1, Math.round(th * asp));
+                    }
+                    Bitmap o = Bitmap.createBitmap(tw, th, Bitmap.Config.RGB_565);
+                    new Canvas(o).drawBitmap(b, null, new android.graphics.Rect(0, 0, tw, th), new Paint(Paint.FILTER_BITMAP_FLAG));
+                    b.recycle();
+                    nf.img[i] = o;
+                    nf.loaded++;
+                }
+                if (nf.loaded == 0) nf.failed = true;
+            } catch (Throwable e) {
+                nf.failed = true;
+            } finally {
+                if (g != null) g.release();
+                nf.done = true;
+                ui.post(() -> {
+                    if (refFrames != nf) return;
+                    if (nf.failed && screen == S_REF) refVideoFail();
+                    else if (refBox != null) refBox.fv.invalidate();
+                });
+            }
+        }).start();
+    }
+
     private void refVideoFail() {
-        releaseRefPlayer();
+        dropRefFrames();
         refVideoFailId = refSel == null ? -1 : refSel.id;
         refVideoMsg = "원본 영상을 못 열어서 뼈대만 보여요 (옮기거나 지웠을 수 있어요)";
         ui.post(() -> {
@@ -2077,61 +2118,129 @@ public class SwingActivity extends Activity implements CameraController.Listener
         });
     }
 
-    private void releaseRefPlayer() {
-        android.media.MediaPlayer mp = refMp;
-        refMp = null;
-        refMpBox = null;
-        refMpReady = false;
-        refMpBusy = false;
-        refSought = Float.NaN;
-        if (mp != null) {
-            try {
-                mp.release();
-            } catch (Exception ignored) {
-            }
-        }
+    private void dropRefFrames() {
+        refFrames = null; // a loader still running sees this and stops
+        refBox = null;
     }
 
-    /** from the tick: move the video to the skeleton's time when the shown picture is a frame or more behind */
+    /** from the tick: show the skeleton's picture for the playback time, and draw the skeleton of that very picture */
     private void followRefVideo() {
-        android.media.MediaPlayer mp = refMp;
-        if (mp == null || !refMpReady || screen != S_REF || ref == null) return;
-        long now = SystemClock.uptimeMillis();
-        if (refMpBusy && now - refMpBusyAt < 700) return;
-        // 1.4.1: go to the very picture a skeleton was taken from, and draw that skeleton (not one between two pictures)
-        float want = nearestFrameTime(ref, tm);
-        float step = 0.5f / Math.max(10f, ref.fps);
-        if (!Float.isNaN(refSought) && Math.abs(want - refSought) < step) return;
-        refMpBusy = true;
-        refMpBusyAt = now;
-        refSought = want;
-        refPending = want;
-        try {
-            long ms = Math.max(0, Math.round(want * 1000));
-            if (seekClosest == null) {
-                try {
-                    seekClosest = android.media.MediaPlayer.class.getMethod("seekTo", long.class, int.class);
-                } catch (Exception ignored) {
-                }
-            }
-            if (seekClosest != null) seekClosest.invoke(mp, ms, 3 /* SEEK_CLOSEST: the exact picture, Android 8+ */);
-            else mp.seekTo((int) ms);
-        } catch (Exception e) {
-            refMpBusy = false;
+        RefVideoBox box = refBox;
+        RefFrames rf = refFrames;
+        if (box == null || rf == null || rf.s != ref || screen != S_REF || ref == null || rf.img.length != ref.n()) return;
+        int i = nearestIndex(ref, tm);
+        int k = -1; // while loading: the nearest picture already there, and its own skeleton
+        for (int d = 0; d < rf.img.length && k < 0; d++) {
+            if (i - d >= 0 && rf.img[i - d] != null) k = i - d;
+            else if (i + d < rf.img.length && rf.img[i + d] != null) k = i + d;
         }
+        Bitmap b = k < 0 ? null : rf.img[k];
+        float vt = k < 0 ? Float.NaN : ref.t[k];
+        if (b != box.fv.bmp || !(vt == box.sv.vidT)) {
+            box.fv.bmp = b;
+            box.sv.vidT = vt;
+            box.fv.invalidate();
+            box.sv.invalidate();
+        } else if (!rf.done) box.fv.invalidate();
     }
 
-    private static float nearestFrameTime(SwingMath.Swing s, float t) {
+    private static int nearestIndex(SwingMath.Swing s, float t) {
         int lo = 0, hi = s.t.length - 1;
-        if (hi < 0) return t;
+        if (hi < 0) return 0;
         while (lo < hi) {
             int mid = (lo + hi) >>> 1;
             if (s.t[mid] < t) lo = mid + 1;
             else hi = mid;
         }
         if (lo > 0 && Math.abs(s.t[lo - 1] - t) <= Math.abs(s.t[lo] - t)) lo--;
-        return s.t[lo];
+        return lo;
     }
+
+    /**
+     * 1.4.2: takes pictures out of a video, one way for both the skeleton (when the video is picked) and the
+     * picture shown under it (on the screen), so the two are always the same picture
+     */
+    private final class Grabber {
+        final MediaMetadataRetriever mr = new MediaMetadataRetriever();
+        final long[] pts;
+        final long durMs;
+        final int rot, vw, vh;
+        int frames;
+        float fps;
+        java.lang.reflect.Method byIndex;
+
+        Grabber(Uri uri) throws Exception {
+            mr.setDataSource(SwingActivity.this, uri);
+            durMs = parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION), 0);
+            rot = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION), 0);
+            vw = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), 0);
+            vh = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT), 0);
+            frames = (int) parseLong(mr.extractMetadata(32 /* METADATA_KEY_VIDEO_FRAME_COUNT, Android 9+ */), 0);
+            // 1.4.1: each picture's own time in the video (phone videos change speed now and then)
+            pts = pictureTimes(uri);
+            // picking by number is only safe when both count the same pictures; otherwise each picture is taken at its time
+            boolean sameCount = pts == null || frames == pts.length;
+            if (pts != null && pts.length > 1 && frames <= 0) frames = pts.length;
+            fps = frames > 0 && durMs > 0 ? frames * 1000f / durMs : 30;
+            if (pts != null && pts.length > 1 && pts[pts.length - 1] > pts[0])
+                fps = (pts.length - 1) * 1_000_000f / (pts[pts.length - 1] - pts[0]);
+            if (fps < 10 || fps > 240) fps = 30;
+            if (android.os.Build.VERSION.SDK_INT >= 28 && frames > 0 && sameCount) {
+                try {
+                    byIndex = MediaMetadataRetriever.class.getMethod("getFrameAtIndex", int.class);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        /** time of picture idx in microseconds */
+        long timeOf(int idx) {
+            return pts != null && idx >= 0 && idx < pts.length ? pts[idx] : (long) (idx / fps * 1_000_000L);
+        }
+
+        /** number of the picture shown at time us (the nearest one) */
+        int indexAt(long us) {
+            if (pts == null) return Math.max(0, Math.round(us / 1_000_000f * fps));
+            int lo = 0, hi = pts.length - 1;
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (pts[mid] < us) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo > 0 && Math.abs(pts[lo - 1] - us) <= Math.abs(pts[lo] - us)) lo--;
+            return lo;
+        }
+
+        /** picture idx, turned the way the video is watched (null if it can't be read) */
+        Bitmap grab(int idx, long fallbackUs) {
+            Bitmap b = null;
+            try {
+                if (byIndex != null && idx >= 0 && idx < frames) b = (Bitmap) byIndex.invoke(mr, idx);
+            } catch (Exception ignored) {
+                b = null;
+            }
+            long at = pts != null && idx >= 0 && idx < pts.length ? pts[idx] : fallbackUs;
+            if (b == null) b = mr.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (b == null) return null;
+            if ((rot == 90 || rot == 270) && vw != vh && b.getWidth() == vw && b.getHeight() == vh) {
+                // 1.4.0: turn the picture the way the video is watched, so the skeleton fits the video
+                android.graphics.Matrix mx = new android.graphics.Matrix();
+                mx.postRotate(rot);
+                Bitmap rb = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), mx, true);
+                b.recycle();
+                b = rb;
+            }
+            return b;
+        }
+
+        void release() {
+            try {
+                mr.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
 
     /** 1.4.1: the times (microseconds, in showing order) of all pictures of the video, or null */
     private long[] pictureTimes(Uri uri) {
@@ -2211,25 +2320,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
         new Thread(() -> {
             String err = null;
             SwingMath.Swing out = null;
-            MediaMetadataRetriever mr = new MediaMetadataRetriever();
+            Grabber g = null;
             PoseDetector det = null;
             try {
-                mr.setDataSource(SwingActivity.this, uri);
-                long durMs = parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION), 0);
-                int rot = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION), 0);
-                int vw = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), 0);
-                int vh = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT), 0);
-                int frames = (int) parseLong(mr.extractMetadata(32 /* METADATA_KEY_VIDEO_FRAME_COUNT, Android 9+ */), 0);
-                // 1.4.1: each picture's own time in the video, as the player uses it (phone videos change speed now and
-                // then, and the sound can run longer than the pictures, so "picture number / average speed" drifted)
-                long[] pts = pictureTimes(uri);
-                // picking by number is only safe when both count the same pictures; otherwise each picture is taken at its time
-                boolean sameCount = pts == null || frames == pts.length;
-                if (pts != null && pts.length > 1 && frames <= 0) frames = pts.length;
-                float fps = frames > 0 && durMs > 0 ? frames * 1000f / durMs : 30;
-                if (pts != null && pts.length > 1 && pts[pts.length - 1] > pts[0])
-                    fps = (pts.length - 1) * 1_000_000f / (pts[pts.length - 1] - pts[0]);
-                if (fps < 10 || fps > 240) fps = 30;
+                // 1.4.2: the same picture-taker the screen uses later to show the video under the skeleton
+                g = new Grabber(uri);
+                long durMs = g.durMs;
+                float fps = g.fps;
+                long[] pts = g.pts;
                 int step = fps > 45 ? Math.round(fps / 30f) : 1;
                 float useFps = fps / step;
                 long useMs = Math.min(durMs, 20_000);
@@ -2240,35 +2338,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     n = Math.max(1, (inUse + step - 1) / step);
                 }
                 det = PoseDetection.getClient(new PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build());
-                java.lang.reflect.Method byIndex = null;
-                if (android.os.Build.VERSION.SDK_INT >= 28 && frames > 0 && sameCount) {
-                    try {
-                        byIndex = MediaMetadataRetriever.class.getMethod("getFrameAtIndex", int.class);
-                    } catch (Exception ignored) {
-                    }
-                }
                 List<float[]> pl = new ArrayList<float[]>();
                 List<Float> ts = new ArrayList<Float>();
                 for (int i = 0; i < n && !cancelExtract; i++) {
-                    Bitmap b = null;
                     int idx = i * step;
-                    try {
-                        if (byIndex != null && idx < frames) b = (Bitmap) byIndex.invoke(mr, idx);
-                    } catch (Exception ignored) {
-                        b = null;
-                    }
-                    long atUs = pts != null && idx < pts.length ? pts[idx] : (long) (idx / fps * 1_000_000L);
-                    if (b == null) b = mr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST);
+                    long atUs = g.timeOf(idx);
+                    Bitmap b = g.grab(idx, atUs);
                     extractProg = (i + 1f) / n;
                     if (b == null) continue;
-                    if ((rot == 90 || rot == 270) && vw != vh && b.getWidth() == vw && b.getHeight() == vh) {
-                        // 1.4.0: turn the picture the way the video is watched, so the skeleton fits the video
-                        android.graphics.Matrix mx = new android.graphics.Matrix();
-                        mx.postRotate(rot);
-                        Bitmap rb = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), mx, true);
-                        b.recycle();
-                        b = rb;
-                    }
                     if (Float.isNaN(asp[0])) asp[0] = b.getWidth() / (float) b.getHeight();
                     if (b.getHeight() > 720) {
                         Bitmap sb = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * 720f / b.getHeight()), 720, true);
@@ -2319,10 +2396,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             } catch (Throwable e) {
                 err = "영상을 읽지 못했어요";
             } finally {
-                try {
-                    mr.release();
-                } catch (Exception ignored) {
-                }
+                if (g != null) g.release();
                 if (det != null) det.close();
             }
             final SwingMath.Swing res = out;
