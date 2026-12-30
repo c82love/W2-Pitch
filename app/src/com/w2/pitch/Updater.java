@@ -28,8 +28,9 @@ import java.net.URL;
 /**
  * Looks at the newest GitHub release of W2-Ballpark when the app starts. If it is
  * newer than this app, asks the user, downloads the APK and opens the system
- * installer. If the repository is private or there is no internet, it quietly
- * does nothing.
+ * installer. 1.4.12: tapping the version line checks again and says why when it can't
+ * (no internet, secure-connection problem on old Android, GitHub limit), and old phones
+ * also trust a few public root certificates the app carries.
  */
 final class Updater {
 
@@ -58,29 +59,108 @@ final class Updater {
         }
     }
 
+    /** 1.4.12: when the last check ran, so a phone that keeps the app open still looks again later. */
+    private long lastCheckAt;
+    private volatile boolean busy;
+    private static final String PAGE = "https://github.com/c82love/W2-Pitch-Releases/releases/latest";
+
     void checkOnce() {
         if (checked) return;
         checked = true;
+        check(false, null);
+    }
+
+    /** 1.4.12: what the user sees after pressing the version line. */
+    interface Result {
+        /** UI thread. text: one line for the user. tag/url: set when a newer version is there. */
+        void done(String text, String tag, String url);
+    }
+
+    /**
+     * 1.4.12: look for a newer version. manual = the user pressed the version line, so every outcome is
+     * told; otherwise only a newer version is shown. Tries the GitHub API first, then the release page
+     * itself (that also works when the API's hourly limit for this Wi-Fi is used up).
+     */
+    void check(final boolean manual, final Result result) {
+        if (busy && !manual) return;
+        busy = true;
+        lastCheckAt = System.currentTimeMillis();
         new Thread(new Runnable() {
             @Override
             public void run() {
-                check();
+                String[] r;
+                String err;
+                try {
+                    r = fromApi();
+                    err = null;
+                } catch (Exception e) {
+                    r = null;
+                    err = reason(e);
+                }
+                if (r == null) {
+                    try {
+                        r = fromPage();
+                        err = null;
+                    } catch (Exception e) {
+                        if (err == null) err = reason(e);
+                    }
+                }
+                busy = false;
+                final String text;
+                final String tag = r == null ? null : r[0], url = r == null ? null : r[1];
+                final boolean newer = tag != null && url != null && newer(tag, currentVersion());
+                if (r == null) text = "업데이트 확인 못 함 (" + err + ")";
+                else if (newer) text = "새 버전 " + tag + " 있음";
+                else text = "최신 버전이에요";
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (newer) {
+                            if (result != null) result.done(text, tag, url);
+                            else ask(tag, url);
+                        } else {
+                            listener.onUpdateStatus(tag == null && !manual ? "업데이트 확인 못 함 · 눌러서 다시" : text);
+                            if (result != null) result.done(text, null, null);
+                        }
+                    }
+                });
             }
         }, "w2-update-check").start();
     }
 
-    private void check() {
+    /** 1.4.12: from onResume: if the app has stayed open a long time, look again (once an hour at most). */
+    void checkAgainIfOld() {
+        if (checked && System.currentTimeMillis() - lastCheckAt > 60 * 60 * 1000L) check(false, null);
+    }
+
+    void askNow(String tag, String url) {
+        ask(tag, url);
+    }
+
+    private static String reason(Exception e) {
+        Throwable t = e;
+        while (t != null) {
+            if (t instanceof java.net.UnknownHostException) return "인터넷 연결이 없어요";
+            if (t instanceof java.net.SocketTimeoutException) return "인터넷이 느려서 시간이 지났어요";
+            if (t instanceof javax.net.ssl.SSLException || t instanceof java.security.cert.CertificateException) return "보안 연결 문제: " + t.getClass().getSimpleName();
+            if (t.getMessage() != null && t.getMessage().startsWith("HTTP ")) {
+                String m = t.getMessage();
+                if (m.equals("HTTP 403") || m.equals("HTTP 429")) return "GitHub 확인 횟수가 잠시 찼어요. 조금 뒤에 다시 눌러 주세요";
+                return "GitHub 응답 " + m.substring(5);
+            }
+            t = t.getCause();
+        }
+        return e.getClass().getSimpleName();
+    }
+
+    /** [tag, apk url] from the GitHub API. */
+    private String[] fromApi() throws Exception {
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(LATEST).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(8000);
+            c = open(act, LATEST);
             c.setRequestProperty("Accept", "application/vnd.github+json");
-            c.setRequestProperty("User-Agent", "W2-Pitch-App");
-            if (c.getResponseCode() != 200) {
-                status("");
-                return;
-            }
+            int code = c.getResponseCode();
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
             InputStream in = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -88,7 +168,7 @@ final class Updater {
             while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
             in.close();
             JSONObject o = new JSONObject(bo.toString("UTF-8"));
-            final String tag = o.optString("tag_name", "");
+            String tag = o.optString("tag_name", "");
             String url = null;
             JSONArray assets = o.optJSONArray("assets");
             if (assets != null) {
@@ -100,22 +180,82 @@ final class Updater {
                     }
                 }
             }
-            if (url == null || !newer(tag, currentVersion())) {
-                status("최신 버전이에요");
-                return;
-            }
-            final String apkUrl = url;
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    ask(tag, apkUrl);
-                }
-            });
-        } catch (Exception e) {
-            status("");
+            return new String[]{tag, url};
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** 1.4.12: [tag, apk url] from where the release page's "latest" address points (no API limit). */
+    private String[] fromPage() throws Exception {
+        HttpURLConnection c = null;
+        try {
+            c = open(act, PAGE);
+            c.setInstanceFollowRedirects(false);
+            int code = c.getResponseCode();
+            String loc = c.getHeaderField("Location");
+            if (code / 100 != 3 || loc == null) throw new java.io.IOException("HTTP " + code);
+            int k = loc.lastIndexOf("/tag/");
+            if (k < 0) throw new java.io.IOException("HTTP " + code);
+            String tag = Uri.decode(loc.substring(k + 5)).trim();
+            if (!tag.matches("v?[0-9]+(\\.[0-9]+)*")) throw new java.io.IOException("HTTP " + code);
+            String ver = tag.startsWith("v") ? tag.substring(1) : tag;
+            // the build names the file W2-Pitch-<version>.apk
+            return new String[]{tag, "https://github.com/c82love/W2-Pitch-Releases/releases/download/" + tag + "/W2-Pitch-" + ver + ".apk"};
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static javax.net.ssl.SSLSocketFactory extraTrust;
+
+    /**
+     * 1.4.12: a connection to GitHub. Old Android (7.x) lacks some newer root certificates that GitHub's
+     * servers can use, so there the app also trusts a few well-known public roots it carries (assets/roots.pem).
+     */
+    static HttpURLConnection open(android.content.Context ctx, String url) throws java.io.IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(15000);
+        c.setUseCaches(false);
+        c.setRequestProperty("User-Agent", "W2-Pitch-App");
+        if (Build.VERSION.SDK_INT < 26 && c instanceof javax.net.ssl.HttpsURLConnection) {
+            javax.net.ssl.SSLSocketFactory f = trust(ctx);
+            if (f != null) ((javax.net.ssl.HttpsURLConnection) c).setSSLSocketFactory(f);
+        }
+        return c;
+    }
+
+    private static synchronized javax.net.ssl.SSLSocketFactory trust(android.content.Context ctx) {
+        if (extraTrust != null) return extraTrust;
+        try {
+            java.security.KeyStore ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            ks.load(null, null);
+            // the phone's own roots
+            java.security.KeyStore sys = java.security.KeyStore.getInstance("AndroidCAStore");
+            sys.load(null, null);
+            java.util.Enumeration<String> al = sys.aliases();
+            int n = 0;
+            while (al.hasMoreElements()) {
+                String a = al.nextElement();
+                java.security.cert.Certificate cert = sys.getCertificate(a);
+                if (cert != null) ks.setCertificateEntry("s" + (n++), cert);
+            }
+            // plus the carried ones
+            java.security.cert.CertificateFactory cf = java.security.cert.CertificateFactory.getInstance("X.509");
+            InputStream in = new java.io.BufferedInputStream(ctx.getAssets().open("roots.pem"));
+            int k = 0;
+            for (java.security.cert.Certificate cert : cf.generateCertificates(in)) ks.setCertificateEntry("w2root" + (k++), cert);
+            in.close();
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init(ks);
+            javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
+            sc.init(null, tmf.getTrustManagers(), null);
+            extraTrust = sc.getSocketFactory();
+        } catch (Exception e) {
+            extraTrust = null;
+        }
+        return extraTrust;
     }
 
     private void status(final String s) {
@@ -193,11 +333,10 @@ final class Updater {
                 try {
                     out.getParentFile().mkdirs();
                     File tmp = new File(out.getParentFile(), "update.part");
-                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c = open(act, url);
                     c.setInstanceFollowRedirects(true);
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(20000);
-                    c.setRequestProperty("User-Agent", "W2-Pitch-App");
                     int total = c.getContentLength();
                     InputStream in = c.getInputStream();
                     OutputStream os = new FileOutputStream(tmp);
