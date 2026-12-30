@@ -21,12 +21,12 @@ for O in 2 1; do
   [ "$O" = 2 ] && ON="세로" || ON="가로"
   for S in $SHOTS; do
     N="$O-${S//:/_}"
-    adb shell am force-stop $PKG
-    adb logcat -c
-    adb shell am start -W -n $PKG/.MainActivity --es w2shot "$S" --ei w2orient $O > /dev/null 2>&1
+    timeout 20 adb shell am force-stop $PKG
+    timeout 20 adb logcat -c
+    timeout 40 adb shell am start -W -n $PKG/.MainActivity --es w2shot "$S" --ei w2orient $O > /dev/null 2>&1
     sleep 7
-    adb exec-out screencap -p > "shots/$N.png"
-    adb logcat -d -v raw -s W2AUDIT:* W2POSE:* AndroidRuntime:E > "shots/$N.log" 2>/dev/null
+    timeout 30 adb exec-out screencap -p > "shots/$N.png"
+    timeout 20 adb logcat -d -v raw -s W2AUDIT:* W2POSE:* AndroidRuntime:E > "shots/$N.log" 2>/dev/null
     P=$(grep -c "| \(OUTSIDE\|TEXT-CUT-HEIGHT\|TEXT-CUT-WIDTH\|TEXT-ELLIPSIS\|BUTTON-SMALL\|CUT-BY-PARENT\|NEEDS-SCROLL\|CRASH\) " "shots/$N.log")
     C=$(grep -c "FATAL EXCEPTION" "shots/$N.log")
     echo "=== $ON $S: 문제 $P, 앱 멈춤 $C" | tee -a shots/summary.txt

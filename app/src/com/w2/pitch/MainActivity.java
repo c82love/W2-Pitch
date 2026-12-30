@@ -120,6 +120,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private TextView inningText, totalsText;
     private BoardViews.CountView countView;
     private Button fixBtn, delBtn;
+    /** 1.4.8: how far the zone was moved up (+) or down (-) for this game, in half ABS cells (1/6 of the zone) */
+    private int heightAdj, heightAdjGame = -1;
+    private TextView heightTv;
+    private Button heightDown, heightUp;
+    /** the zone as set (kept and saved while the height is moved) */
+    private float[] zoneBase;
     // zone panel parts
     private TextView colorStatus;
     private Button colorBtn;
@@ -1229,6 +1235,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     refreshOptions();
                 }
             }));
+            cells.add(optCell("점검 문구 보기", new String[]{"끔", "켬"}, new Opt() {
+                public int get() {
+                    return Ui.diagOn(MainActivity.this) ? 1 : 0;
+                }
+
+                public void set(int i) {
+                    prefs.edit().putBoolean(Ui.DIAG_PREF, i == 1).apply();
+                    infoShown = null;
+                    updateChip();
+                }
+            }));
             // 1.4.0: pitch speed details
             cells.add(optCell("속도 단위", new String[]{"km/h", "mph"}, new Opt() {
                 public int get() {
@@ -1428,6 +1445,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "존 자동 그리기", "포수 얼굴 위치로 존을 먼저 그려요.",
                 "화면 180도", "폰을 거꾸로 붙였을 때 켜요.",
                 "감지 확인 모드", "공을 어떻게 찾는지 화면에 표시해요. 점검할 때만 켜요. 판정 계산은 같아요.",
+                "점검 문구 보기", "기본은 꺼짐이에요. 켜면 카메라 화면 위에 카메라 속도(보통 30fps, 고속 120 등)·폰 온도·연결 상태 한 줄과, 공으로 안 본 까닭('큰 움직임(사람)이라 버림' 등)이 나와요. 꺼도 고속이 안 될 때는 '고속 안 됨'과 다시 시도 버튼은 나와요.",
                 "공 들어오는 쪽", "이쪽에서 존까지 날아온 공만 판정해요.",
                 "속도 단위", "km/h 또는 mph.",
                 "속도 시작 기준", "'공이 처음 보일 때'는 판정이 끝난 뒤 지난 장면을 거꾸로 따라가 공이 손을 떠나 처음 보인 때부터 재요. '투수 팔 동작'은 사람 인식으로 투수 손목이 가장 빨리 움직인 때부터 재요 (투수 몸이 화면에 다 보여야 해요).",
@@ -3980,11 +3998,126 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         b.setContentDescription("볼 직접 넣기");
         board.addView(Ui.row(this, 6, s, b), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         board.addView(Ui.row(this, 6, fixBtn, delBtn), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        // 1.4.8: the judged height moved by hand for this game (back to 0 at a new game)
+        Button down = Ui.secondary(this, "▼ 낮추기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                nudgeHeight(-1);
+            }
+        });
+        Button up = Ui.secondary(this, "▲ 높이기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                nudgeHeight(1);
+            }
+        });
+        down.setTextSize(13);
+        up.setTextSize(13);
+        down.setContentDescription("판정 높이 반 칸 낮추기");
+        up.setContentDescription("판정 높이 반 칸 높이기");
+        if (land) {
+            // lying down the board has no room for another row: the two height buttons join the row above
+            // and what is set shows on the line of totals
+            heightTv = null;
+            heightDown = down;
+            heightUp = up;
+            down.setText("▼");
+            up.setText("▲");
+            LinearLayout r2 = (LinearLayout) fixBtn.getParent();
+            fixBtn.setText("판정 바꾸기");
+            delBtn.setText("공 지우기");
+            for (Button x : new Button[]{fixBtn, delBtn, down, up}) {
+                x.setTextSize(12);
+                x.setPadding(Ui.dp(2), 0, Ui.dp(2), 0);
+            }
+            r2.addView(down, new LinearLayout.LayoutParams(Ui.dp(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+            r2.addView(up, new LinearLayout.LayoutParams(Ui.dp(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) fixBtn.getLayoutParams()).setMargins(0, 0, 0, 0);
+            for (int i = 1; i < 4; i++) ((LinearLayout.LayoutParams) r2.getChildAt(i).getLayoutParams()).leftMargin = Ui.dp(4);
+            showHeightAdj();
+            Ui.tidy(board);
+            return;
+        }
+        heightDown = heightUp = null;
+        heightTv = Ui.text(this, "", 12, Ui.SUB2, true);
+        heightTv.setGravity(Gravity.CENTER);
+        heightTv.setMaxLines(2);
+        LinearLayout hr = new LinearLayout(this);
+        hr.setGravity(Gravity.CENTER_VERTICAL);
+        hr.addView(down, Ui.weight(1, 0));
+        hr.addView(heightTv, Ui.weight(1, 6));
+        hr.addView(up, Ui.weight(1, 6));
+        board.addView(hr, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        showHeightAdj();
         Ui.tidy(board);
+    }
+
+    private void showHeightAdj() {
+        int a = Math.abs(heightAdj);
+        String amt = a == 0 ? "" : (a / 2 > 0 ? (a / 2) + (a % 2 == 1 ? "칸 반" : "칸") : "반 칸");
+        if (heightTv == null) {
+            // lying down the two buttons say how far it is moved
+            if (heightDown != null) {
+                String sh = a / 2 > 0 ? (a / 2) + (a % 2 == 1 ? "½" : "") : "½";
+                heightDown.setText(heightAdj < 0 ? "▼" + sh : "▼");
+                heightUp.setText(heightAdj > 0 ? "▲" + sh : "▲");
+                heightDown.setTextColor(heightAdj < 0 ? Ui.YELLOW : Ui.TEXT);
+                heightUp.setTextColor(heightAdj > 0 ? Ui.YELLOW : Ui.TEXT);
+            }
+            return;
+        }
+        heightTv.setText(heightAdj == 0 ? "판정 높이\n그대로" : "판정 높이\n" + amt + (heightAdj < 0 ? " 낮춤" : " 높임"));
+        heightTv.setTextColor(heightAdj == 0 ? Ui.SUB2 : Ui.YELLOW);
+    }
+
+    /**
+     * 1.4.8: moves the zone up or down by half an ABS cell (a sixth of its height) for this game only. The judging
+     * itself is the same; it is only done on the moved box. A new game, or setting the zone again, starts from 0.
+     */
+    private void nudgeHeight(int d) {
+        if (d != 0 && Math.abs(heightAdj + d) > 6) {
+            toast("더는 못 움직여요 (위아래 3칸까지)");
+            return;
+        }
+        float[] before = zone == null ? null : zone.clone();
+        if (!moveZone(d)) {
+            if (d != 0) toast("존이 아직 없어요");
+            return;
+        }
+        if (heightAdj == 0) zoneBase = before;
+        heightAdj += d;
+        if (heightAdj == 0 && zoneBase != null) {
+            zone = zoneBase.clone(); // exactly back where it was set
+            pushZoneToDetector();
+        }
+        heightAdjGame = game.gameNo;
+        showHeightAdj();
+    }
+
+    private boolean moveZone(int halfCells) {
+        RectF z = zoneOnView();
+        if (z == null || camera == null || !camera.mapReady()) return false;
+        if (halfCells == 0) return true;
+        z.offset(0, -halfCells * z.height() / 6f);
+        PointF a = camera.toBuf(z.left, z.top);
+        PointF b = camera.toBuf(z.right, z.bottom);
+        PointF fa = camera.bufToField(Math.min(a.x, b.x), Math.min(a.y, b.y));
+        PointF fb = camera.bufToField(Math.max(a.x, b.x), Math.max(a.y, b.y));
+        zone = new float[]{fa.x, fa.y, fb.x, fb.y};
+        pushZoneToDetector();
+        if (overlay != null) overlay.invalidate();
+        return true;
     }
 
     private void refreshLive() {
         if (inningText == null || screen != SCR_LIVE) return;
+        if (heightAdj != 0 && heightAdjGame != game.gameNo && zoneBase != null) {
+            zone = zoneBase.clone(); // 1.4.8: a new game starts from the zone as it was set
+            pushZoneToDetector();
+            heightAdj = 0;
+            showHeightAdj();
+            toast("새 경기라 판정 높이를 처음대로 돌렸어요");
+        }
         List<Game.Pitch> cur = game.current();
         Game.Tally t = Game.tally(cur);
         inningText.setText(game.gameNo + "경기 · " + t.inning + "회 · " + (t.events.size() + 1) + "번째 타석");
@@ -4058,7 +4191,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 default: what = "카메라 준비 중"; break;
             }
         }
-        if (screen == SCR_LIVE && !paused && lastReject != null && SystemClock.uptimeMillis() < rejectUntil
+        boolean diag = Ui.diagOn(this); // 1.4.8: the checking words only when asked for
+        if (diag && screen == SCR_LIVE && !paused && lastReject != null && SystemClock.uptimeMillis() < rejectUntil
                 && detState != BallDetector.ST_TRACKING && detState != BallDetector.ST_SHAKY && detState != BallDetector.ST_MOVED) {
             what = "버림: " + lastReject;
             color = Ui.SUB2;
@@ -4091,6 +4225,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (remote != null && remote.viewerConnected()) f += (f.length() > 0 ? " · " : "") + "다른 폰 연결됨";
         if (auxOn && !auxMode && remote != null) f += (f.length() > 0 ? " · " : "") + (remote.auxConnected() ? "옆 카메라 연결됨" : "옆 카메라 없음");
         if (debugChipF != null) f = debugChipF;
+        if (!diag && debugChipF == null) {
+            // 1.4.8: off: only what the user can act on (the fast camera failing, a side camera missing)
+            String g = "";
+            if (starting != null) g = starting;
+            else if (hs120 && f.contains("고속 안 됨")) g = "고속 안 됨";
+            if (auxOn && !auxMode && remote != null && !remote.auxConnected()) g += (g.length() > 0 ? " · " : "") + "옆 카메라 없음";
+            f = g;
+        }
         if (infoLine != null) {
             if (!f.equals(infoShown)) {
                 infoShown = f;
@@ -5849,6 +5991,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         PointF fa = camera.bufToField(Math.min(a.x, b.x), Math.min(a.y, b.y));
         PointF fb = camera.bufToField(Math.max(a.x, b.x), Math.max(a.y, b.y));
         zone = new float[]{fa.x, fa.y, fb.x, fb.y};
+        heightAdj = 0; // 1.4.8: a zone set anew has no height correction
+        showHeightAdj();
         pushZoneToDetector();
         if (done) {
             saveZone();
@@ -5917,7 +6061,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void saveZone() {
         if (zone == null) return;
-        prefs.edit().putString(zoneKey("zone_"), zone[0] + "," + zone[1] + "," + zone[2] + "," + zone[3]).apply();
+        float[] z = heightAdj != 0 && zoneBase != null ? zoneBase : zone; // 1.4.8: the moved height is for this game only
+        prefs.edit().putString(zoneKey("zone_"), z[0] + "," + z[1] + "," + z[2] + "," + z[3]).apply();
     }
 
     private void loadColor() {

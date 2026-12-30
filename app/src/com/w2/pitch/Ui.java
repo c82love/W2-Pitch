@@ -132,6 +132,13 @@ final class Ui {
     }
 
     /** A horizontal row of equally wide views with a gap between them. */
+    /** 1.4.8: the setting "점검 문구 보기" (shared by pitching, batting and swing practice); off by default */
+    static final String DIAG_PREF = "diag_text";
+
+    static boolean diagOn(Context c) {
+        return c.getSharedPreferences("w2pitch", Context.MODE_PRIVATE).getBoolean(DIAG_PREF, false);
+    }
+
     static LinearLayout row(Context c, float gapDp, View... views) {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
