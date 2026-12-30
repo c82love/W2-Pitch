@@ -61,7 +61,7 @@ android {
 
     // 1.3.4: 사람 인식 모델(.task)은 압축하지 않고 넣어야 MediaPipe가 바로 읽어요.
     androidResources {
-        noCompress 'task'
+        noCompress 'task', 'mp4'
     }
 
     // 1.3.4: 폰용(arm64)만 넣어 앱 크기를 줄여요. 서명 키가 없는 시험 빌드는 에뮬레이터(x86_64)도 넣어요.

@@ -44,7 +44,7 @@ jobs:
         env:
           ASSETS_TOKEN: ${{ secrets.W2_ASSETS_TOKEN }}
         run: |
-          rm -f app/assets/pitcher3d.w2m
+          rm -f app/assets/pitcher3d.w2m app/assets/pitcher_ai.mp4
           if [ -z "$ASSETS_TOKEN" ]; then
             echo "3D 모델: 토큰 없음 - 그림 투수로 만들어요"
             exit 0
@@ -60,6 +60,15 @@ jobs:
             else
               rm -f app/assets/pitcher3d.w2m
               echo "3D 모델: 저장소에 GLB가 없거나 변환 실패 - 그림 투수로 만들어요"
+            fi
+            # 1.4.8: the AI pitcher video (personal, never in this public repo) goes inside the app the same way
+            V=$(find "$D" -iname 'Pitcher.mp4' | head -1)
+            [ -z "$V" ] && V=$(find "$D" -iname '*.mp4' | head -1)
+            if [ -n "$V" ] && [ "$(stat -c %s "$V")" -lt 41943040 ]; then
+              cp "$V" app/assets/pitcher_ai.mp4
+              echo "AI 투수 영상: 넣었어요 ($(stat -c %s app/assets/pitcher_ai.mp4) bytes)"
+            else
+              echo "AI 투수 영상: 저장소에 없거나 너무 커서 빼고 만들어요"
             fi
           else
             echo "3D 모델: 저장소를 받지 못함 - 그림 투수로 만들어요"

@@ -34,6 +34,10 @@ final class BatView extends View implements PitcherFigure.Projector {
     long tRelease;
     /** after the result: where the ball crossed, and the bat tip's height (NaN = no swing) */
     boolean showMark;
+    /** 1.4.8: show when the ball reaches the plate (a frame closing on the zone and a bar at the bottom) */
+    boolean arriveOn = true;
+    /** 1.4.8: seconds before or after the arrival that still hit, and that hit square (easy mode: wider) */
+    float hitWin = 0.11f, goodWin = 0.035f;
     float batHeight = Float.NaN;
     // the card
     String cardTitle, cardLine1, cardLine2;
@@ -283,6 +287,7 @@ final class BatView extends View implements PitcherFigure.Projector {
             p.setStyle(Paint.Style.FILL);
         }
         drawZone(c, true);
+        if (arriveOn && pitch != null && hit == null && cardTitle == null && s <= 1.4f) drawArrive(c, s);
         if (hit != null && hitView && hit.path.length > 0) {
             // the moment of contact, just before the raised camera
             park.plate(W, H);
@@ -472,6 +477,55 @@ final class BatView extends View implements PitcherFigure.Projector {
     }
 
     private final float[] bs = new float[3], bt = new float[3];
+
+    /**
+     * 1.4.8: when the ball gets to the plate. A frame closes in on the zone and meets it the moment the ball
+     * arrives, and a bar at the bottom fills up to a green mark; inside the green, a swing is in time.
+     * s is the share of the flight gone (below 0 before the release). On the TV this is late by the same TV
+     * delay as the ball, so it matches what the batter sees.
+     */
+    private void drawArrive(Canvas c, float s) {
+        float fl = Math.max(0.2f, pitch.flight);
+        float w = hitWin / fl, g = goodWin / fl;
+        boolean now = s >= 1f - w && s <= 1f + w;
+        project(-BatPitch.ZW, BatPitch.ZT, 0, o);
+        project(BatPitch.ZW, BatPitch.ZB, 0, o2);
+        float zx = (o[0] + o2[0]) / 2f, zy = (o[1] + o2[1]) / 2f, hw = Math.abs(o2[0] - o[0]) / 2f, hh = Math.abs(o2[1] - o[1]) / 2f;
+        p.setShader(null);
+        if (s < 1f + w) {
+            float k = 1f + 2.4f * Math.max(0f, Math.min(1f, 1f - Math.max(0f, s)));
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(3f, H / (now ? 110f : 170f)));
+            p.setColor(now ? 0xFF3DDC84 : s < 0 ? 0x55FFC93C : 0xDDFFC93C);
+            float rr = Math.max(4f, hw * 0.12f);
+            c.drawRoundRect(new RectF(zx - hw * k, zy - hh * k, zx + hw * k, zy + hh * k), rr, rr, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        if (now) {
+            tp.setTextSize(Math.max(20f, H * 0.075f));
+            tp.setTextAlign(Paint.Align.CENTER);
+            tp.setColor(0xFF3DDC84);
+            c.drawText("지금!", zx, zy - hh - Math.max(10f, H * 0.03f), tp);
+        }
+        // the bar: start of the flight on the left, the arrival at the green mark
+        float bw = Math.min(W * 0.6f, H * 1.1f), bh = Math.max(6f, H * 0.016f);
+        float x0 = W / 2f - bw / 2f, y0 = H - bh * 3.2f, span = 1.3f;
+        p.setColor(0x88000000);
+        c.drawRoundRect(new RectF(x0 - bh, y0 - bh, x0 + bw + bh, y0 + bh * 2), bh, bh, p);
+        p.setColor(0xFF2A313B);
+        c.drawRoundRect(new RectF(x0, y0, x0 + bw, y0 + bh), bh / 2, bh / 2, p);
+        p.setColor(0x993DDC84);
+        c.drawRect(x0 + bw * Math.max(0f, 1f - w) / span, y0, x0 + bw * Math.min(span, 1f + w) / span, y0 + bh, p);
+        p.setColor(0xFF3DDC84);
+        c.drawRect(x0 + bw * (1f - g) / span, y0 - bh * 0.4f, x0 + bw * (1f + g) / span, y0 + bh * 1.4f, p);
+        if (s >= 0) {
+            float m = x0 + bw * Math.min(span, s) / span;
+            p.setColor(now ? 0xFF3DDC84 : 0xFFFFC93C);
+            c.drawRect(x0, y0, m, y0 + bh, p);
+            p.setColor(0xFFFFFFFF);
+            c.drawCircle(m, y0 + bh / 2f, bh * 0.95f, p);
+        }
+    }
 
     /** where the pitched ball is on screen at flight share ss (x, y, radius); also leaves the 3D point in ball[] */
     private void ballAt(float ss, float[] out) {

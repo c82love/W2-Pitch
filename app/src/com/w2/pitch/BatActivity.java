@@ -1,5 +1,6 @@
 package com.w2.pitch;
 
+import java.io.File;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -90,7 +91,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private boolean batFront;
     private int batFps = 30;
     private int insL, insR, insB;
-    private int pitcherKind;   // 0 3D figure, 1 video
+    private int pitcherKind;   // 0 3D figure, 1 own video, 2 (1.4.8) the AI pitcher video inside the app
     private int auxKind;       // 0 none, 1 catcher spot, 2 floor
     private int tvLagMs = -1;  // -1 = not measured yet
     private float plateX = 0.5f, zTop = 0.35f, zBot = 0.65f;
@@ -290,6 +291,25 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             case "side": showSide(); break;
             case "placement": showPlacement(); break;
             case "play": showPlay(); break;
+            case "play_fly": // 1.4.8: a ball on its way, frozen just inside the hit window
+                showPlay();
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        BatPitch bp = maker.next(rhb, batView.figure.rightHanded);
+                        bp.rx = -0.45f;
+                        bp.ry = 1.75f;
+                        batView.pitch = bp;
+                        batView.tRelease = System.nanoTime() - (long) ((bp.flight - 0.05f) * 1e9);
+                        batView.invalidate();
+                        ui.postDelayed(new Runnable() {
+                            public void run() {
+                                batView.tRelease = System.nanoTime() - (long) ((bp.flight - 0.05f) * 1e9);
+                                ui.postDelayed(this, 30);
+                            }
+                        }, 30);
+                    }
+                }, 1500);
+                break;
             case "summary": showSummary(); break;
             case "aux": askAuxTarget(); break;
             case "calibrate": askCalibrate(); break;
@@ -427,6 +447,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batFront = prefs.getBoolean("bat_front", false);
         batFps = prefs.getInt("batcam_fps", 30) >= 60 ? 60 : 30;
         pitcherKind = prefs.getInt("bat_pitcher", 0);
+        if (pitcherKind == 2 && !hasAiVideo()) pitcherKind = 0;
+        // 1.4.8: the AI pitcher video is the pitcher once, the first time this version has it (it can be changed back)
+        if (hasAiVideo() && !prefs.getBoolean("bat_ai_default", false)) {
+            prefs.edit().putBoolean("bat_ai_default", true).apply();
+            pitcherKind = 2;
+            switchVideo(true);
+            prefs.edit().putInt("bat_pitcher", 2).apply();
+        }
         auxKind = prefs.getInt("bat_aux", 0);
         tvLagMs = prefs.getInt("bat_tvLag", -1);
         plateX = prefs.getFloat("bat_plateX", 0.5f);
@@ -693,6 +721,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private void showSetup() {
         if (screen != S_SETUP) Ui.forgetScroll("bat"); // 1.4.1: opened anew = from the top; a button press keeps the place
         screen = S_SETUP;
+        prepareAiKey(); // 1.4.8: the AI video's cut-out is made in the background while the settings are open
         restartServer();
         if (running) endSession(false);
         batView.setVisibility(View.GONE);
@@ -734,11 +763,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     showSetup();
                 }
             })));
-            Button[] pk = segB(new String[]{"3D", "내 영상"}, pitcherKind, new Pick() {
+            final int[] kinds = pitcherKinds();
+            Button[] pk = segB(pitcherNames(), indexOf(kinds, pitcherKind), new Pick() {
                 public void pick(int i) {
-                    pitcherKind = i;
-                    save();
-                    if (i == 1 && prefs.getString("bat_vidUri", null) == null) showPitcher();
+                    if (!pickPitcher(kinds[i])) showPitcher();
                     else showSetup();
                 }
             });
@@ -747,7 +775,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     showPitcher();
                 }
             }));
-            cells.add(Ui.cell(this, "투수 모습", pk[0], pk[1], deco));
+            cells.add(pk.length == 3 ? Ui.cell(this, "투수 모습", pk[0], pk[1], pk[2], deco) : Ui.cell(this, "투수 모습", pk[0], pk[1], deco));
             cells.add(Ui.cell(this, "카메라", segB(new String[]{"뒤 카메라", "앞 카메라"}, batFront ? 1 : 0, new Pick() {
                 public void pick(int i) {
                     batFront = i == 1;
@@ -770,6 +798,19 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             cells.add(Ui.cell(this, "타구 화면", segB(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_hitview", true) ? 0 : 1, new Pick() {
                 public void pick(int i) {
                     prefs.edit().putBoolean("bat_hitview", i == 0).apply();
+                    showSetup();
+                }
+            })));
+            // 1.4.8: easier timing and height, and when the ball gets to the plate
+            cells.add(Ui.cell(this, "난이도", segB(new String[]{"쉬움", "보통"}, easyMode() ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_easy", i == 0).apply();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "공 도착 표시", segB(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_arrive", true) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_arrive", i == 0).apply();
                     showSetup();
                 }
             })));
@@ -838,6 +879,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     save();
                     camera.flip180 = flip;
                     camera.updateTransform();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "점검 문구 보기", segB(new String[]{"끔", "켬"}, Ui.diagOn(this) ? 1 : 0, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean(Ui.DIAG_PREF, i == 1).apply();
                     showSetup();
                 }
             })));
@@ -945,10 +992,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "공 개수 · 타석 수", "한 번에 던질 공 수(개수) 또는 겨룰 타석 수(타석 대결)예요. ∞는 그만할 때까지 계속해요.",
                 "공 속도", "직구 빠르기예요. 이름 옆 숫자가 지금 직구 속도 범위예요. 다른 구종은 직구에 맞춰 조금씩 느려요.",
                 "타자", "우타·좌타를 골라요. 옆 카메라 가이드 그림과 몸쪽·바깥쪽이 따라 바뀌어요.",
-                "투수 모습", "3D 투수나 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.",
+                "투수 모습", "3D 투수, AI 영상(앱에 들어 있는 투수 영상), 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.",
                 "카메라", "뒤 카메라가 기본이에요. 앞 카메라는 폰 화면이 타자 쪽을 보게 세워서 내 모습을 거울처럼 보면서 쳐요. 판정 계산은 같아요. 스윙하면 방금 스윙이 작은 화면에 느리게 한 번 나와요.",
                 "보조 카메라", "포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.",
                 "타구 화면", "친 뒤 공이 날아가는 화면을 보여 줄지 골라요. 숨기면 결과 글자만 나와요.",
+                "난이도", "쉬움(기본)은 맞는 범위가 넓어요. 공이 온 때와 0.18초 안, 높이 22cm 안이면 맞아요. 보통은 0.11초, 14cm예요. 계산 방법은 같고 범위만 달라요.",
+                "공 도착 표시", "공이 던져지면 존 둘레에 노란 테두리가 생겨 점점 좁아지고, 공이 플레이트에 온 순간 존과 딱 겹쳐요. 화면 아래 막대도 초록 칸까지 차요. 초록일 때 휘두르면 시간이 맞아요. TV 지연만큼 늦게 보여도 공과 같이 늦어서 그대로 맞춰 치면 돼요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
                 "구종 고르기", "섞기, 정한 순서, 리모컨으로 고르기.",
@@ -959,6 +1008,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "배트 보기", "배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.",
                 "카메라 속도", "타격 카메라만의 속도예요(투구 설정과 따로). 보통 30이 기본이고 화면이 덜 끊겨요. 폰이 넉넉하면 60으로 올려요.",
                 "화면 180도", "폰을 거꾸로 세웠을 때 켜요.",
+                "점검 문구 보기", "기본은 꺼짐이에요. 켜면 카메라 화면에 사람 인식 엔진 이름·속도 같은 점검용 글자가 더 나와요. 문제를 알려 줄 때만 켜요.",
                 "#폰 자리", "",
                 "옆 카메라", "홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요.",
                 "TV로 보기 · 리모컨", "홈 화면에 있어요.",
@@ -1081,10 +1131,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         TextView title = Ui.text(this, "투수 꾸미기", 20, Ui.TEXT, true);
         title.setSingleLine(true);
         opts.addView(title);
-        opts.addView(optRow("투수 모습", seg(new String[]{"3D 투수", "내 영상"}, pitcherKind, new Pick() {
+        final int[] kinds = pitcherKinds();
+        String[] pn = pitcherNames();
+        if (kinds[0] == 0) pn[0] = "3D 투수";
+        opts.addView(optRow("투수 모습", seg(pn, indexOf(kinds, pitcherKind), new Pick() {
             public void pick(int i) {
-                pitcherKind = i;
-                save();
+                pickPitcher(kinds[i]);
                 showPitcher();
             }
         })), Ui.lpTop(-1, -2, 8));
@@ -1259,7 +1311,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 }
             }
         }));
-        opts.addView(pick, Ui.lpTop(-1, -2, 8));
+        if (pitcherKind == 2) {
+            // 1.4.8: the video inside the app: nothing to pick
+            opts.addView(Ui.text(this, vidRel >= 0 ? "앱에 들어 있는 AI 투수 영상이에요. 공 놓는 순간과 손 자리는 미리 맞춰 두었어요. 공을 놓는 순간 영상이 멈추고 앱의 공이 날아가요."
+                    : "앱에 들어 있는 AI 투수 영상이에요. 아래에서 공 놓는 순간과 손 자리를 한 번만 정해 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 8));
+        } else {
+            opts.addView(pick, Ui.lpTop(-1, -2, 8));
+        }
         final ImageView iv = new ImageView(this);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setBackgroundColor(0xFF000000);
@@ -1360,6 +1418,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 }
             }));
             opts.addView(mk, Ui.lpTop(-1, -2, 6));
+            if (!ready && pitcherKind == 2 && vidRel >= 0 && prefs.contains("bat_vidHX") && !keyBusy) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        buildKey(ks, iv);
+                    }
+                });
+            } else if (keyBusy) ks.setText("준비하는 중…");
             opts.addView(Ui.text(this, "자른 그림은 이 폰의 앱 안에만 두고, 어디에도 올리지 않아요.", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
         }
         iv.setOnTouchListener(new View.OnTouchListener() {
@@ -1525,6 +1590,175 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         pitcherKind = 1;
         save();
         showPitcher();
+    }
+
+    // ---------------------------------------------------------------- 1.4.8: the AI pitcher video inside the app
+
+    /** 1.4.8: easy mode's windows: seconds off the arrival, and centimetres off the ball, that still hit */
+    static final float EASY_T = 0.18f, EASY_CM = 22f;
+
+    private boolean easyMode() {
+        return prefs.getBoolean("bat_easy", true);
+    }
+
+    private static final String AI_ASSET = "pitcher_ai.mp4";
+    private Boolean aiAsset;
+
+    /** the app was built with the AI pitcher video (it comes from the private assets repo at build time) */
+    private boolean hasAiVideo() {
+        if (aiAsset == null) {
+            boolean has = false;
+            try {
+                android.content.res.AssetFileDescriptor fd = getAssets().openFd(AI_ASSET);
+                has = fd.getLength() > 0;
+                fd.close();
+            } catch (Exception e) {
+                try {
+                    getAssets().open(AI_ASSET).close();
+                    has = true;
+                } catch (Exception ignored) {
+                }
+            }
+            aiAsset = has;
+        }
+        return aiAsset;
+    }
+
+    private int[] pitcherKinds() {
+        return hasAiVideo() ? new int[]{0, 2, 1} : new int[]{0, 1};
+    }
+
+    private String[] pitcherNames() {
+        return hasAiVideo() ? new String[]{"3D", "AI 영상", "내 영상"} : new String[]{"3D", "내 영상"};
+    }
+
+    private static int indexOf(int[] a, int v) {
+        for (int i = 0; i < a.length; i++) if (a[i] == v) return i;
+        return 0;
+    }
+
+    /** picks the pitcher; false = the own video is picked but none is chosen yet (the pitcher screen opens) */
+    private boolean pickPitcher(int kind) {
+        if (kind == pitcherKind) return true;
+        if (kind == 2 || pitcherKind == 2) switchVideo(kind == 2);
+        pitcherKind = kind;
+        save();
+        if (kind == 2) prepareAiKey();
+        return kind != 1 || prefs.getString("bat_vidUri", null) != null;
+    }
+
+    /** the AI video copied out of the app once, so the player and the cut-out work on it like any video */
+    private File aiFile() {
+        File f = new File(getFilesDir(), AI_ASSET);
+        try {
+            android.content.res.AssetFileDescriptor fd = null;
+            long want = -1;
+            try {
+                fd = getAssets().openFd(AI_ASSET);
+                want = fd.getLength();
+            } catch (Exception ignored) {
+            } finally {
+                if (fd != null) try {
+                    fd.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (f.exists() && (want < 0 || f.length() == want)) return f;
+            File tmp = new File(getFilesDir(), AI_ASSET + ".part");
+            java.io.InputStream in = getAssets().open(AI_ASSET);
+            java.io.OutputStream out = new java.io.FileOutputStream(tmp);
+            byte[] b = new byte[1 << 16];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            out.close();
+            in.close();
+            if (!tmp.renameTo(f)) return null;
+            return f;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * swaps the video settings (video, release moment, hand place) between the user's own video and the AI video,
+     * so each keeps its own; the AI video comes with its release moment and hand place already set
+     */
+    private void switchVideo(boolean toAi) {
+        android.content.SharedPreferences.Editor ed = prefs.edit();
+        String cur = prefs.getString("bat_vidUri", null);
+        File f = aiFile();
+        String aiUri = f == null ? null : Uri.fromFile(f).toString();
+        boolean curIsAi = cur != null && cur.equals(aiUri);
+        if (toAi) {
+            if (f == null) {
+                toast("앱 안의 AI 투수 영상을 열지 못했어요");
+                return;
+            }
+            if (!curIsAi) {
+                // keep the own video's settings for later
+                if (cur != null) ed.putString("own_vidUri", cur);
+                else ed.remove("own_vidUri");
+                ed.putInt("own_vidRel", prefs.getInt("bat_vidRel", -1));
+                if (prefs.contains("bat_vidHX")) ed.putFloat("own_vidHX", prefs.getFloat("bat_vidHX", 0.5f)).putFloat("own_vidHY", prefs.getFloat("bat_vidHY", 0.4f));
+                else ed.remove("own_vidHX").remove("own_vidHY");
+            }
+            int rel = prefs.getInt("ai_vidRel", -2);
+            ed.putString("bat_vidUri", aiUri);
+            if (rel == -2) {
+                // the release moment and hand place of the AI video made for this app (5.09 s, 1280x720)
+                rel = -1;
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                try {
+                    r.setDataSource(f.getAbsolutePath());
+                    String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    int len = d == null ? 0 : Integer.parseInt(d);
+                    if (Math.abs(len - 5088) <= 80) {
+                        rel = 2417;
+                        ed.putFloat("ai_vidHX", 0.422f).putFloat("ai_vidHY", 0.236f);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        r.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                ed.putInt("ai_vidRel", rel);
+            }
+            ed.putInt("bat_vidRel", rel);
+            if (prefs.contains("ai_vidHX") || rel >= 0) {
+                ed.apply();
+                ed = prefs.edit();
+                ed.putFloat("bat_vidHX", prefs.getFloat("ai_vidHX", 0.5f)).putFloat("bat_vidHY", prefs.getFloat("ai_vidHY", 0.4f));
+            } else ed.remove("bat_vidHX").remove("bat_vidHY");
+            vidRel = rel;
+        } else {
+            if (curIsAi) {
+                // the AI video's own marks (if the user moved them) are kept for next time
+                ed.putInt("ai_vidRel", prefs.getInt("bat_vidRel", -1));
+                if (prefs.contains("bat_vidHX")) ed.putFloat("ai_vidHX", prefs.getFloat("bat_vidHX", 0.5f)).putFloat("ai_vidHY", prefs.getFloat("bat_vidHY", 0.4f));
+            }
+            String own = prefs.getString("own_vidUri", null);
+            if (own != null) ed.putString("bat_vidUri", own);
+            else ed.remove("bat_vidUri");
+            vidRel = prefs.getInt("own_vidRel", -1);
+            ed.putInt("bat_vidRel", vidRel);
+            if (prefs.contains("own_vidHX")) ed.putFloat("bat_vidHX", prefs.getFloat("own_vidHX", 0.5f)).putFloat("bat_vidHY", prefs.getFloat("own_vidHY", 0.4f));
+            else ed.remove("bat_vidHX").remove("bat_vidHY");
+        }
+        ed.apply();
+        releaseRetriever();
+        releasePlayer();
+        videoFailed = false;
+        spriteCache = null;
+        spriteStamp = null;
+    }
+
+    /** 1.4.8: the green background of the AI video is taken out by itself (once), so it stands on the mound */
+    private void prepareAiKey() {
+        if (pitcherKind != 2 || keyBusy || !prefs.getBoolean("bat_vidKey", true)) return;
+        if (vidRel < 0 || !prefs.contains("bat_vidHX") || VidSprite.ready(this, keyStamp())) return;
+        buildKey(new TextView(this), new ImageView(this));
     }
 
     // ---------------------------------------------------------------- SIDE camera setup
@@ -1756,7 +1990,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     ? String.format(Locale.US, " · 방금 스윙 배트 끝 약 %.0f km/h", lastSwingKmh) : "");
             else s = batWord() + "가 안 보여요 (타자 상자 근처에서 잡은 색이 안 보여요)" + (poseOn && handsFresh() ? " · 손목은 보여요" : "");
             PoseHelper ph = pose;
-            if (poseOn && ph != null) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
+            if (poseOn && ph != null && Ui.diagOn(BatActivity.this)) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
             sideInfo.setText(s);
             sideInfo.setTextColor(tracker.found ? Ui.GREEN : Ui.YELLOW);
             overlay.invalidate();
@@ -2477,7 +2711,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "배트", "'배트 색'으로 잡은 색이 타자 상자 근처에 보이면 배트로 봐요. 다른 곳의 같은 색은 안 봐요.",
                 "손목", "타자 상자 안에 선 사람의 손목만 봐요. 배트가 안 보이면 손목으로 대신 어림해요.",
                 "스윙", "배트 끝(또는 손)이 홈플레이트 줄을 지나간 순간을 스윙으로 봐요.",
-                "판정", "그 순간이 TV 공이 플레이트에 온 때와 0.035초 안이면 정타, 0.11초 안이면 빠름·늦음, 더 어긋나거나 높이가 14cm 넘게 어긋나면 헛스윙이에요.",
+                "판정", "그 순간이 TV 공이 플레이트에 온 때와 0.035초 안이면 정타, 0.11초 안이면 빠름·늦음, 더 어긋나거나 높이가 14cm 넘게 어긋나면 헛스윙이에요. 난이도 '쉬움'은 이 범위를 0.06초 · 0.18초 · 22cm로 넓혀요.",
                 "화면 아래 글씨", "지금 무엇이 안 보이는지 알려 줘요."), Ui.lpTop(-1, -2, 12));
         box.setPadding(Ui.dp(20), Ui.dp(8), Ui.dp(20), Ui.dp(8));
         ScrollView sv = new ScrollView(this);
@@ -2873,13 +3107,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private void showPlay() {
         screen = S_PLAY;
         hideBars();
-        boolean haveVid = pitcherKind == 1 && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
+        boolean haveVid = pitcherKind >= 1 && prefs.getString("bat_vidUri", null) != null && vidRel >= 0;
         VidSprite sp = haveVid && prefs.getBoolean("bat_vidKey", true) ? sprite() : null;
         boolean vid = haveVid && sp == null && !videoFailed;
         batView.videoPitcher = vid;
         batView.sprite = sp;
         batView.model = pitcherKind == 0 ? model : null;
         batView.hitView = prefs.getBoolean("bat_hitview", true);
+        // 1.4.8: when the ball arrives, and the easy (wider) windows drawn on it
+        batView.arriveOn = prefs.getBoolean("bat_arrive", true);
+        boolean easy = easyMode();
+        batView.hitWin = easy ? EASY_T : 0.11f;
+        batView.goodWin = easy ? 0.035f * EASY_T / 0.11f : 0.035f;
         batView.vidHandX = prefs.getFloat("bat_vidHX", 0.5f);
         batView.vidHandY = prefs.getFloat("bat_vidHY", 0.4f);
         applyFigure(batView.figure);
@@ -3271,7 +3510,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         }
     }
 
-    private void judge(float dt, float dh, float batH, float kmh, float reach) {
+    private void judge(float dtReal, float dhReal, float batH, float kmh, float reach) {
+        // 1.4.8: easy mode widens the windows (0.18 s, 22 cm). The judging below is the same; the
+        // differences are only made smaller in the same ratio before it.
+        boolean easy = easyMode();
+        float dt = easy ? dtReal * 0.11f / EASY_T : dtReal;
+        float dh = easy ? dhReal * 14f / EASY_CM : dhReal;
         lastDh = dh;
         boolean heightOk = Math.abs(dh) <= 0.28f;
         String why = null;
@@ -3282,7 +3526,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             why = "배트 끝이 공까지 닿지 않았어요 (보조 카메라)";
         } else if (Math.abs(dt) > 0.11f) {
             res = 3;
-            why = String.format(Locale.US, "%.2f초 %s", Math.abs(dt), dt < 0 ? "빨랐어요" : "늦었어요");
+            why = String.format(Locale.US, "%.2f초 %s", Math.abs(dtReal), dtReal < 0 ? "빨랐어요" : "늦었어요");
         } else if (!heightOk) {
             res = 3;
             why = dh < 0 ? "배트가 공보다 높게 지나갔어요" : "배트가 공보다 낮게 지나갔어요";

@@ -1669,9 +1669,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     String s = b == null ? "사람이 안 보여요" : batterOn ? "타자 보여요" : batterWhy;
                     s += tracker.hasColor() ? (tracker.found ? " · 배트 보여요" : " · 배트 안 보여요") : " · 배트 색 아직 안 잡음";
                     PoseHelper ph = pose;
-                    if (ph != null) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
+                    boolean diag = Ui.diagOn(SwingActivity.this); // 1.4.8: the checking words only when asked for
+                    if (ph != null && diag) s += " · " + ph.label(); // 1.3.4: which person engine, how fast
                     // 1.3.3: why the last movement was or was not counted as a swing
-                    if (batterOn && catcher.note != null && SystemClock.elapsedRealtime() - catcher.noteAtMs < 3000) s += "\n" + catcher.note;
+                    if (diag && batterOn && catcher.note != null && SystemClock.elapsedRealtime() - catcher.noteAtMs < 3000) s += "\n" + catcher.note;
                     camInfo.setText(s);
                     camInfo.setTextColor(body ? Ui.GREEN : Ui.YELLOW);
                 }
