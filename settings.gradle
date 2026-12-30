@@ -1,0 +1,16 @@
+// Gradle build (1.0.2 시험용). build.sh(Gradle 없는 빌드)는 그대로 쓸 수 있어요.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "W2-Pitch"
+include ':app'

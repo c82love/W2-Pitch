@@ -1,0 +1,134 @@
+name: Gradle build test
+
+# 이 시험 브랜치에 올릴 때와 손으로 누를 때만 돌아요. main에는 안 돌아요.
+on:
+  push:
+    branches: [claude/w2-pitch-gradle-actions, claude/w2-pitch-gradle-signed, 'claude/w2-pitch-v1.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      # 서명 키는 저장소에 없어요. 원님이 Secrets에 넣었을 때만 서명해요.
+      - name: Signing key from Secrets (if set)
+        env:
+          KS_B64: ${{ secrets.W2_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/w2.jks"
+            echo "W2_KEYSTORE=$RUNNER_TEMP/w2.jks" >> "$GITHUB_ENV"
+            echo "서명 키 있음: 서명된 APK를 만들어요"
+          else
+            echo "서명 키 없음: 서명 안 된 시험 APK만 만들어요"
+          fi
+
+      # 3D 투수 모델은 이 공개 저장소에 없어요. 비공개 저장소 W2-Pitch-Assets에서 빌드할 때만 받아
+      # 앱 안에 넣고, 받은 파일은 바로 지워요. 없거나 못 받으면 그림 투수로 만들어요.
+      - name: 3D pitcher model from the private assets repo (if set)
+        env:
+          ASSETS_TOKEN: ${{ secrets.W2_ASSETS_TOKEN }}
+        run: |
+          rm -f app/assets/pitcher3d.w2m
+          if [ -z "$ASSETS_TOKEN" ]; then
+            echo "3D 모델: 토큰 없음 - 그림 투수로 만들어요"
+            exit 0
+          fi
+          D="$RUNNER_TEMP/w2assets"
+          AUTH=$(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          if git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone --quiet --depth 1 https://github.com/c82love/W2-Pitch-Assets.git "$D" 2>/dev/null; then
+            G=$(find "$D" -iname 'Pitcher.glb' | head -1)
+            [ -z "$G" ] && G=$(find "$D" -iname '*.glb' | head -1)
+            if [ -n "$G" ] && python3 tools/glb2w2m.py "$G" app/assets/pitcher3d.w2m > /dev/null; then
+              echo "3D 모델: 넣었어요 ($(stat -c %s app/assets/pitcher3d.w2m) bytes)"
+            else
+              rm -f app/assets/pitcher3d.w2m
+              echo "3D 모델: 저장소에 GLB가 없거나 변환 실패 - 그림 투수로 만들어요"
+            fi
+          else
+            echo "3D 모델: 저장소를 받지 못함 - 그림 투수로 만들어요"
+          fi
+          rm -rf "$D"
+
+      - name: Pose models (MediaPipe, Apache 2.0)
+        run: bash tools/get-pose-models.sh
+
+      - name: Build app
+        env:
+          W2_KEYSTORE_PASS: ${{ secrets.W2_KEYSTORE_PASS }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Check the APK signature
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          ls app/build/outputs/apk/release/
+          if [ -n "$W2_KEYSTORE" ]; then
+            "$BT/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -i "SHA-256"
+            "$BT/aapt" dump badging app/build/outputs/apk/release/app-release.apk | head -1
+          fi
+
+      # 버전 브랜치에서 서명된 빌드가 성공하면, 공개 저장소 W2-Pitch-Releases에 릴리스를 만들고
+      # APK를 올려요. 앱은 거기서 업데이트를 찾아요. 같은 버전 태그가 이미 있으면 건너뛰어요.
+      - name: Publish the APK to W2-Pitch-Releases (if set)
+        env:
+          REL_TOKEN: ${{ secrets.W2_RELEASES_TOKEN }}
+          REPO: c82love/W2-Pitch-Releases
+        run: |
+          VER=$(tr -d ' \r\n' < VERSION)
+          if [ -z "$REL_TOKEN" ] || [ -z "$W2_KEYSTORE" ]; then
+            echo "릴리스: 토큰이나 서명 키가 없어 올리지 않아요"; exit 0
+          fi
+          case "$GITHUB_REF_NAME" in
+            claude/w2-pitch-v$VER) ;;
+            *) echo "릴리스: 버전 브랜치가 아니라 올리지 않아요"; exit 0 ;;
+          esac
+          API=https://api.github.com/repos/$REPO
+          H1="Authorization: Bearer $REL_TOKEN"
+          H2="Accept: application/vnd.github+json"
+          TAG="v$VER"
+          if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$H1" -H "$H2" "$API/releases/tags/$TAG")" = "200" ]; then
+            echo "릴리스: $TAG 가 이미 있어 건너뛰어요"; exit 0
+          fi
+          # 빈 저장소에는 릴리스를 못 만들어서, 처음 한 번 README를 넣어요
+          if [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$H1" -H "$H2" "$API/commits?per_page=1")" != "200" ]; then
+            printf '# W2-Pitch Releases\n\nW2-Pitch 앱 설치 파일(APK)만 올리는 저장소예요. 앱이 여기서 업데이트를 확인해요.\n' > "$RUNNER_TEMP/readme.md"
+            jq -n --arg c "$(base64 -w0 "$RUNNER_TEMP/readme.md")" '{message:"README", content:$c}' > "$RUNNER_TEMP/readme.json"
+            curl -sf -X PUT -H "$H1" -H "$H2" "$API/contents/README.md" -d @"$RUNNER_TEMP/readme.json" > /dev/null || { echo "::error::릴리스: README를 만들지 못했어요"; exit 1; }
+            echo "릴리스: 빈 저장소라 README를 먼저 만들었어요"
+          fi
+          jq -n --arg t "$TAG" --arg n "W2-Pitch $VER" --arg b "W2-Pitch $VER ($GITHUB_SHA)" \
+            '{tag_name:$t, name:$n, body:$b, draft:false, prerelease:false}' > "$RUNNER_TEMP/rel.json"
+          RID=$(curl -sf -X POST -H "$H1" -H "$H2" "$API/releases" -d @"$RUNNER_TEMP/rel.json" | jq -r .id)
+          if [ -z "$RID" ] || [ "$RID" = "null" ]; then echo "::error::릴리스: 만들지 못했어요"; exit 1; fi
+          curl -sf -X POST -H "$H1" -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary @app/build/outputs/apk/release/app-release.apk \
+            "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=W2-Pitch-$VER.apk" > /dev/null \
+            || { echo "::error::릴리스: APK를 올리지 못했어요"; exit 1; }
+          echo "릴리스: $TAG 를 W2-Pitch-Releases에 올렸어요"
+
+      - name: Remove key and model files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/w2.jks" app/assets/pitcher3d.w2m
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w2-pitch-apk
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 1
+          if-no-files-found: error

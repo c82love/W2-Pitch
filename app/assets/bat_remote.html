@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0E1116">
+<title>W2-Pitch 타격 리모컨</title>
+<style>
+  :root { --bg:#0E1116; --panel:#151A22; --line:#232B37; --border:#2F3A48; --y:#FFC93C; --g:#3DDC84; --r:#FF6B5E; --b:#6FB3FF; --t:#E8EDF3; --sub:#9AA6B5; --sub2:#C3CCD7; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--t); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  body { display:flex; flex-direction:column; padding:8px 10px 10px; gap:8px; overflow:hidden; }
+  .top { display:flex; align-items:center; gap:8px; font-size:14px; flex:none; }
+  .dot { width:12px; height:12px; border-radius:50%; background:var(--sub); flex:none; }
+  .dot.on { background:var(--g); }
+  .dot.wait { background:var(--y); animation:blink 0.8s infinite; }
+  .dot.off { background:var(--r); }
+  @keyframes blink { 50% { opacity:.3; } }
+  #st { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #tag { font-size:12px; color:var(--sub2); white-space:nowrap; flex:none; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 12px; flex:none; }
+  .score { display:flex; align-items:center; gap:10px; }
+  .big { text-align:center; min-width:0; flex:1; }
+  .big .n { font-size:34px; font-weight:800; line-height:1.05; white-space:nowrap; }
+  .big .l { font-size:12px; color:var(--sub2); white-space:nowrap; overflow:hidden; }
+  #cnt { font-size:13px; color:var(--sub2); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:4px; text-align:center; }
+  #last { font-size:16px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #last small { font-weight:400; color:var(--sub2); font-size:13px; margin-left:6px; }
+  .lbl { font-size:12px; color:var(--sub); margin:0 0 6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:0 6px; font-size:16px; font-weight:700; height:52px; min-height:52px; white-space:nowrap; overflow:hidden; min-width:0; }
+  button:active { filter:brightness(1.3); }
+  button:disabled { opacity:.35; }
+  button.wait { opacity:.7; border-style:dashed; }
+  button.sel { background:var(--y); color:#14110A; border-color:var(--y); }
+  .chips { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .chips button { height:44px; min-height:44px; border-radius:999px; font-size:15px; }
+  .mid { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .grid { flex:1; min-height:0; display:grid; grid-template-columns:auto repeat(3,1fr); grid-template-rows:auto repeat(3,1fr) auto; gap:5px; }
+  .grid .h { font-size:11px; color:var(--sub); display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .grid button { height:auto; min-height:36px; font-size:14px; }
+  .balls { grid-column:1 / span 4; display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+  .balls button { height:38px; min-height:38px; font-size:13px; border-color:var(--b); color:var(--b); }
+  .balls button.sel { background:var(--b); color:#06121F; }
+  .speed { display:flex; align-items:center; gap:8px; }
+  .speed button { width:64px; flex:none; font-size:24px; }
+  #kmh { flex:1; text-align:center; font-size:22px; font-weight:800; white-space:nowrap; }
+  #kmh small { font-size:12px; color:var(--sub2); font-weight:400; display:block; }
+  .pad { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  #throw { grid-column:1 / span 3; height:72px; min-height:72px; font-size:22px; background:var(--y); color:#14110A; border:none; }
+  #throw.go { background:var(--g); }
+  #toast { position:fixed; left:50%; bottom:180px; transform:translateX(-50%); background:rgba(28,35,45,.96); border:1px solid var(--border); padding:10px 16px; border-radius:12px; font-size:14px; display:none; z-index:9; max-width:90%; text-align:center; }
+  @media (orientation: landscape) {
+    body { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto auto auto 1fr auto; column-gap:12px; }
+    .top { grid-column:1 / span 2; }
+    #scoreCard, #lastCard { grid-column:1; }
+    #kindCard { grid-column:2; grid-row:2; }
+    .mid { grid-column:2; grid-row:3 / span 2; }
+    #speedCard { grid-column:1; grid-row:4; align-self:start; }
+    .pad { grid-column:1; grid-row:5; }
+  }
+</style>
+</head>
+<body>
+<div class="top"><span class="dot" id="dot"></span><span id="st">타격 리모컨 · 연결하는 중…</span><span id="tag">타격 모드 전용</span></div>
+
+<div class="card" id="scoreCard">
+  <div class="score">
+    <div class="big"><div class="n" id="thrown">0</div><div class="l">던진 공</div></div>
+    <div class="big"><div class="n" id="hit" style="color:var(--g)">0</div><div class="l">정타</div></div>
+    <div class="big"><div class="n" id="miss" style="color:var(--r)">0</div><div class="l">헛스윙</div></div>
+  </div>
+  <div id="cnt"></div>
+</div>
+
+<div class="card" id="lastCard"><div id="last">아직 던진 공이 없어요</div></div>
+
+<div class="card" id="kindCard">
+  <div class="lbl" id="kindLbl">구종 (포수 사인)</div>
+  <div class="chips" id="chips">
+    <button data-t="0">직구</button><button data-t="1">커브</button><button data-t="2">체인지업</button><button data-t="3">슬라이더</button>
+  </div>
+</div>
+
+<div class="card mid">
+  <div class="lbl" id="courseLbl">코스 (고르지 않으면 앱이 골라요)</div>
+  <div class="grid">
+    <div></div><div class="h">몸쪽</div><div class="h">가운데</div><div class="h">바깥쪽</div>
+    <div class="h">높게</div><button data-c="0"></button><button data-c="1"></button><button data-c="2"></button>
+    <div class="h">가운데</div><button data-c="3"></button><button data-c="4"></button><button data-c="5"></button>
+    <div class="h">낮게</div><button data-c="6"></button><button data-c="7"></button><button data-c="8"></button>
+    <div class="balls"><button data-c="9">높은 볼</button><button data-c="10">낮은 볼</button><button data-c="11">몸쪽 볼</button><button data-c="12">바깥 볼</button></div>
+  </div>
+</div>
+
+<div class="card" id="speedCard">
+  <div class="speed"><button id="sd">−</button><div id="kmh">-- km/h<small>직구 기준 속도</small></div><button id="su">+</button></div>
+</div>
+
+<div class="pad">
+  <button id="throw">던지기</button>
+  <button id="pause">잠깐 멈춤</button>
+  <button id="again">같은 공 한 번 더</button>
+  <button id="restart">새로 시작</button>
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  var code = location.pathname.split('/')[1] || '';
+  var $ = function (id) { return document.getElementById(id); };
+  var inApp = location.search.indexOf('app=1') >= 0;
+  var S = null, fails = 0, busy = false, lastOk = 0, refindAt = 0;
+  var selT = -1, selC = -1;
+
+  function fit(el) {
+    if (!el || !el.clientWidth) return;
+    el.style.fontSize = '';
+    var fs = parseFloat(getComputedStyle(el).fontSize), min = 10;
+    while (el.scrollWidth > el.clientWidth + 1 && fs > min) { fs -= 1; el.style.fontSize = fs + 'px'; }
+  }
+  function fitAll() {
+    var bs = document.querySelectorAll('button, #st, #cnt, .big .l, .lbl');
+    for (var i = 0; i < bs.length; i++) fit(bs[i]);
+  }
+  function setText(el, t) { if (el.textContent !== t) { el.textContent = t; fit(el); } }
+  function toast(t) {
+    var e = $('toast'); e.textContent = t; e.style.display = 'block';
+    clearTimeout(toast.h); toast.h = setTimeout(function () { e.style.display = 'none'; }, 1800);
+  }
+
+  // Same as the pitching remote: each press has its own id and is sent again until the phone says "ok".
+  var seq = 0;
+  function cmd(a, msg, btn) {
+    var id = Date.now().toString(36) + (seq++).toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    var t0 = Date.now(), n = 0;
+    if (btn) btn.classList.add('wait');
+    function once() {
+      n++;
+      var ctl = window.AbortController ? new AbortController() : null;
+      var tm = setTimeout(function () { if (ctl) ctl.abort(); }, 1500);
+      fetch('/c/' + code + '/' + a + '?id=' + id, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+        .then(function () {
+          clearTimeout(tm);
+          if (btn) btn.classList.remove('wait');
+          if (msg) toast(n > 1 ? msg + ' (다시 보내서 됐어요)' : msg);
+          if (navigator.vibrate) navigator.vibrate(25);
+          poll(true);
+        })
+        .catch(function (e) {
+          clearTimeout(tm);
+          if (e === 403) { if (btn) btn.classList.remove('wait'); toast('숫자 4자리가 맞지 않아요'); return; }
+          if (Date.now() - t0 < 10000) {
+            if (n === 2) toast('다시 보내는 중…');
+            setTimeout(once, 300);
+          } else {
+            if (btn) btn.classList.remove('wait');
+            toast('10초 동안 못 보냈어요. 타격 폰과 같은 와이파이인지 봐 주세요');
+          }
+        });
+    }
+    once();
+  }
+
+  var chips = document.querySelectorAll('#chips button');
+  for (var i = 0; i < chips.length; i++) chips[i].onclick = function () {
+    if (!S || S.mode !== 'r') { toast('구종은 앱 설정이 "리모컨으로"일 때 골라요'); return; }
+    var t = +this.getAttribute('data-t');
+    selT = selT === t ? -1 : t; paint();
+  };
+  var cbs = document.querySelectorAll('[data-c]');
+  for (var j = 0; j < cbs.length; j++) cbs[j].onclick = function () {
+    var c = +this.getAttribute('data-c');
+    selC = selC === c ? -1 : c; paint();
+  };
+  function paint() {
+    for (var i = 0; i < chips.length; i++) chips[i].className = (+chips[i].getAttribute('data-t') === selT) ? 'sel' : '';
+    for (var j = 0; j < cbs.length; j++) cbs[j].className = (+cbs[j].getAttribute('data-c') === selC) ? 'sel' : '';
+  }
+  function pad3(n) { n = Math.max(0, Math.min(999, n | 0)); return ('00' + n).slice(-3); }
+
+  $('throw').onclick = function () {
+    if (S && !S.run) { cmd('start', '시작해요', this); return; }
+    var t = (S && S.mode === 'r') ? selT : -1;
+    if (S && S.mode === 'r' && t < 0) { toast('구종을 먼저 골라 주세요'); return; }
+    if (t < 0 && selC < 0) cmd('go', '던져요', this);
+    else cmd('gp_' + (t < 0 ? 9 : t) + '_' + (selC < 0 ? 99 : selC) + '_' + pad3(0), '던져요', this);
+  };
+  $('pause').onclick = function () {
+    var pa = S && S.pa;
+    cmd(pa ? 'resume' : 'pause', pa ? '다시 시작해요' : '잠깐 멈춰요', this);
+  };
+  $('again').onclick = function () { cmd('again', '같은 공을 한 번 더 던져요', this); };
+  $('restart').onclick = function () {
+    if (S && S.run) { if (confirm('지금 기록을 끝내고 새로 시작할까요?')) cmd('restart', '새로 시작해요', this); }
+    else cmd('start', '시작해요', this);
+  };
+  $('su').onclick = function () { cmd('sp_u', null, this); };
+  $('sd').onclick = function () { cmd('sp_d', null, this); };
+
+  function render() {
+    if (!S || !S.ok) { setText($('st'), '타격 폰이 아직 준비 중이에요'); return; }
+    setText($('st'), '타격 리모컨 · 연결됨' + (S.aux ? ' · 보조 카메라 연결' : ''));
+    setText($('thrown'), S.tot > 0 ? S.n + ' / ' + S.tot : String(S.n));
+    setText($('hit'), String(S.hit));
+    setText($('miss'), String(S.miss));
+    setText($('cnt'), S.cnt || '');
+    var l = $('last');
+    if (S.lt) {
+      l.innerHTML = '';
+      var b = document.createElement('span'); b.textContent = S.lt; b.style.color = S.lc || '#E8EDF3';
+      var s = document.createElement('small'); s.textContent = S.ll || '';
+      l.appendChild(b); l.appendChild(s);
+    }
+    var lbl = S.mode === 'r' ? '구종 (포수 사인) · 골라서 던지기' : (S.mode === 'o' ? '구종 · 정한 순서대로 나와요' : '구종 · 앱이 섞어서 던져요');
+    setText($('kindLbl'), lbl);
+    for (var i = 0; i < chips.length; i++) {
+      var t = +chips[i].getAttribute('data-t');
+      chips[i].disabled = !(S.kinds && S.kinds[t]) || S.mode !== 'r';
+    }
+    $('kmh').firstChild.nodeValue = S.kmh + ' km/h';
+    var th = $('throw');
+    if (!S.run) { setText(th, S.done ? '한 번 더 하기' : '시작'); th.className = 'go'; }
+    else if (S.ph === 'wind' || S.ph === 'fly') { setText(th, '던지는 중…'); th.className = ''; }
+    else if (S.ph === 'count') { setText(th, '곧 던져요… (바로 던지기)'); th.className = ''; }
+    else { setText(th, '던지기'); th.className = ''; }
+    setText($('pause'), S.pa ? '다시 시작' : '잠깐 멈춤');
+    $('pause').disabled = !S.run;
+    $('again').disabled = !S.run || !S.has;
+    setText($('restart'), S.run ? '새로 시작' : '시작');
+  }
+
+  function conn(state, text) {
+    $('dot').className = 'dot ' + state;
+    if (text) { setText($('st'), text); $('st').style.color = state === 'off' ? '#FF6B5E' : '#FFC93C'; }
+  }
+  function poll(force) {
+    if (busy && !force) return;
+    busy = true;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2000);
+    fetch('/s/' + code, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
+      .then(function (j) { S = j; fails = 0; lastOk = Date.now(); $('dot').className = 'dot on'; $('st').style.color = ''; render(); })
+      .catch(function (e) {
+        fails++;
+        if (e === 403) { conn('off', '숫자 4자리가 맞지 않아요'); return; }
+        var gone = lastOk ? Date.now() - lastOk : 99999;
+        if (fails >= 2 && gone < 8000) conn('wait', '다시 연결하는 중…');
+        else if (fails >= 2) conn('off', '타격 폰 연결이 끊겼어요. 다시 찾는 중… (같은 와이파이, 타격 화면 켜짐)');
+        if (inApp && gone > 6000 && Date.now() - refindAt > 15000 && window.W2App && W2App.refind) { refindAt = Date.now(); try { W2App.refind(); } catch (x) {} }
+      })
+      .then(function () { clearTimeout(t); busy = false; });
+  }
+  window.addEventListener('resize', fitAll);
+  setInterval(poll, 400);
+  paint();
+  fitAll();
+  poll();
+})();
+</script>
+</body>
+</html>

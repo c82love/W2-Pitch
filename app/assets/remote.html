@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0E1116">
+<title>W2-Pitch 리모컨</title>
+<style>
+  :root { --bg:#0E1116; --panel:#151A22; --line:#232B37; --border:#2F3A48; --y:#FFC93C; --g:#3DDC84; --r:#FF6B5E; --t:#E8EDF3; --sub:#9AA6B5; --sub2:#C3CCD7; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--t); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
+  body { display:flex; flex-direction:column; padding:8px 10px 10px; gap:8px; overflow:hidden; }
+  .top { display:flex; align-items:center; gap:8px; font-size:14px; flex:none; }
+  .dot { width:12px; height:12px; border-radius:50%; background:var(--sub); flex:none; }
+  .dot.on { background:var(--g); }
+  .dot.wait { background:var(--y); animation:blink 0.8s infinite; }
+  .dot.off { background:var(--r); }
+  @keyframes blink { 50% { opacity:.3; } }
+  #st { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .main { flex:1; display:flex; flex-direction:column; gap:8px; min-height:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:10px 12px; }
+  .zonecard { flex:1; min-height:120px; position:relative; padding:0; overflow:hidden; }
+  canvas { width:100%; height:100%; display:block; }
+  #call { position:absolute; left:50%; top:14px; transform:translateX(-50%); padding:8px 22px 10px; border-radius:16px; border:2px solid; background:rgba(14,17,22,.88); font-weight:800; font-size:34px; text-align:center; display:none; white-space:nowrap; }
+  #call small { display:block; font-size:13px; font-weight:400; color:var(--t); margin-top:2px; }
+  .board { display:flex; align-items:center; gap:12px; flex:none; }
+  .big { text-align:center; flex:none; min-width:84px; }
+  .big .n { font-size:46px; font-weight:800; line-height:1; color:var(--t); }
+  .big .l { font-size:12px; color:var(--sub2); white-space:nowrap; }
+  .bsoBox { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  #inn { font-size:13px; color:var(--sub2); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bso { display:flex; flex-direction:column; gap:4px; }
+  .row { display:flex; align-items:center; gap:6px; font-size:14px; }
+  .row b { width:18px; font-size:18px; }
+  .pip { width:20px; height:20px; border-radius:50%; border:2px solid var(--border); flex:none; }
+  #tot { font-size:12px; color:var(--sub2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* every button: one line, never wraps, text shrinks to fit (fit()) */
+  button { font:inherit; color:var(--t); background:#1C232D; border:1px solid var(--border); border-radius:14px; padding:0 8px; font-size:17px; font-weight:700; height:56px; min-height:56px; white-space:nowrap; overflow:hidden; min-width:0; }
+  button:active { filter:brightness(1.3); }
+  button:disabled { opacity:.4; }
+  button.wait { opacity:.7; border-style:dashed; }
+  button.sel { background:var(--y); color:#14110A; border-color:var(--y); }
+  /* the thumb's buttons sit at the bottom of the screen */
+  .pad { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .pad .main3 { height:76px; min-height:76px; font-size:19px; }
+  #play.run { background:var(--g); border-color:var(--g); color:#0B1A10; }
+  #play.stop { background:var(--r); border-color:var(--r); color:#1A0B0A; }
+  #ball { border-color:var(--g); color:var(--g); }
+  #strike { border-color:var(--y); color:var(--y); }
+  #arm { background:var(--y); color:#14110A; border:none; }
+  #moved { display:none; background:#2A1514; border:2px solid var(--r); border-radius:16px; padding:10px 12px; flex:none; }
+  #moved h2 { margin:0 0 4px; font-size:17px; color:var(--r); }
+  #moved p { margin:0 0 8px; font-size:13px; color:var(--sub2); }
+  #moved button { width:100%; }
+  #vbtn { height:40px; min-height:40px; padding:0 12px; font-size:13px; border-radius:999px; flex:none; }
+  #vbtn.on { background:var(--y); color:#14110A; border-color:var(--y); }
+  #pic { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; display:none; background:#000; }
+  #appbar { display:none; padding:8px 12px; border-radius:14px; background:#1C232D; border:1px solid var(--y); color:var(--t); text-decoration:none; font-size:14px; flex:none; }
+  #appbar b { color:var(--y); }
+  #sheet { position:fixed; inset:0; background:var(--bg); display:none; flex-direction:column; padding:10px 12px 12px; gap:8px; z-index:5; }
+  #sheet.open { display:flex; }
+  #sheet .scroll { flex:1; overflow:auto; display:flex; flex-direction:column; gap:10px; }
+  .sec { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:8px 10px 10px; }
+  .sec h3 { margin:2px 0 6px; font-size:14px; color:var(--y); white-space:nowrap; }
+  .orow { margin:4px 0 8px; }
+  .orow .ol { font-size:12px; color:var(--sub); margin-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .oc { display:flex; gap:6px; }
+  .oc button { flex:1; height:50px; min-height:50px; font-size:15px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .grid button { height:54px; min-height:54px; font-size:15px; }
+  #close { flex:none; height:60px; background:var(--y); color:#14110A; border:none; font-size:18px; }
+  #toast { position:fixed; left:50%; bottom:180px; transform:translateX(-50%); background:#232B37; padding:10px 16px; border-radius:12px; font-size:14px; display:none; z-index:9; max-width:90%; text-align:center; }
+  /* 0.8.5: the three screens, always at the top */
+  #nav { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; flex:none; }
+  #nav button { height:44px; min-height:44px; font-size:15px; border-radius:12px; }
+  #nav button.cur { background:var(--y); color:#14110A; border-color:var(--y); }
+  #nav #edbtn { border-color:var(--y); color:var(--y); }
+  #ed { position:fixed; inset:0; background:var(--bg); display:none; flex-direction:column; padding:8px 10px 10px; gap:8px; z-index:7; }
+  #ed.open { display:flex; }
+  #edhelp { font-size:14px; color:var(--sub2); flex:none; line-height:1.35; }
+  #edhelp b { color:var(--y); }
+  #edstage { flex:1; position:relative; min-height:0; background:#000; border-radius:14px; overflow:hidden; touch-action:none; }
+  #edimg { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  #edcv { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
+  #edmsg { position:absolute; left:0; right:0; bottom:0; padding:8px; text-align:center; font-size:13px; background:rgba(14,17,22,.75); color:var(--sub2); }
+  .edrow { display:grid; grid-template-columns:2fr 1fr 1fr; gap:8px; flex:none; }
+  #edok { background:var(--y); color:#14110A; border:none; }
+  @media (orientation:landscape) {
+    body { flex-direction:row; flex-wrap:wrap; align-content:stretch; }
+    .top, #appbar { width:100%; }
+    #nav { width:100%; }
+    .main { flex-direction:row; height:calc(100% - 104px); }
+    .zonecard { flex:1; }
+    .side { width:50%; max-width:460px; display:flex; flex-direction:column; gap:8px; min-height:0; }
+    .side .spacer { flex:1; }
+    .pad .main3 { height:64px; min-height:64px; }
+    .grid { grid-template-columns:repeat(4,1fr); }
+    #toast { bottom:40px; }
+  }
+  @media (orientation:portrait) { .side { display:flex; flex-direction:column; gap:8px; flex:none; } .side .spacer { display:none; } }
+</style>
+</head>
+<body>
+<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div><button id="vbtn">카메라 화면 켜기</button></div>
+<div id="nav">
+  <button data-n="home" data-m="처음 화면으로 가요">처음</button>
+  <button data-n="zone" data-m="존 맞추기 화면으로 가요">존 맞추기</button>
+  <button data-n="play" data-m="판정 화면으로 가요">판정</button>
+  <button id="edbtn">존 그리기</button>
+</div>
+<a id="appbar" href="#">폰에 W2-Pitch 앱이 있으면 <b>앱으로 열기</b></a>
+<div class="main">
+  <div class="card zonecard"><img id="pic" alt=""><canvas id="cv" style="position:relative"></canvas><div id="call"></div></div>
+  <div class="side">
+    <div id="moved">
+      <h2>카메라가 움직였어요</h2>
+      <p>판정을 멈췄어요. 존을 다시 맞추거나, 폰이 제자리면 그대로 계속하세요.</p>
+      <button id="resume">그대로 계속</button>
+    </div>
+    <div class="card board">
+      <div class="big"><div class="n" id="pn">0</div><div class="l" id="pl">투구</div></div>
+      <div class="bsoBox"><div id="inn">-</div><div class="bso" id="bso"></div><div id="tot"></div></div>
+    </div>
+    <div class="spacer"></div>
+    <div class="pad">
+      <button id="play" class="main3">판정 시작</button>
+      <button id="ball" class="main3">볼 넣기</button>
+      <button id="undo" class="main3">마지막 공 지우기</button>
+      <button id="strike">스트라이크 넣기</button>
+      <button id="flip">S↔B 바꾸기</button>
+      <button id="more">더 보기</button>
+      <button id="arm" style="grid-column:1 / span 3; display:none">투구 시작 (4초)</button>
+      <button id="calshot" style="grid-column:1 / span 3; display:none">미트 찍기</button>
+    </div>
+  </div>
+</div>
+<div id="sheet">
+  <div class="scroll">
+    <div class="sec"><h3>화면</h3>
+      <div class="orow"><div class="ol">카메라 폰 화면 방향</div><div class="oc"><button data-o="o_r0">자동 회전</button><button data-o="o_r1">가로 고정</button><button data-o="o_r2">세로 고정</button></div></div>
+      <div class="orow"><div class="ol">화면 180도 돌리기 (카메라 폰을 거꾸로 붙였을 때)</div><div class="oc"><button data-o="o_f0">끔</button><button data-o="o_f1">켬</button></div></div>
+      <div class="grid">
+        <button data-c="zone" data-m="존 맞추기 화면으로 가요">존·확대 다시</button>
+        <button data-c="play" data-m="판정 화면으로 가요">판정 화면으로</button>
+        <button data-c="home" data-m="처음 화면으로 가요">처음 화면</button>
+      </div>
+    </div>
+    <div class="sec"><h3>존 맞추기 (존 화면에서)</h3>
+      <div class="grid">
+        <button data-c="zu">위로</button><button data-c="zb">크게</button><button data-c="zi">확대</button>
+        <button data-c="zl">왼쪽</button><button data-c="zs">작게</button><button data-c="zo">축소</button>
+        <button data-c="zr">오른쪽</button><button data-c="zd">아래로</button><button data-c="auto" data-m="자동으로 맞춰 봐요">자동 맞추기</button>
+      </div>
+    </div>
+    <div class="sec"><h3>판정 옵션</h3>
+      <div class="orow"><div class="ol">입구 띠 (공이 처음 나타나는 곳)</div><div class="oc"><button data-o="o_g1">켬</button><button data-o="o_g0">끔</button></div></div>
+      <div class="orow"><div class="ol">지켜보는 범위</div><div class="oc"><button data-o="o_w0">존 주변</button><button data-o="o_w1">화면 전체</button></div></div>
+      <div class="orow"><div class="ol">판정 위치</div><div class="oc"><button data-o="o_j0">잡은 자리</button><button data-o="o_j1">네모 지날 때</button></div></div>
+      <div class="orow"><div class="ol">미트 높이로 판정</div><div class="oc"><button data-o="o_m0">끔</button><button data-o="o_m1">켬</button></div></div>
+      <div class="orow"><div class="ol">판정 강도</div><div class="oc"><button data-o="o_l0">엄격</button><button data-o="o_l1">보통</button><button data-o="o_l2">관대</button></div></div>
+      <div class="orow"><div class="ol">투구 시작</div><div class="oc"><button data-o="o_b0">자동</button><button data-o="o_b1">버튼 후 4초</button></div></div>
+      <div class="orow"><div class="ol">카메라 속도</div><div class="oc"><button data-o="o_h0">보통</button><button data-o="o_h1">120프레임</button></div></div>
+      <div class="orow"><div class="ol">존 자동 맞추기</div><div class="oc"><button data-o="o_a0">끔</button><button data-o="o_a1">켬</button></div></div>
+      <div class="orow"><div class="ol" id="auxl">왼쪽 보조 카메라</div><div class="oc"><button data-o="o_x0">끔</button><button data-o="o_x1">켬</button></div></div>
+    </div>
+    <div class="sec"><h3>미트 높이 맞추기</h3>
+      <div class="ol" id="calt">-</div>
+      <div class="grid">
+        <button data-c="cal" data-m="미트 높이 맞추기를 시작해요">시작 (위부터)</button>
+        <button data-c="cal_shot" data-m="찍었어요">찍기</button>
+        <button data-c="cal_x" data-m="그만뒀어요">취소</button>
+      </div>
+    </div>
+    <div class="sec"><h3>소리·확인</h3>
+      <div class="orow"><div class="ol">소리</div><div class="oc"><button data-o="o_v1">켬</button><button data-o="o_v0">끔</button></div></div>
+      <div class="orow"><div class="ol">판정 외치기</div><div class="oc"><button data-o="o_c1">켬</button><button data-o="o_c0">끔</button></div></div>
+      <div class="orow"><div class="ol">감지 확인 모드</div><div class="oc"><button data-o="o_d0">끔</button><button data-o="o_d1">켬</button></div></div>
+    </div>
+    <div class="sec"><h3>경기</h3>
+      <div class="grid">
+        <button id="rec">판정 녹화 시작</button>
+        <button data-c="newgame" data-m="새 경기를 시작해요" data-ask="새 경기를 시작할까요? 지금 경기는 기록에 남아요.">새 경기</button>
+        <button data-c="go" data-m="판정을 시작해요">판정 시작</button>
+      </div>
+    </div>
+  </div>
+  <button id="close">닫기</button>
+</div>
+<div id="ed">
+  <div id="edhelp">-</div>
+  <div id="edstage"><img id="edimg" alt=""><canvas id="edcv"></canvas><div id="edmsg">카메라 사진을 받는 중…</div></div>
+  <div class="edrow"><button id="edok">이 존으로 정하기</button><button id="edre">사진 다시</button><button id="edx">닫기</button></div>
+</div>
+<div id="toast"></div>
+<script>
+(function () {
+  var code = location.pathname.split('/')[1] || '';
+  var $ = function (id) { return document.getElementById(id); };
+  var inApp = location.search.indexOf('app=1') >= 0;
+  // opened in a phone's web browser (not inside the app): offer to open the same screen in the app
+  if (/Android/i.test(navigator.userAgent) && !inApp) {
+    var bar = $('appbar');
+    bar.href = 'intent://' + location.host + '/' + code + '#Intent;scheme=w2pitch;package=com.w2.pitch;S.browser_fallback_url='
+      + encodeURIComponent(location.href) + ';end';
+    bar.style.display = 'block';
+  }
+  var cv = $('cv'), ctx = cv.getContext('2d');
+  var S = null, lastCall = -1, fails = 0, busy = false, lastOk = 0;
+  var video = false, vbusy = false, picUrl = null;
+  try { video = localStorage.getItem('w2video') === '1'; } catch (e) {}
+
+  // a label never wraps: shrink its text until it fits on one line
+  function fit(el) {
+    if (!el || !el.clientWidth) return;
+    el.style.fontSize = '';
+    var fs = parseFloat(getComputedStyle(el).fontSize), min = 10;
+    while (el.scrollWidth > el.clientWidth + 1 && fs > min) { fs -= 1; el.style.fontSize = fs + 'px'; }
+  }
+  function fitAll() {
+    var bs = document.querySelectorAll('button, #st, #inn, #tot, .ol, .big .l');
+    for (var i = 0; i < bs.length; i++) fit(bs[i]);
+  }
+  function setText(el, t) { if (el.textContent !== t) { el.textContent = t; fit(el); } }
+
+  function setVideo(on) {
+    video = on;
+    try { localStorage.setItem('w2video', on ? '1' : '0'); } catch (e) {}
+    setText($('vbtn'), on ? '카메라 화면 끄기' : '카메라 화면 켜기');
+    $('vbtn').className = on ? 'on' : '';
+    $('pic').style.display = on ? 'block' : 'none';
+    draw();
+  }
+  function grab() {
+    if (!video || vbusy || document.hidden) return;
+    vbusy = true;
+    fetch('/v/' + code + '?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw r.status; return r.blob(); })
+      .then(function (b) {
+        var u = URL.createObjectURL(b);
+        var img = $('pic');
+        img.onload = function () { if (picUrl) URL.revokeObjectURL(picUrl); picUrl = u; draw(); };
+        img.src = u;
+      })
+      .catch(function () {})
+      .then(function () { vbusy = false; });
+  }
+
+  function toast(t) {
+    var e = $('toast'); e.textContent = t; e.style.display = 'block';
+    clearTimeout(toast.h); toast.h = setTimeout(function () { e.style.display = 'none'; }, 1800);
+  }
+
+  // Each press has its own id and is sent again and again (for up to 10 seconds) until the camera
+  // phone answers "ok". The camera phone does a press only once, however often it arrives.
+  var seq = 0;
+  function cmd(a, msg, btn) {
+    var id = Date.now().toString(36) + (seq++).toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    var t0 = Date.now(), n = 0;
+    if (btn) btn.classList.add('wait');
+    function once() {
+      n++;
+      var ctl = window.AbortController ? new AbortController() : null;
+      var tm = setTimeout(function () { if (ctl) ctl.abort(); }, 1500);
+      fetch('/c/' + code + '/' + a + '?id=' + id, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+        .then(function () {
+          clearTimeout(tm);
+          if (btn) btn.classList.remove('wait');
+          if (msg) toast(n > 1 ? msg + ' (다시 보내서 됐어요)' : msg);
+          if (navigator.vibrate) navigator.vibrate(25);
+          poll(true);
+        })
+        .catch(function (e) {
+          clearTimeout(tm);
+          if (e === 403) { if (btn) btn.classList.remove('wait'); toast('숫자 4자리가 맞지 않아요'); return; }
+          if (Date.now() - t0 < 10000) {
+            if (n === 2) toast('다시 보내는 중…');
+            setTimeout(once, 300);
+          } else {
+            if (btn) btn.classList.remove('wait');
+            toast('10초 동안 못 보냈어요. 카메라 폰과 같은 와이파이인지 봐 주세요');
+          }
+        });
+    }
+    once();
+  }
+
+  $('play').onclick = function () {
+    var run = S && S.ok && !S.pa;
+    cmd(run ? 'pause' : 'go', run ? '판정을 멈춰요' : '판정을 시작해요', this);
+  };
+  $('ball').onclick = function () { cmd('ball', '볼 하나를 넣었어요', this); };
+  $('strike').onclick = function () { cmd('strike', '스트라이크 하나를 넣었어요', this); };
+  $('undo').onclick = function () { cmd('undo', '마지막 공을 지웠어요', this); };
+  $('flip').onclick = function () { cmd('flip', '직전 판정을 바꿨어요', this); };
+  $('arm').onclick = function () { cmd('arm', null, this); };
+  $('calshot').onclick = function () {
+    if (S && (S.cal === 3 || S.cal === 4)) edOpen(); else cmd('cal_shot', '찍었어요', this);
+  };
+  var nbs = document.querySelectorAll('#nav button[data-n]');
+  for (var nj = 0; nj < nbs.length; nj++) {
+    nbs[nj].onclick = function () { cmd(this.getAttribute('data-n'), this.getAttribute('data-m'), this); };
+  }
+  $('edbtn').onclick = function () { edOpen(); };
+
+  // ------------------------------------------------------------ 0.8.5: draw the zone (or the glove line) on the camera picture
+  var ed = { open: false, mode: 'zone', r: null, ly: 0.5, drag: null, got: false, tries: 0, url: null, busy: false, sent: false };
+  var edcv = $('edcv'), ectx = edcv.getContext('2d');
+  function edOpen() {
+    if (!S) { toast('카메라 폰에 연결된 뒤에 할 수 있어요'); return; }
+    ed.open = true; ed.got = false; ed.tries = 0; ed.r = null; ed.sent = false;
+    ed.mode = S.cal === 3 || S.cal === 4 ? 'line' : 'zone';
+    ed.ly = S.cly != null ? S.cly : 0.5;
+    if (ed.mode === 'zone' && S.scr === 0) cmd('zone', null, null);
+    $('ed').className = 'open';
+    edHelp();
+    fitAll();
+    edGrab();
+  }
+  function edClose() { ed.open = false; $('ed').className = ''; }
+  function edHelp() {
+    var h = ed.mode === 'line'
+      ? '<b>' + (S && S.cal === 4 ? '미트 아래' : '미트 위') + ' 선</b>: 노란 선을 끌어서 사진 속 미트 높이에 맞춰 주세요.'
+      : '<b>존 그리기</b>: 네모를 끌어서 옮기고, 모서리 동그라미로 크기를 바꿔요. 빈 곳을 누르면 거기로 옮겨요.';
+    $('edhelp').innerHTML = h;
+    setText($('edok'), ed.mode === 'line' ? '이 선으로 정하기' : '이 존으로 정하기');
+  }
+  // keep asking for the sharper picture until it comes (the first one can still be the small one)
+  function edGrab() {
+    if (!ed.open || ed.busy) return;
+    ed.busy = true;
+    $('edmsg').style.display = 'block';
+    $('edmsg').textContent = '카메라 사진을 받는 중…';
+    fetch('/v/' + code + '?big=1&t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw r.status; return r.blob(); })
+      .then(function (b) {
+        var u = URL.createObjectURL(b), img = $('edimg');
+        img.onload = function () {
+          if (ed.url) URL.revokeObjectURL(ed.url);
+          ed.url = u;
+          var big = img.naturalWidth > 500;
+          if (big || ed.tries > 8) { ed.got = true; $('edmsg').style.display = 'none'; }
+          edDraw();
+        };
+        img.src = u;
+      })
+      .catch(function () {})
+      .then(function () {
+        ed.busy = false;
+        ed.tries++;
+        if (ed.open && (!ed.got || $('edimg').naturalWidth <= 500) && ed.tries < 12) setTimeout(edGrab, 400);
+        else if (ed.open && !ed.got) $('edmsg').textContent = '사진을 못 받았어요. 카메라 폰이 존 맞추기나 판정 화면인지 보고 사진 다시를 눌러 주세요';
+      });
+  }
+  // where the picture sits in the stage ("contain")
+  function edBox() {
+    var w = edcv.clientWidth, h = edcv.clientHeight, img = $('edimg');
+    var va = S && S.va ? S.va : (img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 16 / 9);
+    var pw = w, ph = w / va;
+    if (ph > h) { ph = h; pw = h * va; }
+    return { w: w, h: h, ox: (w - pw) / 2, oy: (h - ph) / 2, pw: pw, ph: ph };
+  }
+  function edDraw() {
+    if (!ed.open) return;
+    var dpr = window.devicePixelRatio || 1, b = edBox();
+    if (edcv.width !== Math.round(b.w * dpr) || edcv.height !== Math.round(b.h * dpr)) { edcv.width = Math.round(b.w * dpr); edcv.height = Math.round(b.h * dpr); }
+    ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ectx.clearRect(0, 0, b.w, b.h);
+    if (ed.mode === 'line') {
+      var y = b.oy + ed.ly * b.ph;
+      ectx.strokeStyle = '#FFC93C'; ectx.lineWidth = 3; ectx.setLineDash([]);
+      ectx.beginPath(); ectx.moveTo(b.ox, y); ectx.lineTo(b.ox + b.pw, y); ectx.stroke();
+      ectx.beginPath(); ectx.arc(b.ox + b.pw - 30, y, 16, 0, Math.PI * 2); ectx.fillStyle = '#FFC93C'; ectx.fill();
+      ectx.fillStyle = '#14110A'; ectx.font = 'bold 14px sans-serif'; ectx.textAlign = 'center'; ectx.textBaseline = 'middle';
+      ectx.fillText('↕', b.ox + b.pw - 30, y + 1);
+      return;
+    }
+    if (!ed.r) ed.r = S && S.zr ? S.zr.slice() : [0.4, 0.35, 0.6, 0.65];
+    var l = b.ox + ed.r[0] * b.pw, t = b.oy + ed.r[1] * b.ph, r = b.ox + ed.r[2] * b.pw, bt = b.oy + ed.r[3] * b.ph;
+    ectx.fillStyle = 'rgba(0,0,0,.35)';
+    ectx.fillRect(b.ox, b.oy, b.pw, t - b.oy); ectx.fillRect(b.ox, bt, b.pw, b.oy + b.ph - bt);
+    ectx.fillRect(b.ox, t, l - b.ox, bt - t); ectx.fillRect(r, t, b.ox + b.pw - r, bt - t);
+    ectx.strokeStyle = 'rgba(255,255,255,.5)'; ectx.lineWidth = 1; ectx.setLineDash([4, 4]);
+    for (var i = 1; i <= 2; i++) {
+      ectx.beginPath(); ectx.moveTo(l + (r - l) * i / 3, t); ectx.lineTo(l + (r - l) * i / 3, bt); ectx.stroke();
+      ectx.beginPath(); ectx.moveTo(l, t + (bt - t) * i / 3); ectx.lineTo(r, t + (bt - t) * i / 3); ectx.stroke();
+    }
+    ectx.setLineDash([]);
+    ectx.strokeStyle = '#FFC93C'; ectx.lineWidth = 3; ectx.strokeRect(l, t, r - l, bt - t);
+    var cs = [[l, t], [r, t], [l, bt], [r, bt]];
+    for (var k = 0; k < 4; k++) { ectx.beginPath(); ectx.arc(cs[k][0], cs[k][1], 11, 0, Math.PI * 2); ectx.fillStyle = '#FFC93C'; ectx.fill(); }
+  }
+  function edPt(e) {
+    var rc = edcv.getBoundingClientRect(), b = edBox();
+    return { x: (e.clientX - rc.left - b.ox) / b.pw, y: (e.clientY - rc.top - b.oy) / b.ph, b: b };
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  edcv.addEventListener('pointerdown', function (e) {
+    if (!ed.open) return;
+    e.preventDefault();
+    try { edcv.setPointerCapture(e.pointerId); } catch (x) {}
+    var p = edPt(e);
+    if (ed.mode === 'line') { ed.drag = { k: 'line' }; ed.ly = clamp01(p.y); edDraw(); return; }
+    if (!ed.r) return;
+    var R = ed.r, grab = 32 / Math.max(1, p.b.pw), grabY = 32 / Math.max(1, p.b.ph);
+    var cx = [R[0], R[2], R[0], R[2]], cy = [R[1], R[1], R[3], R[3]], best = -1, bd = 1e9;
+    for (var k = 0; k < 4; k++) {
+      var dx = (p.x - cx[k]) / grab, dy = (p.y - cy[k]) / grabY, d = dx * dx + dy * dy;
+      if (d < 1 && d < bd) { bd = d; best = k; }
+    }
+    if (best >= 0) ed.drag = { k: 'c', c: best };
+    else if (p.x > R[0] && p.x < R[2] && p.y > R[1] && p.y < R[3]) ed.drag = { k: 'm', x: p.x, y: p.y, r: R.slice() };
+    else {
+      var hw = (R[2] - R[0]) / 2, hh = (R[3] - R[1]) / 2;
+      var nx = Math.max(hw, Math.min(1 - hw, p.x)), ny = Math.max(hh, Math.min(1 - hh, p.y));
+      ed.r = [nx - hw, ny - hh, nx + hw, ny + hh];
+      ed.drag = { k: 'm', x: p.x, y: p.y, r: ed.r.slice() };
+    }
+    edDraw();
+  });
+  edcv.addEventListener('pointermove', function (e) {
+    if (!ed.open || !ed.drag) return;
+    e.preventDefault();
+    var p = edPt(e), d = ed.drag;
+    if (d.k === 'line') ed.ly = clamp01(p.y);
+    else if (d.k === 'm') {
+      var w = d.r[2] - d.r[0], h = d.r[3] - d.r[1];
+      var l = Math.max(0, Math.min(1 - w, d.r[0] + p.x - d.x)), t = Math.max(0, Math.min(1 - h, d.r[1] + p.y - d.y));
+      ed.r = [l, t, l + w, t + h];
+    } else {
+      var R = ed.r.slice(), min = 0.03, x = clamp01(p.x), y = clamp01(p.y);
+      if (d.c === 0 || d.c === 2) R[0] = Math.min(x, R[2] - min); else R[2] = Math.max(x, R[0] + min);
+      if (d.c === 0 || d.c === 1) R[1] = Math.min(y, R[3] - min); else R[3] = Math.max(y, R[1] + min);
+      ed.r = R;
+    }
+    edDraw();
+  });
+  function edUp() { ed.drag = null; }
+  edcv.addEventListener('pointerup', edUp);
+  edcv.addEventListener('pointercancel', edUp);
+  function n4(v) { var n = Math.round(clamp01(v) * 10000); if (n > 9999) n = 9999; return ('000' + n).slice(-4); }
+  $('edok').onclick = function () {
+    if (!ed.got) { toast('사진을 받은 뒤에 정할 수 있어요'); return; }
+    if (ed.mode === 'line') {
+      if (ed.sent) { toast('카메라 폰이 받는 중이에요'); return; }
+      ed.sent = true;
+      setTimeout(function () { ed.sent = false; }, 11000);
+      cmd('caly_' + n4(ed.ly), S && S.cal === 4 ? '미트 아래 선을 정했어요. 저장됐어요' : '미트 위 선을 정했어요', this);
+      return;
+    }
+    if (!ed.r) return;
+    cmd('zset_' + n4(ed.r[0]) + '_' + n4(ed.r[1]) + '_' + n4(ed.r[2]) + '_' + n4(ed.r[3]), '존을 바꿨어요', this);
+    edClose();
+  };
+  $('edre').onclick = function () { ed.got = false; ed.tries = 0; edGrab(); };
+  $('edx').onclick = function () { edClose(); };
+  // follow the camera phone: next glove line, or done
+  var edLastCal = 0;
+  function edUpdate() {
+    if (!S) return;
+    if (ed.open && ed.mode === 'line') {
+      if (S.cal !== 3 && S.cal !== 4) { edClose(); }
+      else if (S.cal !== edLastCal) { ed.ly = S.cly != null ? S.cly : 0.5; ed.got = false; ed.tries = 0; ed.sent = false; edHelp(); edGrab(); }
+    } else if (!ed.open && (S.cal === 3 || S.cal === 4) && edLastCal !== S.cal && edLastCal >= 1 && edLastCal <= 2) {
+      edOpen();
+    }
+    edLastCal = S.cal || 0;
+  }
+  $('resume').onclick = function () { cmd('resume', '그대로 계속해요', this); };
+  $('rec').onclick = function () { cmd('rec', S && S.rec ? '판정 녹화를 끝내요' : '판정 녹화를 시작해요', this); };
+  $('vbtn').onclick = function () { setVideo(!video); };
+  $('more').onclick = function () { $('sheet').className = 'open'; fitAll(); };
+  $('close').onclick = function () { $('sheet').className = ''; };
+  var obtns = document.querySelectorAll('#sheet button[data-o]');
+  for (var oi = 0; oi < obtns.length; oi++) {
+    obtns[oi].onclick = function () { cmd(this.getAttribute('data-o'), null, this); };
+  }
+  var cbtns = document.querySelectorAll('#sheet button[data-c]');
+  for (var ci = 0; ci < cbtns.length; ci++) {
+    cbtns[ci].onclick = function () {
+      var ask = this.getAttribute('data-ask');
+      if (ask && !confirm(ask)) return;
+      cmd(this.getAttribute('data-c'), this.getAttribute('data-m'), this);
+    };
+  }
+  // op: [입구 띠, 판정 위치, 강도, 투구 시작, 지켜보는 범위, 존 자동, 보조 카메라, 외치기, 감지 확인, 소리, 화면 방향, 120프레임, 미트 높이, 180도]
+  function renderOpts() {
+    if (!S || !S.op) return;
+    var o = S.op;
+    var want = ['o_g' + o[0], 'o_j' + o[1], 'o_l' + o[2], 'o_b' + o[3], 'o_w' + (o[4] || 0), 'o_a' + (o[5] || 0), 'o_x' + (o[6] || 0),
+      'o_c' + (o[7] || 0), 'o_d' + (o[8] || 0), 'o_v' + (o[9] == null ? 1 : o[9]), 'o_r' + (o[10] || 0), 'o_h' + (o[11] || 0), 'o_m' + (o[12] || 0), 'o_f' + (o[13] || 0)];
+    for (var i = 0; i < obtns.length; i++) {
+      var sel = want.indexOf(obtns[i].getAttribute('data-o')) >= 0;
+      if (obtns[i].classList.contains('sel') !== sel) obtns[i].classList.toggle('sel');
+    }
+    setText($('calt'), '지금: ' + (S.calt || '-') + ' · 선은 카메라 폰이나 위의 존 그리기에서 맞춰요');
+    setText($('auxl'), '왼쪽 보조 카메라' + (S.aux === 2 ? ' · 연결됨' : S.aux === 1 ? ' · 연결 안 됨' : ''));
+    var zs = S.scr === 1;
+    var zb = document.querySelectorAll('#sheet button[data-c^="z"]:not([data-c="zone"]), #sheet button[data-c="auto"]');
+    for (var k = 0; k < zb.length; k++) zb[k].disabled = !zs && ['zi', 'zo', 'auto'].indexOf(zb[k].getAttribute('data-c')) >= 0 || S.scr === 0;
+  }
+
+  function rowHtml(letter, color, n, max) {
+    var h = '<div class="row"><b style="color:' + color + '">' + letter + '</b>';
+    for (var i = 0; i < max; i++) {
+      h += '<div class="pip" style="' + (i < n ? 'background:' + color + ';border-color:' + color : '') + '"></div>';
+    }
+    return h + '</div>';
+  }
+
+  var zoneBox = null;
+  // the call card goes next to the zone, never over the pitch dots
+  function placeCall(c) {
+    c.style.transform = 'none';
+    var z = zoneBox;
+    if (!z) { c.style.left = '50%'; c.style.top = '14px'; c.style.transform = 'translateX(-50%)'; return; }
+    var ox = cv.offsetLeft, oy = cv.offsetTop, cw = c.offsetWidth, ch = c.offsetHeight, gap = 10, e = 6;
+    var left = z.l, right = z.cw - z.l - z.w, above = z.t, below = z.ch - z.t - z.h, x, y;
+    if (Math.max(left, right) >= cw + gap + e) {
+      x = right >= left ? z.l + z.w + gap : z.l - gap - cw; y = z.t + z.h / 2 - ch / 2;
+    } else if (Math.max(above, below) >= ch + gap + e) {
+      x = z.l + z.w / 2 - cw / 2; y = below >= above ? z.t + z.h + gap : z.t - gap - ch;
+    } else {
+      x = z.l + z.w / 2 > z.cw / 2 ? e : z.cw - cw - e; y = z.t + z.h / 2 > z.ch / 2 ? e : z.ch - ch - e;
+    }
+    x = Math.max(e, Math.min(z.cw - cw - e, x)); y = Math.max(e, Math.min(z.ch - ch - e, y));
+    c.style.left = (ox + x) + 'px'; c.style.top = (oy + y) + 'px';
+  }
+
+  function draw() {
+    var dpr = window.devicePixelRatio || 1;
+    var w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (video) { drawOnPicture(w, h); return; }
+    var zh = Math.min(h * 0.62, w * 0.55 * 1.15), zw = zh / 1.15;
+    var left = (w - zw) / 2, top = (h - zh) / 2 + 16;
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    for (var i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(left + zw * i / 3, top); ctx.lineTo(left + zw * i / 3, top + zh); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(left, top + zh * i / 3); ctx.lineTo(left + zw, top + zh * i / 3); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2.5;
+    ctx.strokeRect(left, top, zw, zh);
+    zoneBox = { l: left, t: top, w: zw, h: zh, cw: w, ch: h };
+    // home plate under the zone
+    var pw = zw * 0.9, py = top + zh + 18;
+    ctx.fillStyle = 'rgba(255,255,255,.16)';
+    ctx.beginPath(); ctx.moveTo(w / 2 - pw / 2, py); ctx.lineTo(w / 2 + pw / 2, py); ctx.lineTo(w / 2 + pw / 2, py + 8);
+    ctx.lineTo(w / 2, py + 18); ctx.lineTo(w / 2 - pw / 2, py + 8); ctx.closePath(); ctx.fill();
+    if (!S || !S.pts) return;
+    var r = Math.max(7, zw * 0.06);
+    for (var k = 0; k < S.pts.length; k++) {
+      var p = S.pts[k];
+      var nx = Math.max(-0.3, Math.min(1.3, p[0])), ny = Math.max(-0.3, Math.min(1.3, p[1]));
+      var x = left + nx * zw, y = top + ny * zh;
+      var last = k === S.pts.length - 1;
+      dot(x, y, r, p, last);
+      ctx.fillStyle = '#14110A';
+      ctx.font = 'bold ' + Math.round(r * 1.1) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(k + 1), x, y + 1);
+    }
+  }
+
+  // zone (and the at-bat's pitches) drawn over the camera picture, where the camera phone has them
+  function drawOnPicture(w, h) {
+    if (!S || !S.zr || !S.va) {
+      zoneBox = null;
+      ctx.fillStyle = 'rgba(14,17,22,.7)'; ctx.fillRect(0, h - 30, w, 30);
+      ctx.fillStyle = '#C3CCD7'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(S && S.ok === false ? '카메라 폰이 존 맞추기나 판정 화면일 때 보여요' : '카메라 화면을 받는 중…', w / 2, h - 15);
+      return;
+    }
+    // the picture is shown whole ("contain") inside the card
+    var pw = w, ph = w / S.va;
+    if (ph > h) { ph = h; pw = h * S.va; }
+    var ox = (w - pw) / 2, oy = (h - ph) / 2;
+    var l = ox + S.zr[0] * pw, t = oy + S.zr[1] * ph, zw = (S.zr[2] - S.zr[0]) * pw, zh = (S.zr[3] - S.zr[1]) * ph;
+    ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    for (var i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(l + zw * i / 3, t); ctx.lineTo(l + zw * i / 3, t + zh); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(l, t + zh * i / 3); ctx.lineTo(l + zw, t + zh * i / 3); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2.5; ctx.strokeRect(l, t, zw, zh);
+    zoneBox = { l: l, t: t, w: zw, h: zh, cw: w, ch: h };
+    if (!S.pts) return;
+    var r = Math.max(6, Math.min(zw, zh) * 0.08);
+    for (var k = 0; k < S.pts.length; k++) {
+      var p = S.pts[k];
+      var x = Math.max(ox + r, Math.min(ox + pw - r, l + p[0] * zw)), y = Math.max(oy + r, Math.min(oy + ph - r, t + p[1] * zh));
+      dot(x, y, r, p, k === S.pts.length - 1);
+    }
+  }
+
+  // strike yellow, ball green, both filled with a dark outline; a guess ('추정') has a dashed white ring
+  function dot(x, y, r, p, last) {
+    ctx.beginPath(); ctx.arc(x, y, r + (last ? 5 : 2), 0, Math.PI * 2); ctx.fillStyle = 'rgba(0,0,0,.9)'; ctx.fill();
+    if (last) { ctx.beginPath(); ctx.arc(x, y, r + 3, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = p[2] ? '#FFC93C' : '#3DDC84'; ctx.fill();
+    if (p[3]) { ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(x, y, r - 2, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]); }
+  }
+
+  function render() {
+    renderOpts();
+    if (S.scr === 1) { setText($('st'), '카메라 폰: 존 맞추는 중 (더 보기에서 조정)'); $('st').style.color = '#C3CCD7'; }
+    else if (!S.ok) { setText($('st'), '카메라 폰이 처음 화면이에요 (더 보기 > 판정 화면으로)'); $('st').style.color = '#9AA6B5'; }
+    else { setText($('st'), S.st); $('st').style.color = S.sc; }
+    $('moved').style.display = S.mv ? 'block' : 'none';
+    setText($('inn'), S.inn || '-');
+    $('bso').innerHTML = rowHtml('B', '#3DDC84', S.b, 3) + rowHtml('S', '#FFC93C', S.s, 2) + rowHtml('O', '#FF6B5E', S.o, 2);
+    setText($('tot'), S.tot || '');
+    setText($('pn'), String(S.n == null ? 0 : S.n));
+    setText($('pl'), '투구 · 이 타석 ' + (S.ab || 0) + '구');
+    var play = $('play');
+    var run = S.ok && !S.pa;
+    play.disabled = !S.ok;
+    play.classList.toggle('run', run); play.classList.toggle('stop', S.ok && !!S.pa);
+    setText(play, run ? '● 판정 중 (멈춤)' : S.ok ? '■ 멈춤 (시작)' : '판정 시작');
+    var arm = $('arm');
+    arm.style.display = S.bm ? 'block' : 'none';
+    var cs = $('calshot');
+    cs.style.display = S.cal >= 1 && S.cal <= 4 ? 'block' : 'none';
+    setText(cs, S.cal === 1 ? '미트 찍기 (존 맨 위)' : S.cal === 2 ? '미트 찍기 (존 맨 아래)' : S.cal === 3 ? '미트 위 선 맞추기' : '미트 아래 선 맞추기');
+    var nb = document.querySelectorAll('#nav button[data-n]');
+    for (var ni = 0; ni < nb.length; ni++) nb[ni].classList.toggle('cur', ni === (S.scr || 0));
+    edUpdate();
+    arm.disabled = !S.ok || S.mv || !!S.pa;
+    setText(arm, S.arm > 0 ? '지금 던지세요 ' + Math.ceil(S.arm) + '초' : '투구 시작 (4초)');
+    $('flip').disabled = !S.any; $('undo').disabled = !S.any;
+    $('ball').disabled = !S.ok; $('strike').disabled = !S.ok;
+    var rec = $('rec');
+    rec.disabled = !S.ok;
+    if (S.rec) {
+      var rs = S.recs || 0;
+      setText(rec, '● 녹화 ' + Math.floor(rs / 60) + ':' + ('0' + (rs % 60)).slice(-2) + ' 끝내기');
+      rec.style.borderColor = '#FF6B5E'; rec.style.color = '#FF6B5E';
+    } else {
+      setText(rec, '판정 녹화 시작');
+      rec.style.borderColor = ''; rec.style.color = '';
+    }
+    if (S.call && S.call.id !== lastCall) {
+      var first = lastCall === -1;
+      lastCall = S.call.id;
+      if (!first) {
+        var c = $('call');
+        c.innerHTML = '';
+        c.appendChild(document.createTextNode(S.call.t));
+        if (S.call.sub) { var sm = document.createElement('small'); sm.textContent = S.call.sub; c.appendChild(sm); }
+        c.style.color = S.call.c; c.style.borderColor = S.call.c; c.style.display = 'block';
+        placeCall(c);
+        clearTimeout(render.h); render.h = setTimeout(function () { c.style.display = 'none'; }, 1800);
+        if (navigator.vibrate) navigator.vibrate(60);
+      }
+    }
+    draw();
+  }
+
+  // keep this phone's screen on where the browser allows it (the W2-Pitch app always does)
+  var wake = null;
+  // Keep the phone's screen on. The browser only allows the screen wake lock on https pages, and
+  // this page comes over plain http on the home Wi-Fi, so on most phones it silently does nothing
+  // (0.7.2 test: the remote phone's screen went dark). Fall back to a tiny silent video playing in
+  // a loop, which keeps the screen on; it needs one tap to start, so it starts on the first tap.
+  var nosleep = null;
+  function keepVideo() {
+    if (!nosleep) {
+      nosleep = document.createElement('video');
+      nosleep.setAttribute('playsinline', ''); nosleep.setAttribute('muted', ''); nosleep.muted = true;
+      nosleep.loop = true; nosleep.title = '';
+      nosleep.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none';
+      nosleep.src = 'data:video/mp4;base64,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ZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0YQAAAAEAAAAATGF2ZjYwLjE2LjEwMQAAAAhmcmVlAAAEJG1kYXQAAAKwBgX//6zcRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MTYgZGVibG9jaz0xOjA6MCBhbmFseXNlPTB4MzoweDEzMyBtZT11bWggc3VibWU9MTAgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0yNCBjaHJvbWFfbWU9MSB0cmVsbGlzPTIgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9OCBiX3B5cmFtaWQ9MiBiX2FkYXB0PTIgYl9iaWFzPTAgZGlyZWN0PTMgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0xMCBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTYwIHJjPWNyZiBtYnRyZWU9MSBjcmY9NTEuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAAA1liIEAAh/7zHwKIwWB3gIATGF2YzYwLjMxLjEwMgACMEAOAAAACUGaCS2If//TgAAAAAhBnhCHEO/wgQEYIAcAAAAJAZ4YJohf//KAARggBwAAAAkBnhhGiF//8oEBGCAHAAAACQGeGGaIX//ygQEYIAcAAAAJAZ4YrUhf//KBAAAACQGeGM1IX//ygQEYIAcAAAAJAZ4Y7Uhf//KAARggBwAAAAkBnhkNSF//8oABGCAHAAAADkGaGkk1AgLRMpgQz92BARggBwAAAAlBniGlxDv/8IAAAAAJAZ4pRaIX//KAARggBwAAAAkBnillohf/8oEBGCAHAAAACQGeKYWiF//ygQEYIAcAAAAJAZ4pzJIX//KBAAAACQGeKeySF//ygAEYIAcAAAAJAZ4qDJIX//KAARggBwAAAAkBnioskhf/8oEBGCAHAAAAEEGaKmm1AgLa0TKYAQv/34ABGCAHARggBw==';
+      document.body.appendChild(nosleep);
+    }
+    try { var pr = nosleep.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+  }
+  function keepAwake() {
+    try {
+      if (navigator.wakeLock && window.isSecureContext && !wake && document.visibilityState === 'visible') {
+        navigator.wakeLock.request('screen').then(function (l) { wake = l; l.addEventListener('release', function () { wake = null; }); }).catch(function () { keepVideo(); });
+      } else if (!wake && document.visibilityState === 'visible') {
+        keepVideo();
+      }
+    } catch (e) { keepVideo(); }
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+  document.addEventListener('click', keepAwake);
+  keepAwake();
+
+  // connection: green = fine, blinking yellow = trying again, red = lost for a while
+  var refindAt = 0;
+  function conn(state, text) {
+    $('dot').className = 'dot ' + state;
+    if (text) { setText($('st'), text); $('st').style.color = state === 'off' ? '#FF6B5E' : '#FFC93C'; }
+  }
+  function poll(force) {
+    if (busy && !force) return;
+    busy = true;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2000);
+    fetch('/s/' + code, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
+      .then(function (j) { S = j; fails = 0; lastOk = Date.now(); $('dot').className = 'dot on'; render(); })
+      .catch(function (e) {
+        fails++;
+        if (e === 403) { conn('off', '숫자 4자리가 맞지 않아요'); return; }
+        var gone = lastOk ? Date.now() - lastOk : 99999;
+        if (fails >= 2 && gone < 8000) conn('wait', '다시 연결하는 중…');
+        else if (fails >= 2) conn('off', '카메라 폰 연결이 끊겼어요. 다시 찾는 중… (같은 와이파이, 카메라 폰 앱 켜짐)');
+        // inside the app: after a while, ask the app to look for the camera phone again (its address may have changed)
+        if (inApp && gone > 6000 && Date.now() - refindAt > 15000 && window.W2App && W2App.refind) { refindAt = Date.now(); try { W2App.refind(); } catch (x) {} }
+      })
+      .then(function () { clearTimeout(t); busy = false; });
+  }
+  window.addEventListener('resize', function () { fitAll(); draw(); edDraw(); });
+  setInterval(poll, 400);
+  setInterval(grab, 350);
+  setVideo(video);
+  fitAll();
+  poll();
+})();
+</script>
+</body>
+</html>
