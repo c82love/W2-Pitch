@@ -208,7 +208,7 @@ final class TestLog implements CameraController.RecListener {
         }
         if (!cur.isEmpty() || groups.isEmpty()) groups.add(cur);
         List<File> zips = new ArrayList<File>();
-        String base = "W2-Pitch-" + rec.getName().replace("rec-", "test-");
+        String base = "W2-Ballpark-" + rec.getName().replace("rec-", "test-");
         for (int g = 0; g < groups.size(); g++) {
             File z = new File(out, base + (groups.size() > 1 ? "-" + (g + 1) + "of" + groups.size() : "") + ".zip");
             ZipOutputStream zo = new ZipOutputStream(new FileOutputStream(z));

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0E1116">
-<title>W2-Pitch 리모컨</title>
+<title>W2-Ballpark 리모컨</title>
 <style>
   :root { --bg:#0E1116; --panel:#151A22; --line:#232B37; --border:#2F3A48; --y:#FFC93C; --g:#3DDC84; --r:#FF6B5E; --t:#E8EDF3; --sub:#9AA6B5; --sub2:#C3CCD7; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -108,7 +108,7 @@
   <button data-n="play" data-m="판정 화면으로 가요">판정</button>
   <button id="edbtn">존 그리기</button>
 </div>
-<a id="appbar" href="#">폰에 W2-Pitch 앱이 있으면 <b>앱으로 열기</b></a>
+<a id="appbar" href="#">폰에 W2-Ballpark 앱이 있으면 <b>앱으로 열기</b></a>
 <div class="main">
   <div class="card zonecard"><img id="pic" alt=""><canvas id="cv" style="position:relative"></canvas><div id="call"></div></div>
   <div class="side">
@@ -660,7 +660,7 @@
     draw();
   }
 
-  // keep this phone's screen on where the browser allows it (the W2-Pitch app always does)
+  // keep this phone's screen on where the browser allows it (the W2-Ballpark app always does)
   var wake = null;
   // Keep the phone's screen on. The browser only allows the screen wake lock on https pages, and
   // this page comes over plain http on the home Wi-Fi, so on most phones it silently does nothing

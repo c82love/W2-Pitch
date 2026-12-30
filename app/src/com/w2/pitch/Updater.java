@@ -26,7 +26,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Looks at the newest GitHub release of W2-Pitch when the app starts. If it is
+ * Looks at the newest GitHub release of W2-Ballpark when the app starts. If it is
  * newer than this app, asks the user, downloads the APK and opens the system
  * installer. If the repository is private or there is no internet, it quietly
  * does nothing.
@@ -156,7 +156,7 @@ final class Updater {
         listener.onUpdateStatus("새 버전 " + tag + " 있음");
         new AlertDialog.Builder(act, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("새 버전이 있어요")
-                .setMessage("W2-Pitch " + tag + " 버전이 나왔어요. 지금 업데이트할까요?\n(지금 버전: " + currentVersion() + ")")
+                .setMessage("W2-Ballpark " + tag + " 버전이 나왔어요. 지금 업데이트할까요?\n(지금 버전: " + currentVersion() + ")")
                 .setPositiveButton("업데이트", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
@@ -259,7 +259,7 @@ final class Updater {
         if (!canInstall()) {
             new AlertDialog.Builder(act, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle("설치 허용이 한 번 필요해요")
-                    .setMessage("다음 화면에서 'W2-Pitch'의 '이 출처 허용'을 켜고 뒤로 돌아와 주세요. 그러면 바로 설치 화면이 떠요.")
+                    .setMessage("다음 화면에서 'W2-Ballpark'의 '이 출처 허용'을 켜고 뒤로 돌아와 주세요. 그러면 바로 설치 화면이 떠요.")
                     .setPositiveButton("설정 열기", new DialogInterface.OnClickListener() {
                         @Override
                         public void onClick(DialogInterface d, int w) {

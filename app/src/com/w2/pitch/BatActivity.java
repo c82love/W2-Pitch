@@ -762,7 +762,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     save();
                     showSetup();
                     if (i != 0 && !remote.auxConnected()) {
-                        toast("다른 폰의 W2-Pitch 홈에서 타격 연습 탭 > 보조 카메라를 누르고 번호 " + remote.code + "를 넣어 주세요");
+                        toast("다른 폰의 W2-Ballpark 홈에서 타격 연습 탭 > 보조 카메라를 누르고 번호 " + remote.code + "를 넣어 주세요");
                     }
                 }
             })));
@@ -1045,7 +1045,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             t.setGravity(Gravity.CENTER);
             t.setTextIsSelectable(true);
             box.addView(t, Ui.lpTop(-2, -2, 8));
-            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Pitch 홈의 '리모컨 연결 > 이 폰을 리모컨으로'를 누르고 번호 "
+            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Ballpark 홈의 '리모컨 연결 > 이 폰을 리모컨으로'를 누르고 번호 "
                     + remote.code + "를 넣어 주세요. 같은 와이파이여야 해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)

@@ -10,8 +10,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <application
-        android:label="W2-Pitch"
+        android:label="W2-Ballpark"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:largeHeap="true"
         android:usesCleartextTraffic="true"

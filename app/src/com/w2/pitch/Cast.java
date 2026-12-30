@@ -34,7 +34,7 @@ final class Cast {
         AlertDialog.Builder b = new AlertDialog.Builder(act, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("구글 캐스트로 TV에 보내기");
         if (home != null) {
-            b.setMessage("구글 홈 앱에서 TV(셋톱)를 누르고 아래쪽 '내 화면 전송'을 누르세요. 전송이 시작되면 W2-Pitch로 돌아오면 돼요.\n\n"
+            b.setMessage("구글 홈 앱에서 TV(셋톱)를 누르고 아래쪽 '내 화면 전송'을 누르세요. 전송이 시작되면 W2-Ballpark로 돌아오면 돼요.\n\n"
                     + "TV와 이 폰이 같은 와이파이에 있어야 해요.")
                     .setPositiveButton("구글 홈 열기", new DialogInterface.OnClickListener() {
                         @Override

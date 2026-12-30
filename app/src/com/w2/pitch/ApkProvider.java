@@ -67,7 +67,7 @@ public final class ApkProvider extends ContentProvider {
         }
         boolean zip = f.getName().endsWith(".zip");
         MatrixCursor c = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        c.addRow(new Object[]{zip ? f.getName() : "W2-Pitch-update.apk", f.length()});
+        c.addRow(new Object[]{zip ? f.getName() : "W2-Ballpark-update.apk", f.length()});
         return c;
     }
 

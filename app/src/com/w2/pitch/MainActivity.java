@@ -573,7 +573,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.2.1: a big title in the middle, the version under it (tap the version for the credits)
         LinearLayout titleRow = Ui.vbox(this);
         titleRow.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView title = Ui.text(this, "W2-Pitch", land ? 34 : 42, Ui.YELLOW, true);
+        TextView title = Ui.text(this, "W2-Ballpark", land ? 34 : 42, Ui.YELLOW, true);
         title.setSingleLine(true);
         title.setTypeface(Ui.heavy());
         title.setIncludeFontPadding(false);
@@ -1446,7 +1446,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (!hs120) log = "카메라 속도가 '보통'이라 고속을 요청하지 않았어요." + (log.length() > 0 ? "\n" + log : "");
         else if (log.length() == 0) log = isCamScreen() ? "아직 결과가 없어요. 몇 초 뒤 다시 눌러 보세요." : "카메라 화면(존 맞추기·판정)을 한 번 연 뒤에 보여요.";
         final String report = CameraController.highSpeedReport(this);
-        final String all = "W2-Pitch " + updater.currentVersion() + " 고속 지원 확인\n\n[지금]\n" + now + "\n\n[고속(" + hsFps + "fps) 요청 결과]\n" + log + "\n\n[이 폰이 앱에 알려 준 카메라 속도]\n" + report;
+        final String all = "W2-Ballpark " + updater.currentVersion() + " 고속 지원 확인\n\n[지금]\n" + now + "\n\n[고속(" + hsFps + "fps) 요청 결과]\n" + log + "\n\n[이 폰이 앱에 알려 준 카메라 속도]\n" + report;
         android.app.AlertDialog d = Ui.helpBuilder(this, "고속 지원 확인", null,
                 "지금", now,
                 "고속(" + hsFps + "fps) 요청 결과", log,
@@ -1454,7 +1454,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "읽는 법", "'압축기가 받음'은 녹화 통로로 실제 들어온 장 수, '앱이 처리'는 공 찾기가 본 장 수예요. 둘이 비슷하면 잘 되는 거예요. "
                         + "'녹화 통로'는 고속 모드의 모든 장을 영상 압축기를 거쳐 받는 방식이고, '화면 통로'는 화면용 그림을 받는 방식이에요(폰이 화면용은 1/4만 줄 수 있어요). "
                         + "'고속(슬로모션) 모드: 있음'이고 1280×720에 120이 있으면 앱도 120fps를 쓸 수 있어요. "
-                        + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Pitch에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
+                        + "'다른 앱에는 안 열어 줌'이면 이 폰은 120fps를 자기 카메라 앱(프로 동영상 등)에서만 쓰게 해 둔 거예요. 그때는 W2-Ballpark에서 바꿀 방법이 없고 보통 모드의 가장 빠른 속도를 써요. "
                         + "이 화면을 캡처해서 보내 주시면 원인을 같이 볼 수 있어요.")
                 .setNeutralButton("글자 복사", null)
                 .show();
@@ -1464,7 +1464,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 @Override
                 public void onClick(View v) {
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("W2-Pitch 고속 지원 확인", all));
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("W2-Ballpark 고속 지원 확인", all));
                     Toast.makeText(MainActivity.this, "복사했어요", Toast.LENGTH_SHORT).show();
                 }
             });
@@ -4523,7 +4523,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         }
         i.setType("application/zip");
-        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Pitch 판정 녹화");
+        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Ballpark 판정 녹화");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         // the share sheet passes the read permission on to the app the user picks
         android.content.ClipData cd = android.content.ClipData.newRawUri("zip", uris.get(0));
@@ -4812,7 +4812,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             a.setTextIsSelectable(true);
             box.addView(a, Ui.lpTop(-2, -2, 10));
             TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요. 연결 번호는 " + remote.code + "예요.\n"
-                    + "· 다른 폰에 W2-Pitch가 있으면: 시작 화면의 '화면 보기·리모컨'을 누르면 이 폰을 찾아 줘요. 번호 " + remote.code + "만 넣으면 앱 리모컨이 열려요.\n"
+                    + "· 다른 폰에 W2-Ballpark가 있으면: 시작 화면의 '화면 보기·리모컨'을 누르면 이 폰을 찾아 줘요. 번호 " + remote.code + "만 넣으면 앱 리모컨이 열려요.\n"
                     + "· 앱이 없으면: 다른 폰 카메라로 이 QR을 찍으면 인터넷 창에서 열려요. 앱이 있는데 인터넷 창으로 열리면 위쪽 '앱으로 열기'를 누르세요.\n"
                     + "이 폰은 새 경기 시작 > 존 맞추기 > 완료로 판정 화면까지 가 주세요. 그래야 다른 폰에 판정이 나와요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
             box.addView(how, Ui.lpTop(-1, -2, 10));
