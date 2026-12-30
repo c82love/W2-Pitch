@@ -2434,6 +2434,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void retryHighSpeed() {
         if (!hs120 || camera == null) return;
         hsLive = true;
+        CameraController.allowHighSpeedAgain(); // 1.4.7
         camera.setHighSpeed(true);
         if (isCamScreen()) {
             stopCamera();
@@ -2469,6 +2470,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (hs120 == on) return;
         hs120 = on;
         hsLive = on;
+        if (on) CameraController.allowHighSpeedAgain(); // 1.4.7: the user asked for it again
         prefs.edit().putBoolean("hs120", on).apply();
         if (camera != null) camera.setHighSpeed(on);
         if (isCamScreen()) {

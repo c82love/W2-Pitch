@@ -49,6 +49,9 @@ final class SwingMath {
         long when;               // System.currentTimeMillis
         float fps;
         String note = "";
+        /** 1.4.7: small camera pictures of this swing (same times as t; null = none). Kept in memory only, never saved. */
+        android.graphics.Bitmap[] vid;
+        float vidAspect = Float.NaN;
 
         int n() {
             return t.length;
@@ -243,7 +246,7 @@ final class SwingMath {
                 segFrom = f;
             }
         }
-        if (best < 0 || peak < 3f) return false; // hands never moved like a swing
+        if (best < 0 || peak < 2.5f) return false; // hands never moved like a swing (1.4.7: 3 -> 2.5, a child's slow swing)
         float base = percentile(v, bestFrom, bestTo, 0.2f);
         float fps = estFps(s);
         // start: back from contact to the last (almost) still moment
@@ -271,6 +274,33 @@ final class SwingMath {
         s.start = s.autoStart = start;
         s.contact = s.autoContact = best;
         s.end = Math.max(best, end);
+        return true;
+    }
+
+    /**
+     * 1.4.7: when {@link #find} sees no clear swing shape, the swing is still kept: the moment the hands were
+     * fastest is taken as the contact, with the 0.5 s before it and the 0.4 s after it. Before, such a swing
+     * was dropped and nothing happened on the screen.
+     */
+    static boolean findLoose(Swing s) {
+        int n = s.n();
+        if (n < 4) return false;
+        float L = torso(s, 0, n);
+        if (Float.isNaN(L) || L <= 0) L = 0.3f;
+        float[] v = handSpeed(s, L, new boolean[n]);
+        int best = -1;
+        float peak = 0;
+        for (int i = 0; i < n; i++) if (!Float.isNaN(v[i]) && v[i] > peak) {
+            peak = v[i];
+            best = i;
+        }
+        if (best < 0) best = n / 2;
+        int start = best, end = best;
+        while (start > 0 && s.t[best] - s.t[start - 1] <= 0.5f) start--;
+        while (end < n - 1 && s.t[end + 1] - s.t[best] <= 0.4f) end++;
+        s.start = s.autoStart = start;
+        s.contact = s.autoContact = best;
+        s.end = end;
         return true;
     }
 
@@ -477,7 +507,9 @@ final class SwingMath {
         private final List<float[]> tips = new ArrayList<float[]>();
         private final List<Float> ts = new ArrayList<Float>();
         private float trigAt = Float.NaN, lastSwingEnd = -99;
-        float trigger = 4.5f; // 1.3.0: a slow practice swing (child) still counts
+        /** 1.4.7: false = the points are only kept (for '방금 것 보기'); a swing is not looked for by itself */
+        boolean autoOn = true;
+        float trigger = 3.6f; // 1.3.0: a slow practice swing (child) still counts (1.4.7: 4.5 -> 3.6)
         float lastSpeed;
         boolean bodySeen;
 
@@ -546,6 +578,10 @@ final class SwingMath {
                     if (dt > 0 && !Float.isNaN(dx) && !Float.isNaN(dy)) lastSpeed = (float) Math.hypot(dx, dy) / dt / L;
                 }
             }
+            if (!autoOn && Float.isNaN(trigAt)) {
+                fastRun = 0; // 1.4.7: only kept for '방금 것 보기' (someone near the place, not picked up as the batter)
+                return null;
+            }
             if (Float.isNaN(trigAt)) {
                 // 1.3.3: a plain-words note on the last movement that was not counted
                 if (lastSpeed < 0.3f * trigger) {
@@ -560,7 +596,7 @@ final class SwingMath {
                 // have travelled (at least 0.6 of the body's trunk length in the last 0.3 s).
                 fastRun = lastSpeed > trigger ? fastRun + 1 : 0;
                 if (fastRun >= 2 && t - lastSwingEnd > 1.2f) {
-                    if (travelled(t) >= 0.6f) {
+                    if (travelled(t) >= 0.5f) {
                         trigAt = t;
                         peak = 0;
                     } else {
@@ -579,10 +615,32 @@ final class SwingMath {
             lastSwingEnd = t;
             fillGaps(s);
             if (!find(s)) {
-                note("빠른 움직임은 있었지만 스윙 모양을 못 찾았어요");
-                return null;
+                // 1.4.7: kept anyway, around the fastest moment of the hands, so the swing can still be seen
+                if (!findLoose(s)) {
+                    note("빠른 움직임은 있었지만 스윙 모양을 못 찾았어요");
+                    return null;
+                }
+                s.note = "loose";
             }
             note("스윙 잡았어요");
+            Swing o = trim(s, 0.4f, 0.4f);
+            o.fps = estFps(o);
+            return o;
+        }
+
+        /** 1.4.7: '방금 것 보기': the last 2.5 s as a swing, found the usual way or around the fastest moment */
+        Swing lastSeconds(boolean rhb) {
+            int n = ts.size();
+            if (n < 4) return null;
+            float t = ts.get(n - 1);
+            int a = 0;
+            while (a < n - 1 && ts.get(a) < t - 2.5f) a++;
+            Swing s = snapshot(a, n);
+            s.rhb = rhb;
+            fillGaps(s);
+            if (!find(s) && !findLoose(s)) return null;
+            trigAt = Float.NaN;
+            lastSwingEnd = t;
             Swing o = trim(s, 0.4f, 0.4f);
             o.fps = estFps(o);
             return o;

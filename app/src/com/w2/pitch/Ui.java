@@ -468,31 +468,44 @@ final class Ui {
      */
     static void fillGrid(final android.widget.ScrollView sv, final LinearLayout grid) {
         sv.setFillViewport(true);
+        // 1.4.7: the boxes go on now, and the taller buttons are worked out just before the first picture is
+        // drawn (that picture is skipped and drawn again). Before, the list was drawn once without boxes, then
+        // again with them a moment later, so every press of a tab or a button made the screen jump.
+        styleCells(grid, dp(H), true);
         final int[] last = {-1, -1};
-        sv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+        final android.view.ViewTreeObserver.OnPreDrawListener pre = new android.view.ViewTreeObserver.OnPreDrawListener() {
             @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                final int avail = sv.getHeight() - sv.getPaddingTop() - sv.getPaddingBottom();
-                final int w = sv.getWidth() - sv.getPaddingLeft() - sv.getPaddingRight();
-                if (avail <= 0 || w <= 0 || (avail == last[0] && w == last[1])) return;
+            public boolean onPreDraw() {
+                int avail = sv.getHeight() - sv.getPaddingTop() - sv.getPaddingBottom();
+                int w = sv.getWidth() - sv.getPaddingLeft() - sv.getPaddingRight();
+                if (avail <= 0 || w <= 0 || (avail == last[0] && w == last[1])) return true;
                 last[0] = avail;
                 last[1] = w;
-                sv.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        styleCells(grid, dp(H), true); // 1.4.1: every tab has a box round each item, scrolling or not
-                        grid.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                        int rows = Math.max(1, grid.getChildCount());
-                        int extra = avail - grid.getMeasuredHeight();
-                        if (extra > rows * dp(22)) {
-                            int left = extra - rows * dp(14);
-                            int grow = Math.max(0, Math.min(dp(16), left / rows));
-                            styleCells(grid, dp(H) + grow, true);
-                        }
-                        grid.requestLayout();
-                    }
-                });
+                styleCells(grid, dp(H), true);
+                grid.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                int rows = Math.max(1, grid.getChildCount());
+                int extra = avail - grid.getMeasuredHeight();
+                int grow = 0;
+                if (extra > rows * dp(22)) {
+                    int left = extra - rows * dp(14);
+                    grow = Math.max(0, Math.min(dp(16), left / rows));
+                }
+                if (grow == 0) return true;
+                styleCells(grid, dp(H) + grow, true);
+                grid.requestLayout();
+                return false; // drawn after the new layout
+            }
+        };
+        sv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                v.getViewTreeObserver().addOnPreDrawListener(pre);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                v.getViewTreeObserver().removeOnPreDrawListener(pre);
             }
         });
     }
