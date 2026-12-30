@@ -116,6 +116,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     // reference video
     private volatile boolean extracting, cancelExtract;
+    private RefEntry refRedo;
     private volatile float extractProg;
     private String extractMsg;
     private TextView progTv;
@@ -210,6 +211,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         a.name = "AI 타자 영상";
         a.uri = "content://w2pitch.test/none";
         a.aspect = 0.5625f;
+        a.ver = REF_VER;
         a.s = Shot.fakeSwing(!rhb);
         a.s.ref = true;
         refs.add(a);
@@ -1399,7 +1401,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
             if (extracting && progTv != null) {
                 int pc = Math.min(99, Math.round(extractProg * 100));
-                progTv.setText("뼈대 뽑는 중 " + pc + "%");
+                progTv.setText((refRedo != null ? "뼈대를 영상에 다시 맞추는 중 " : "뼈대 뽑는 중 ") + pc + "%");
                 if (progBar != null) progBar.setProgress(pc);
             }
             ui.postDelayed(this, 16);
@@ -1683,7 +1685,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             box.setGravity(Gravity.CENTER);
             box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
             box.setPadding(Ui.dp(24), Ui.dp(16), Ui.dp(24), Ui.dp(16));
-            progTv = Ui.text(this, "뼈대 뽑는 중", 15, Ui.TEXT, true);
+            progTv = Ui.text(this, refRedo != null ? "뼈대를 영상에 다시 맞추는 중" : "뼈대 뽑는 중", 15, Ui.TEXT, true);
             box.addView(progTv);
             progBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             progBar.setMax(100);
@@ -1705,6 +1707,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
             box.addView(t2, Ui.lpTop(-2, -2, 6));
             left.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
             right.addView(main(Ui.longButton(this, "폰에서 영상 고르기", false, v -> pickVideo())));
+        } else if (refSel != null && refSel.ver < REF_VER && refSel.uri.length() > 0 && refSel.id != refRedoTried && refSel.id != refVideoFailId) {
+            // 1.4.1: a skeleton taken by 1.4.0 can be a little off the video: take it again once, from the same video
+            final RefEntry redo = refSel;
+            refRedoTried = redo.id;
+            ui.post(() -> extract(Uri.parse(redo.uri), redo));
+            return Ui.vbox(this);
         } else {
             startPlayback(ref);
             RefEntry e = refSel;
@@ -1814,7 +1822,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
         String uri = "", name = "";
         float aspect = Float.NaN; // picture width / height, as the skeleton was taken
         SwingMath.Swing s;
+        int ver; // 1.4.1: 2 = taken at each picture's own time (older ones may be a little off the video and are taken again)
     }
+
+    private static final int REF_VER = 2;
+    private long refRedoTried = -1;
 
     private final List<RefEntry> refs = new ArrayList<RefEntry>();
     private RefEntry refSel;
@@ -1860,6 +1872,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 e.aspect = Float.parseFloat(f[3]);
             } catch (Exception ignored) {
             }
+            e.ver = f.length > 4 ? (int) parseLong(f[4], 0) : 0;
             List<String> sl = readLines(refFile(e.id));
             e.s = sl.isEmpty() ? null : SwingMath.fromLine(sl.get(0));
             if (e.s == null) continue;
@@ -1876,7 +1889,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void saveRefIndex() {
         List<String> l = new ArrayList<String>();
         for (RefEntry e : refs)
-            l.add(e.id + "\t" + e.uri.replace('\t', ' ') + "\t" + e.name.replace('\t', ' ').replace('\n', ' ') + "\t" + (Float.isNaN(e.aspect) ? "" : String.valueOf(e.aspect)));
+            l.add(e.id + "\t" + e.uri.replace('\t', ' ') + "\t" + e.name.replace('\t', ' ').replace('\n', ' ') + "\t" + (Float.isNaN(e.aspect) ? "" : String.valueOf(e.aspect)) + "\t" + e.ver);
         writeLines(new File(dir(), "refs.txt"), l);
     }
 
@@ -2085,7 +2098,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (mp == null || !refMpReady || screen != S_REF || ref == null) return;
         long now = SystemClock.uptimeMillis();
         if (refMpBusy && now - refMpBusyAt < 700) return;
-        float want = tm;
+        // 1.4.1: go to the very picture a skeleton was taken from, and draw that skeleton (not one between two pictures)
+        float want = nearestFrameTime(ref, tm);
         float step = 0.5f / Math.max(10f, ref.fps);
         if (!Float.isNaN(refSought) && Math.abs(want - refSought) < step) return;
         refMpBusy = true;
@@ -2093,7 +2107,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         refSought = want;
         refPending = want;
         try {
-            long ms = Math.max(0, (long) (want * 1000));
+            long ms = Math.max(0, Math.round(want * 1000));
             if (seekClosest == null) {
                 try {
                     seekClosest = android.media.MediaPlayer.class.getMethod("seekTo", long.class, int.class);
@@ -2104,6 +2118,53 @@ public class SwingActivity extends Activity implements CameraController.Listener
             else mp.seekTo((int) ms);
         } catch (Exception e) {
             refMpBusy = false;
+        }
+    }
+
+    private static float nearestFrameTime(SwingMath.Swing s, float t) {
+        int lo = 0, hi = s.t.length - 1;
+        if (hi < 0) return t;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (s.t[mid] < t) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0 && Math.abs(s.t[lo - 1] - t) <= Math.abs(s.t[lo] - t)) lo--;
+        return s.t[lo];
+    }
+
+    /** 1.4.1: the times (microseconds, in showing order) of all pictures of the video, or null */
+    private long[] pictureTimes(Uri uri) {
+        android.media.MediaExtractor ex = new android.media.MediaExtractor();
+        try {
+            ex.setDataSource(this, uri, null);
+            int track = -1;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String mime = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")) {
+                    track = i;
+                    break;
+                }
+            }
+            if (track < 0) return null;
+            ex.selectTrack(track);
+            long[] t = new long[256];
+            int n = 0;
+            while (n < 20000) {
+                long st = ex.getSampleTime();
+                if (st < 0) break;
+                if (n == t.length) t = java.util.Arrays.copyOf(t, n * 2);
+                t[n++] = st;
+                if (!ex.advance()) break;
+            }
+            if (n < 2) return null;
+            t = java.util.Arrays.copyOf(t, n);
+            java.util.Arrays.sort(t); // stored in decoding order, shown in time order
+            return t;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            ex.release();
         }
     }
 
@@ -2133,14 +2194,20 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     /** Pulls the body points out of the picked video, once, on a background thread. The video is only read. */
     private void extract(final Uri uri) {
+        extract(uri, null);
+    }
+
+    /** redo = an older entry whose skeleton is taken again from its own video (its name and place in the list stay) */
+    private void extract(final Uri uri, final RefEntry redo) {
         if (extracting) return;
         extracting = true;
         cancelExtract = false;
         extractProg = 0;
         extractMsg = null;
         show(S_REF);
-        final String name = videoName(uri);
+        final String name = redo != null ? redo.name : videoName(uri);
         final float[] asp = {Float.NaN};
+        refRedo = redo;
         new Thread(() -> {
             String err = null;
             SwingMath.Swing out = null;
@@ -2153,21 +2220,34 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 int vw = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), 0);
                 int vh = (int) parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT), 0);
                 int frames = (int) parseLong(mr.extractMetadata(32 /* METADATA_KEY_VIDEO_FRAME_COUNT, Android 9+ */), 0);
+                // 1.4.1: each picture's own time in the video, as the player uses it (phone videos change speed now and
+                // then, and the sound can run longer than the pictures, so "picture number / average speed" drifted)
+                long[] pts = pictureTimes(uri);
+                // picking by number is only safe when both count the same pictures; otherwise each picture is taken at its time
+                boolean sameCount = pts == null || frames == pts.length;
+                if (pts != null && pts.length > 1 && frames <= 0) frames = pts.length;
                 float fps = frames > 0 && durMs > 0 ? frames * 1000f / durMs : 30;
+                if (pts != null && pts.length > 1 && pts[pts.length - 1] > pts[0])
+                    fps = (pts.length - 1) * 1_000_000f / (pts[pts.length - 1] - pts[0]);
                 if (fps < 10 || fps > 240) fps = 30;
                 int step = fps > 45 ? Math.round(fps / 30f) : 1;
                 float useFps = fps / step;
                 long useMs = Math.min(durMs, 20_000);
                 int n = Math.max(1, (int) (useMs / 1000f * useFps));
+                if (pts != null && pts.length > 1) {
+                    int inUse = 0;
+                    while (inUse < pts.length && pts[inUse] - pts[0] <= useMs * 1000L) inUse++;
+                    n = Math.max(1, (inUse + step - 1) / step);
+                }
                 det = PoseDetection.getClient(new PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build());
                 java.lang.reflect.Method byIndex = null;
-                if (android.os.Build.VERSION.SDK_INT >= 28 && frames > 0) {
+                if (android.os.Build.VERSION.SDK_INT >= 28 && frames > 0 && sameCount) {
                     try {
                         byIndex = MediaMetadataRetriever.class.getMethod("getFrameAtIndex", int.class);
                     } catch (Exception ignored) {
                     }
                 }
-                List<float[]> pts = new ArrayList<float[]>();
+                List<float[]> pl = new ArrayList<float[]>();
                 List<Float> ts = new ArrayList<Float>();
                 for (int i = 0; i < n && !cancelExtract; i++) {
                     Bitmap b = null;
@@ -2177,7 +2257,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     } catch (Exception ignored) {
                         b = null;
                     }
-                    if (b == null) b = mr.getFrameAtTime((long) (idx / fps * 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST);
+                    long atUs = pts != null && idx < pts.length ? pts[idx] : (long) (idx / fps * 1_000_000L);
+                    if (b == null) b = mr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST);
                     extractProg = (i + 1f) / n;
                     if (b == null) continue;
                     if ((rot == 90 || rot == 270) && vw != vh && b.getWidth() == vw && b.getHeight() == vh) {
@@ -2208,19 +2289,19 @@ public class SwingActivity extends Activity implements CameraController.Listener
                         }
                     }
                     b.recycle();
-                    pts.add(p);
-                    ts.add(idx / fps);
+                    pl.add(p);
+                    ts.add(atUs / 1_000_000f);
                 }
                 if (cancelExtract) err = "그만뒀어요";
                 else {
                     SwingMath.Swing s = new SwingMath.Swing();
-                    int m = pts.size();
+                    int m = pl.size();
                     s.t = new float[m];
                     s.p = new float[m][];
                     s.tip = new float[m][];
                     for (int i = 0; i < m; i++) {
                         s.t[i] = ts.get(i);
-                        s.p[i] = pts.get(i);
+                        s.p[i] = pl.get(i);
                         s.tip[i] = new float[]{Float.NaN, Float.NaN};
                     }
                     SwingMath.fillGaps(s);
@@ -2248,13 +2329,32 @@ public class SwingActivity extends Activity implements CameraController.Listener
             final String msg = err;
             ui.post(() -> {
                 extracting = false;
-                if (res != null) {
+                refRedo = null;
+                if (res != null && redo != null && refs.contains(redo)) {
+                    redo.aspect = asp[0];
+                    redo.s = res;
+                    redo.ver = REF_VER;
+                    selectRef(redo);
+                    saveRef();
+                    saveRefIndex();
+                    extractMsg = null;
+                    tm = -1;
+                    toast("뼈대를 영상에 다시 맞췄어요");
+                } else if (redo != null) {
+                    // the video can't be read any more (or it was stopped): keep the old skeleton, as it was
+                    if (res == null && !"그만뒀어요".equals(msg)) {
+                        refVideoFailId = redo.id;
+                        refVideoMsg = "원본 영상을 못 열어서 저장해 둔 뼈대만 보여요 (옮기거나 지웠을 수 있어요)";
+                    }
+                    selectRef(redo);
+                } else if (res != null) {
                     RefEntry e = new RefEntry();
                     e.id = System.currentTimeMillis();
                     e.uri = uri.toString();
                     e.name = name;
                     e.aspect = asp[0];
                     e.s = res;
+                    e.ver = REF_VER;
                     refs.add(e);
                     selectRef(e);
                     saveRef();

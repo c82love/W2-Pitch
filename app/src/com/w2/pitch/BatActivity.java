@@ -174,6 +174,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.forgetScroll("bat");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
@@ -660,6 +661,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private void showSetup() {
+        if (screen != S_SETUP) Ui.forgetScroll("bat"); // 1.4.1: opened anew = from the top; a button press keeps the place
         screen = S_SETUP;
         restartServer();
         if (running) endSession(false);
@@ -868,6 +870,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             ScrollView sv = new ScrollView(this);
             sv.addView(grid, new ScrollView.LayoutParams(-1, -2));
             Ui.fillGrid(sv, grid);
+            Ui.keepScroll(sv, "bat" + setTab + (land ? "L" : "P"));
             gs = sv;
         }
         LinearLayout next = Ui.longButton(this, "다음: 옆 카메라 맞추기", land, click(new Runnable() {

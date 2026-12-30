@@ -169,6 +169,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Ui.forgetScroll("set");
         // the screen stays on the whole time the app is open (camera phone and remote phone)
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Ui.density = getResources().getDisplayMetrics().density;
@@ -970,6 +971,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         stopCamera();
         sampleMode = -1;
         settingsFromLive = fromLive;
+        if (screen != SCR_SET) Ui.forgetScroll("set"); // 1.4.1: opened anew = from the top; a button press keeps the place
         screen = SCR_SET;
         final boolean land = landscape();
         optRefresh.clear();
@@ -1143,11 +1145,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             });
             hsCheck.setContentDescription("고속 지원 확인");
-            // two short lines in the narrow cell, not "고속 확/인"
-            hsCheck.setText("고속\n확인");
-            hsCheck.setSingleLine(false);
-            hsCheck.setMaxLines(2);
-            hsCheck.setTextSize(12);
+            // 1.4.1: the cell now has a whole row, so the words fit on one line
+            hsCheck.setText("고속 확인");
+            hsCheck.setSingleLine(true);
+            hsCheck.setTextSize(13);
             hsCheck.setLineSpacing(0, 1f);
             cells.add(optCell("카메라 속도", new String[]{"보통", "120fps"}, new Opt() {
                 public int get() {
@@ -1309,6 +1310,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             ScrollView sv = new ScrollView(this);
             sv.addView(grid, new ScrollView.LayoutParams(-1, -2));
             Ui.fillGrid(sv, grid);
+            Ui.keepScroll(sv, "set" + setTab + (land ? "L" : "P"));
             gs = sv;
         }
 

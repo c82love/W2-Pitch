@@ -315,7 +315,7 @@ final class Ui {
     /** One setting: a small label and a row of equally wide buttons under it, edge to edge. */
     static LinearLayout cell(Context c, String label, View... buttons) {
         LinearLayout v = vbox(c);
-        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setGravity(Gravity.TOP); // 1.4.1: the label stays at the top when the cell next to it is taller (판정 외치기)
         v.setTag(CELL);
         TextView t = text(c, label, 12, SUB, false);
         t.setSingleLine(true);
@@ -327,8 +327,24 @@ final class Ui {
             if (buttons[i] instanceof TextView) fit((TextView) buttons[i]);
             r.addView(buttons[i]);
         }
-        v.addView(r, lpTop(-1, dp(H), 4));
+        v.addView(r, lpTop(-1, -2, 4));
         return v;
+    }
+
+    /** 1.4.1: how many buttons a settings cell holds (3 or more = the cell gets a wider place and one row) */
+    static int cellButtons(View cell) {
+        if (!(cell instanceof LinearLayout) || !CELL.equals(cell.getTag())) return 0;
+        LinearLayout cl = (LinearLayout) cell;
+        for (int i = 0; i < cl.getChildCount(); i++) {
+            View ch = cl.getChildAt(i);
+            if (ch instanceof WrapRow) {
+                int n = 0;
+                WrapRow r = (WrapRow) ch;
+                for (int k = 0; k < r.getChildCount(); k++) if (r.getChildAt(k).getVisibility() != View.GONE) n++;
+                return n;
+            }
+        }
+        return 0;
     }
 
     /**
@@ -338,14 +354,17 @@ final class Ui {
      */
     static final class WrapRow extends android.view.ViewGroup {
         private int cols = 1, rows = 1;
+        /** 1.4.1: the height of one row of buttons (the row's own height is rows of it, so a second row is never cut off) */
+        int rowHeight = dp(H);
+        /** 1.4.1: 3 or more buttons stay on one row (the cell is given a wider place for them) */
+        boolean oneRow;
 
         WrapRow(Context c) {
             super(c);
         }
 
         private int rowH() {
-            android.view.ViewGroup.LayoutParams lp = getLayoutParams();
-            return lp != null && lp.height > 0 ? lp.height : dp(H);
+            return rowHeight;
         }
 
         private static int natural(View v) {
@@ -380,7 +399,7 @@ final class Ui {
                 if (ch.getVisibility() != GONE) need = Math.max(need, natural(ch));
             }
             cols = Math.max(1, n);
-            if (w > 0) {
+            if (w > 0 && !oneRow) {
                 while (cols > 1 && (w - gap * (cols - 1)) / cols < need) cols--;
             }
             rows = n == 0 ? 1 : (n + cols - 1) / cols;
@@ -461,7 +480,7 @@ final class Ui {
                 sv.post(new Runnable() {
                     @Override
                     public void run() {
-                        styleCells(grid, dp(H), false);
+                        styleCells(grid, dp(H), true); // 1.4.1: every tab has a box round each item, scrolling or not
                         grid.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
                         int rows = Math.max(1, grid.getChildCount());
@@ -496,10 +515,18 @@ final class Ui {
                 }
                 if (cl.getChildCount() > 1) {
                     View br = cl.getChildAt(1);
-                    android.view.ViewGroup.LayoutParams lp = br.getLayoutParams();
-                    if (lp != null && lp.height != buttonH) {
-                        lp.height = buttonH;
-                        br.setLayoutParams(lp);
+                    if (br instanceof WrapRow) {
+                        WrapRow wr = (WrapRow) br;
+                        if (wr.rowHeight != buttonH) {
+                            wr.rowHeight = buttonH;
+                            wr.requestLayout();
+                        }
+                    } else {
+                        android.view.ViewGroup.LayoutParams lp = br.getLayoutParams();
+                        if (lp != null && lp.height != buttonH) {
+                            lp.height = buttonH;
+                            br.setLayoutParams(lp);
+                        }
                     }
                 }
             }
@@ -512,11 +539,40 @@ final class Ui {
      */
     static LinearLayout grid(Context c, int cols, java.util.List<View> cells, java.util.List<Boolean> wide, float gapDp) {
         LinearLayout g = vbox(c);
+        // 1.4.1: when a wider item would leave half a row empty, the next one-place item moves up to fill it
+        cells = new java.util.ArrayList<View>(cells);
+        java.util.List<Boolean> wl = new java.util.ArrayList<Boolean>();
+        for (int i = 0; i < cells.size(); i++) wl.add(wide != null && i < wide.size() && wide.get(i));
+        {
+            int u = 0;
+            for (int i = 0; i < cells.size(); i++) {
+                int sp = spanOf(cells.get(i), wl.get(i), cols);
+                if (u > 0 && u + sp > cols) {
+                    for (int j = i + 1; j < cells.size(); j++) {
+                        if (spanOf(cells.get(j), wl.get(j), cols) == 1) {
+                            cells.add(i, cells.remove(j));
+                            wl.add(i, wl.remove(j));
+                            sp = 1;
+                            break;
+                        }
+                    }
+                }
+                if (u + sp > cols) u = 0;
+                u += sp;
+                if (u >= cols) u = 0;
+            }
+        }
+        wide = wl;
         LinearLayout row = null;
         int used = 0;
         for (int i = 0; i < cells.size(); i++) {
             boolean w = wide != null && i < wide.size() && wide.get(i);
-            if (row != null && (w || used == cols)) {
+            // 1.4.1: a cell with 3 or more buttons keeps them on one row and gets a wider place for that:
+            // the whole row standing up (2 columns), half the row lying down (4 columns)
+            int nb = cellButtons(cells.get(i));
+            int span = spanOf(cells.get(i), w, cols);
+            if (nb >= 3 && nb <= 4) setOneRow(cells.get(i)); // a longer list still wraps
+            if (row != null && used + span > cols) {
                 fillRow(c, row, cols - used);
                 row = null;
             }
@@ -529,13 +585,56 @@ final class Ui {
                 g.addView(row, rlp);
                 used = 0;
             }
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, w ? cols : 1);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, span);
             p.leftMargin = used == 0 ? 0 : dp(10);
             row.addView(cells.get(i), p);
-            used += w ? cols : 1;
+            used += span;
         }
         if (row != null) fillRow(c, row, cols - used);
         return g;
+    }
+
+    private static int spanOf(View cell, boolean wide, int cols) {
+        int nb = cellButtons(cell);
+        return wide ? cols : nb >= 3 && nb <= 4 ? Math.min(cols, 2) : nb > 4 ? cols : 1;
+    }
+
+    private static void setOneRow(View cell) {
+        LinearLayout cl = (LinearLayout) cell;
+        for (int i = 0; i < cl.getChildCount(); i++) if (cl.getChildAt(i) instanceof WrapRow) ((WrapRow) cl.getChildAt(i)).oneRow = true;
+    }
+
+    // ---------------------------------------------------------------- 1.4.1: a settings list keeps its place when it is drawn again
+
+    private static final java.util.HashMap<String, Integer> scrollAt = new java.util.HashMap<String, Integer>();
+
+    /** The list opens where it was the last time it was shown under this key (a button press draws the screen again). */
+    static void keepScroll(final android.widget.ScrollView sv, final String key) {
+        final Integer y = scrollAt.get(key);
+        if (y != null && y > 0) {
+            sv.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                int tries;
+
+                @Override
+                public void onGlobalLayout() {
+                    sv.scrollTo(0, y);
+                    // the cards can grow once after the first layout: try again then, and stop once the place is reached
+                    if (sv.getScrollY() == y || ++tries > 4) sv.getViewTreeObserver().removeGlobalOnLayoutListener(this);
+                }
+            });
+        }
+        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int x, int sy, int ox, int oy) {
+                scrollAt.put(key, sy);
+            }
+        });
+    }
+
+    /** start these lists from the top again (the screen is opened anew, not drawn again) */
+    static void forgetScroll(String prefix) {
+        java.util.Iterator<String> it = scrollAt.keySet().iterator();
+        while (it.hasNext()) if (it.next().startsWith(prefix)) it.remove();
     }
 
     private static void fillRow(Context c, LinearLayout row, int empty) {
