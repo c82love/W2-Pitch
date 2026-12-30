@@ -5,8 +5,11 @@ PKG=com.w2.pitch
 APK=app/build/outputs/apk/debug/app-debug.apk
 mkdir -p shots
 adb install -r -g "$APK" || exit 1
-adb shell wm size 1080x2340
-adb shell wm density 450
+# 1.4.11: screen size can be changed for one run (S25+ by default; small phone: 1080x1920 at 480)
+SIZE=${W2SIZE:-1080x2340}
+DENS=${W2DENS:-450}
+adb shell wm size $SIZE
+adb shell wm density $DENS
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put secure immersive_mode_confirmations confirmed
 sleep 3

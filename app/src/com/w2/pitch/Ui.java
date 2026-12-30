@@ -46,6 +46,75 @@ final class Ui {
         return Math.round(v * density);
     }
 
+    private static android.os.PowerManager.WakeLock screenLock;
+
+    /**
+     * 1.4.11: keep the phone's screen on while any W2-Ballpark screen is open (onResume: true, onPause: false).
+     * The window flag alone was not always enough on the user's phones, so a screen wake lock holds it too.
+     */
+    static void holdScreen(android.app.Activity a, boolean on) {
+        if (on) a.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try {
+            if (on) {
+                if (screenLock == null) {
+                    android.os.PowerManager pm = (android.os.PowerManager) a.getApplicationContext().getSystemService(android.content.Context.POWER_SERVICE);
+                    @SuppressWarnings("deprecation")
+                    int kind = android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK | android.os.PowerManager.ON_AFTER_RELEASE;
+                    screenLock = pm.newWakeLock(kind, "w2ballpark:screen");
+                    screenLock.setReferenceCounted(false);
+                }
+                screenLock.acquire(6 * 3600 * 1000L);
+            } else if (screenLock != null && screenLock.isHeld()) {
+                screenLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 1.4.11: a window's contents in a scroll box, in case a list of phones grows long. */
+    static View scrollWrap(View body) {
+        android.widget.ScrollView sv = new android.widget.ScrollView(body.getContext());
+        sv.addView(body, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        return sv;
+    }
+
+    /** 1.4.11: every screen is laid out and checked on a 384 x 832 dp phone (S25+ size). */
+    static final float FIT_W = 384f, FIT_H = 832f;
+
+    /**
+     * 1.4.11: on a smaller phone (for example Galaxy A7 2016, 360 x 640 dp) the whole screen is made smaller
+     * as one picture, so nothing is cut off and no screen has to scroll. Bigger phones stay as they are.
+     * Call in onCreate before the screen is built, in onConfigurationChanged after super, and after making a WebView.
+     */
+    static void fitScreen(android.app.Activity a) {
+        android.util.DisplayMetrics sys = android.content.res.Resources.getSystem().getDisplayMetrics();
+        float d = sys.density;
+        try {
+            android.graphics.Point p = new android.graphics.Point();
+            a.getWindowManager().getDefaultDisplay().getRealSize(p);
+            float w = Math.min(p.x, p.y), h = Math.max(p.x, p.y);
+            if (w > 0 && h > 0) d = Math.min(d, Math.min(w / FIT_W, h / FIT_H));
+        } catch (Exception ignored) {
+        }
+        float ratio = d / sys.density;
+        fitMetrics(a.getResources(), d, sys.scaledDensity * ratio);
+        fitMetrics(a.getApplicationContext().getResources(), d, sys.scaledDensity * ratio);
+        density = d;
+    }
+
+    private static void fitMetrics(android.content.res.Resources r, float d, float sd) {
+        android.util.DisplayMetrics m = r.getDisplayMetrics();
+        if (m.density == d && m.scaledDensity == sd) return;
+        m.density = d;
+        m.scaledDensity = sd;
+        m.densityDpi = Math.round(d * 160);
+        android.content.res.Configuration c = r.getConfiguration();
+        c.densityDpi = m.densityDpi;
+        c.screenWidthDp = Math.round(m.widthPixels / d);
+        c.screenHeightDp = Math.round(m.heightPixels / d);
+        c.smallestScreenWidthDp = Math.min(c.screenWidthDp, c.screenHeightDp);
+    }
+
     static GradientDrawable round(int fill, int stroke, float radiusDp, float strokeDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);

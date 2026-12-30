@@ -176,7 +176,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Ui.forgetScroll("set");
         // the screen stays on the whole time the app is open (camera phone and remote phone)
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        Ui.density = getResources().getDisplayMetrics().density;
+        Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         game = Game.load(prefs);
@@ -412,6 +412,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onResume() {
         super.onResume();
+        Ui.holdScreen(this, true); // 1.4.11
         resumed = true;
         if (game.rollDay()) game.save(prefs);
         hideSystemBars();
@@ -429,6 +430,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     @Override
     protected void onPause() {
+        Ui.holdScreen(this, false); // 1.4.11
         super.onPause();
         resumed = false;
         if (voice != null && voice.recording()) {
@@ -469,6 +471,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        Ui.fitScreen(this);
         if (calStep > 0) {
             // the still pictures and lines were for the old screen shape
             calCancel();
@@ -5021,21 +5024,25 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         codeIn.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         codeIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
         codeIn.setText(savedCode);
-        final TextView status = Ui.text(this, "같은 와이파이에서 카메라 폰을 찾는 중이에요…", 13, Ui.YELLOW, false);
+        final TextView status = Ui.text(this, "같은 와이파이에서 " + (asAux ? "판정 폰" : "카메라 폰") + "을 찾는 중이에요…", 13, Ui.YELLOW, false);
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
         box.addView(status);
+        // 1.4.11: every camera phone on the Wi-Fi as a button; a tap fills the address (and the number, if known)
+        final LinearLayout phones = Ui.vbox(this);
+        box.addView(phones, Ui.lpTop(-1, -2, 2));
+        final String[] picked = {null, null}; // id, address of the phone picked from the list
         box.addView(Ui.text(this, asAux
-                ? "판정 폰에서 판정 옵션 > 왼쪽 보조 카메라를 '켬'으로 하고, 메뉴 > 다른 폰으로 보기·리모컨에 나오는 4자리 번호를 넣어 주세요. "
+                ? "판정 폰에서 판정 옵션 > 보조 카메라를 '켬'으로 하면 위에 나와요. 처음 한 번만 판정 폰의 메뉴 > 다른 폰으로 보기·리모컨에 나오는 4자리 번호를 넣어요. "
                 + "이 폰은 홈플레이트 왼쪽 옆, 무릎~허리 높이에 가로로 세워 주세요."
-                : "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열어 두세요. 거기 나오는 4자리 번호를 넣으면 돼요. "
-                + "못 찾으면 거기 나오는 주소(숫자:8765)를 아래에 넣어 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
+                : "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열어 두면 위에 나와요. 처음 한 번만 거기 나오는 4자리 번호를 넣어요. "
+                + "목록에 안 나오면 거기 나오는 주소(숫자:8765)를 아래에 넣어 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
         box.addView(codeIn, Ui.lpTop(-1, -2, 8));
         box.addView(Ui.text(this, "카메라 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         box.addView(hostIn, Ui.lpTop(-1, -2, 2));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle(asAux ? "보조 카메라: 판정 폰에 연결" : "다른 폰 화면 보기·리모컨")
-                .setView(tidied(box))
+                .setView(tidied(scroll(box, false)))
                 .setPositiveButton("연결", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
@@ -5052,7 +5059,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                             return;
                         }
                         String a = h + "/" + c;
-                        prefs.edit().putString("viewerAddr", a).apply();
+                        SharedPreferences.Editor e = prefs.edit().putString("viewerAddr", a);
+                        // 1.4.11: remember which phone this is and its number, for next time and for finding it again
+                        if (picked[0] != null && h.equals(picked[1])) {
+                            PhonePicker.saveCode(prefs, picked[0], c);
+                            e.putString("viewerId", picked[0]);
+                        } else e.remove("viewerId");
+                        e.apply();
                         if (asAux) startAux(a);
                         else openViewer("http://" + a);
                     }
@@ -5061,28 +5074,24 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .create();
         dlg.show();
         if (codeIn.getText().length() == 0) codeIn.requestFocus();
-        final Context app = getApplicationContext();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String found = RemoteServer.find(app, 4000);
-                ui.post(new Runnable() {
+        PhonePicker.run(this, dlg, phones, status, asAux ? "판정 폰" : "카메라 폰", asAux ? "투구 판정" : null,
+                prefs.getString("viewerId", null), prefs, new PhonePicker.Pick() {
                     @Override
-                    public void run() {
-                        if (!dlg.isShowing()) return;
-                        if (found != null) {
-                            hostIn.setText(found);
-                            status.setText("카메라 폰을 찾았어요 (" + found + "). 4자리 번호만 넣고 연결을 누르세요.");
-                            status.setTextColor(Ui.GREEN);
-                            codeIn.requestFocus();
+                    public void picked(RemoteServer.Found f, String code) {
+                        picked[0] = f.id;
+                        picked[1] = f.addr;
+                        hostIn.setText(f.addr);
+                        if (code != null) {
+                            codeIn.setText(code);
+                            dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
                         } else {
-                            status.setText("자동으로 못 찾았어요. 카메라 폰의 리모컨 창이 열려 있는지, 같은 와이파이인지 확인하고 주소를 넣어 주세요.");
-                            status.setTextColor(Ui.SUB2);
+                            codeIn.setText("");
+                            codeIn.requestFocus();
+                            status.setText(f.name + "에 나오는 4자리 번호를 넣고 연결을 누르세요. 다음부터는 누르기만 하면 돼요.");
+                            status.setTextColor(Ui.YELLOW);
                         }
                     }
                 });
-            }
-        }, "w2-find").start();
     }
 
     // ---------------------------------------------------------------- side camera (this phone is it)
@@ -5225,6 +5234,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         screen = SCR_VIEW;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         viewer = new android.webkit.WebView(this);
+        Ui.fitScreen(this); // making a WebView can put the phone's own screen scale back
         viewer.setBackgroundColor(Ui.BG);
         viewer.getSettings().setJavaScriptEnabled(true);
         viewer.setWebViewClient(new android.webkit.WebViewClient() {
@@ -5253,7 +5263,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String found = RemoteServer.find(app, 3000);
+                final String found = RemoteServer.find(app, 3000, prefs.getString("viewerId", null));
                 ui.post(new Runnable() {
                     @Override
                     public void run() {

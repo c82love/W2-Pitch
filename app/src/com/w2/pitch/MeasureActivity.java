@@ -81,6 +81,7 @@ public class MeasureActivity extends Activity implements GLSurfaceView.Renderer 
     @Override
     protected void onCreate(Bundle s) {
         super.onCreate(s);
+        Ui.fitScreen(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
@@ -142,6 +143,7 @@ public class MeasureActivity extends Activity implements GLSurfaceView.Renderer 
     @Override
     protected void onResume() {
         super.onResume();
+        Ui.holdScreen(this, true); // 1.4.11
         if (session == null) {
             try {
                 ArCoreApk.InstallStatus st = ArCoreApk.getInstance().requestInstall(this, !installAsked);
@@ -171,6 +173,7 @@ public class MeasureActivity extends Activity implements GLSurfaceView.Renderer 
 
     @Override
     protected void onPause() {
+        Ui.holdScreen(this, false); // 1.4.11
         super.onPause();
         gl.onPause();
         if (session != null) session.pause();
