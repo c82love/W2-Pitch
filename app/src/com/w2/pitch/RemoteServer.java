@@ -46,6 +46,10 @@ final class RemoteServer {
     /** UDP port where the camera phone says "I'm here" once a second, so the app on the other phone can find it. */
     static final int BEACON_PORT = 8780;
     private static final String BEACON = "W2PITCH ";
+    /** 1.4.11: second beacon with this phone's id, name and what it is doing, so the other phone can list them. */
+    private static final String BEACON2 = "W2PITCH2 ";
+    /** 1.4.11: what this phone is doing, shown in the other phone's list ("투구 판정", "타격"). */
+    volatile String role = "투구 판정";
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final Context ctx;
@@ -181,11 +185,14 @@ final class RemoteServer {
         try {
             ds = new DatagramSocket();
             ds.setBroadcast(true);
+            String me = phoneId(ctx), name = phoneName(ctx);
             while (server == ss) {
                 byte[] msg = (BEACON + port).getBytes(UTF8);
+                byte[] msg2 = (BEACON2 + port + "|" + me + "|" + role + "|" + name).getBytes(UTF8);
                 for (InetAddress to : broadcastAddresses()) {
                     try {
                         ds.send(new DatagramPacket(msg, msg.length, to, BEACON_PORT));
+                        ds.send(new DatagramPacket(msg2, msg2.length, to, BEACON_PORT));
                     } catch (Exception ignored) {
                     }
                 }
@@ -214,8 +221,58 @@ final class RemoteServer {
         return out;
     }
 
+    /** 1.4.11: one camera phone heard on the Wi-Fi. */
+    static final class Found {
+        String addr, id, role, name;
+    }
+
+    /** 1.4.11: this phone's own id (made once, kept), so the other phone can remember its 4-digit number. */
+    static String phoneId(Context ctx) {
+        android.content.SharedPreferences p = ctx.getSharedPreferences("w2pitch", Context.MODE_PRIVATE);
+        String id = p.getString("phoneId", null);
+        if (id == null) {
+            id = Long.toHexString(new java.security.SecureRandom().nextLong() & 0xFFFFFFFFFFL);
+            p.edit().putString("phoneId", id).apply();
+        }
+        return id;
+    }
+
+    /** 1.4.11: the phone's name as set in its settings (for example "원님의 S25+"), or its model. */
+    static String phoneName(Context ctx) {
+        String n = null;
+        try {
+            n = android.provider.Settings.Global.getString(ctx.getContentResolver(), "device_name");
+            if (n == null || n.trim().isEmpty()) n = android.provider.Settings.Secure.getString(ctx.getContentResolver(), "bluetooth_name");
+        } catch (Exception ignored) {
+        }
+        if (n == null || n.trim().isEmpty()) n = android.os.Build.MODEL;
+        n = n.replace('|', ' ').trim();
+        return n.length() > 24 ? n.substring(0, 24) : n;
+    }
+
     /** Second phone: listen a few seconds for a camera phone. Returns "ip:port" or null. Blocks; call off the UI thread. */
     static String find(Context ctx, int millis) {
+        return find(ctx, millis, null);
+    }
+
+    /**
+     * 1.4.11: like find, but when wantId is given only that phone counts, so with two camera phones on the
+     * same Wi-Fi the other phone never moves to the wrong one.
+     */
+    static String find(Context ctx, int millis, String wantId) {
+        java.util.List<Found> all = findAll(ctx, millis, wantId);
+        for (Found f : all) if (wantId == null || wantId.equals(f.id)) return f.addr;
+        return null;
+    }
+
+    /** 1.4.11: every camera phone heard in a few seconds (not this phone itself). Blocks; call off the UI thread. */
+    static java.util.List<Found> findAll(Context ctx, int millis) {
+        return findAll(ctx, millis, null);
+    }
+
+    private static java.util.List<Found> findAll(Context ctx, int millis, String stopAt) {
+        java.util.List<Found> out = new java.util.ArrayList<Found>();
+        String me = phoneId(ctx);
         android.net.wifi.WifiManager.MulticastLock lock = null;
         DatagramSocket ds = null;
         try {
@@ -234,30 +291,57 @@ final class RemoteServer {
             ds.setBroadcast(true);
             ds.bind(new InetSocketAddress(BEACON_PORT));
             long end = System.currentTimeMillis() + millis;
-            byte[] buf = new byte[64];
+            byte[] buf = new byte[512];
             while (true) {
                 long left = end - System.currentTimeMillis();
-                if (left <= 0) return null;
+                if (left <= 0) break;
                 ds.setSoTimeout((int) left);
                 DatagramPacket pk = new DatagramPacket(buf, buf.length);
                 try {
                     ds.receive(pk);
                 } catch (java.net.SocketTimeoutException e) {
-                    return null;
+                    break;
                 }
                 String m = new String(pk.getData(), 0, pk.getLength(), UTF8);
-                if (!m.startsWith(BEACON) || !(pk.getAddress() instanceof Inet4Address)) continue;
+                if (!(pk.getAddress() instanceof Inet4Address)) continue;
+                String ip = pk.getAddress().getHostAddress();
+                Found f = new Found();
+                String portText;
+                if (m.startsWith(BEACON2)) {
+                    String[] parts = m.substring(BEACON2.length()).split("\\|", 4);
+                    if (parts.length < 4) continue;
+                    portText = parts[0];
+                    f.id = parts[1].trim();
+                    f.role = parts[2].trim();
+                    f.name = parts[3].trim();
+                } else if (m.startsWith(BEACON)) {
+                    portText = m.substring(BEACON.length());
+                    f.id = ip; // an older app version: known only by its address
+                    f.role = "";
+                    f.name = ip;
+                } else continue;
                 int p;
                 try {
-                    p = Integer.parseInt(m.substring(BEACON.length()).trim());
+                    p = Integer.parseInt(portText.trim());
                 } catch (NumberFormatException e) {
                     continue;
                 }
-                if (p < PORT || p >= PORT + 10) continue;
-                return pk.getAddress().getHostAddress() + ":" + p;
+                if (p < PORT || p >= PORT + 10 || me.equals(f.id)) continue;
+                f.addr = ip + ":" + p;
+                // one entry per phone; the named beacon wins over the old one from the same address
+                Found same = null;
+                for (Found o : out) if (o.addr.equals(f.addr)) same = o;
+                if (same != null) {
+                    if (same.id.equals(ip) && !f.id.equals(ip)) {
+                        same.id = f.id;
+                        same.role = f.role;
+                        same.name = f.name;
+                    }
+                } else out.add(f);
+                if (stopAt == null ? false : stopAt.equals(f.id)) break;
             }
         } catch (Exception e) {
-            return null;
+            // keep what was heard
         } finally {
             if (ds != null) ds.close();
             if (lock != null) {
@@ -267,6 +351,7 @@ final class RemoteServer {
                 }
             }
         }
+        return out;
     }
 
     /** Side camera phone: one short GET to the judging phone; true when it answered "ok". */

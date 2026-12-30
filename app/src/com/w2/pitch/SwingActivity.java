@@ -154,7 +154,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        Ui.density = getResources().getDisplayMetrics().density;
+        Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
@@ -290,6 +290,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     @Override
     protected void onResume() {
         super.onResume();
+        Ui.holdScreen(this, true); // 1.4.11
         resumed = true;
         applyOrientation();
         hideBars();
@@ -301,6 +302,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     @Override
     protected void onPause() {
+        Ui.holdScreen(this, false); // 1.4.11
         resumed = false;
         camera.stop();
         ui.removeCallbacks(tick);
@@ -324,6 +326,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        Ui.fitScreen(this);
         show(screen);
     }
 

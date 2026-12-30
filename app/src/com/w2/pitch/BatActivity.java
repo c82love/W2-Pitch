@@ -180,7 +180,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         super.onCreate(state);
         Ui.forgetScroll("bat");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        Ui.density = getResources().getDisplayMetrics().density;
+        Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
@@ -265,6 +265,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             prefs.edit().putString("remoteCode", rc).apply();
         }
         remote = new RemoteServer(this, this, rc);
+        remote.role = "타격"; // 1.4.11: shown in the other phone's list
         remote.pageAsset = "bat_remote.html";
         remote.batAux = this;
         remote.start();
@@ -329,6 +330,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     protected void onResume() {
         super.onResume();
+        Ui.holdScreen(this, true); // 1.4.11
         resumed = true;
         applyOrientation();
         hideBars();
@@ -338,6 +340,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     @Override
     protected void onPause() {
+        Ui.holdScreen(this, false); // 1.4.11
         resumed = false;
         if (voice != null && voice.recording()) {
             voice.stopRecord(false);
@@ -377,6 +380,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        Ui.fitScreen(this);
         if (calib) return;
         redraw();
         ui.postDelayed(new Runnable() {
@@ -4131,14 +4135,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
         box.addView(status);
-        box.addView(Ui.text(this, "타격 폰(타자 옆 폰)의 타격 연습 설정에서 보조 카메라를 '포수 자리'나 '바닥'으로 하고, '타격 리모컨'에 나오는 4자리 번호를 넣어 주세요. 이 폰은 공 결과만 보내고 영상은 안 보내요.",
+        // 1.4.11: every batting phone on the Wi-Fi as a button; a tap connects (the number is remembered)
+        final LinearLayout phones = Ui.vbox(this);
+        box.addView(phones, Ui.lpTop(-1, -2, 2));
+        final String[] picked = {null, null};
+        box.addView(Ui.text(this, "타격 폰(타자 옆 폰)의 타격 연습 설정에서 보조 카메라를 '포수 자리'나 '바닥'으로 하면 위에 나와요. 처음 한 번만 '타격 리모컨'에 나오는 4자리 번호를 넣어요. 이 폰은 공 결과만 보내고 영상은 안 보내요.",
                 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
         box.addView(codeIn, Ui.lpTop(-1, -2, 8));
         box.addView(Ui.text(this, "타격 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         box.addView(hostIn, Ui.lpTop(-1, -2, 2));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("이 폰은 보조 카메라")
-                .setView(box)
+                .setView(Ui.scrollWrap(box))
                 .setPositiveButton("연결", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String h = hostIn.getText().toString().trim().replace("http://", "");
@@ -4154,6 +4162,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                         }
                         auxTarget = h + "/" + c;
                         prefs.edit().putString("bat_auxAddr", auxTarget).apply();
+                        if (picked[0] != null && h.equals(picked[1])) {
+                            PhonePicker.saveCode(prefs, picked[0], c);
+                            prefs.edit().putString("bat_auxId", picked[0]).apply();
+                        }
                         showAux();
                     }
                 })
@@ -4170,25 +4182,22 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         });
         dlg.show();
-        final android.content.Context app = getApplicationContext();
-        new Thread(new Runnable() {
-            public void run() {
-                final String found = RemoteServer.find(app, 4000);
-                ui.post(new Runnable() {
-                    public void run() {
-                        if (!dlg.isShowing()) return;
-                        if (found != null) {
-                            hostIn.setText(found);
-                            status.setText("타격 폰을 찾았어요 (" + found + "). 4자리 번호를 넣고 연결을 누르세요.");
-                            status.setTextColor(Ui.GREEN);
-                        } else {
-                            status.setText("자동으로 못 찾았어요. 타격 폰이 타격 연습 화면에 있는지, 같은 와이파이인지 확인하고 주소를 넣어 주세요.");
-                            status.setTextColor(Ui.SUB2);
-                        }
-                    }
-                });
+        PhonePicker.run(this, dlg, phones, status, "타격 폰", "타격", prefs.getString("bat_auxId", null), prefs, new PhonePicker.Pick() {
+            public void picked(RemoteServer.Found f, String code) {
+                picked[0] = f.id;
+                picked[1] = f.addr;
+                hostIn.setText(f.addr);
+                if (code != null) {
+                    codeIn.setText(code);
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                } else {
+                    codeIn.setText("");
+                    codeIn.requestFocus();
+                    status.setText(f.name + "의 '타격 리모컨'에 나오는 4자리 번호를 넣고 연결을 누르세요. 다음부터는 누르기만 하면 돼요.");
+                    status.setTextColor(Ui.YELLOW);
+                }
             }
-        }, "w2-bat-find").start();
+        });
     }
 
     private TextView auxStatus;
