@@ -348,10 +348,10 @@ final class OverlayView extends View {
             camH = 1.6f;
             dZone = 1.1f;
             fromPitcher = false;
-        } else {                      // on the floor in front of the catcher
-            camH = 0.15f;
-            dZone = 0.9f;
-            fromPitcher = false;
+        } else {                      // 1.4.4: on the floor between the pitcher and the catcher, looking at the catcher
+            camH = 0.15f;             // a small tripod
+            dZone = 2.0f;             // about 2 m in front of the plate
+            fromPitcher = true;       // the flat edge (pitcher side) is nearest the phone, the point toward the catcher
         }
         float cx = z.centerX(), front = z.bottom + gap;
         float horizon = front - camH * pxPerM;

@@ -442,6 +442,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
         if (remote != null) remote.stop();
         ui.removeCallbacks(publish);
+        ui.removeCallbacksAndMessages(null); // 1.4.4: every repeating refresh (screen, aux status, recording) stops with the app, as in batting and swing practice
         if (viewer != null) viewer.destroy();
         if (tts != null) tts.shutdown();
         if (voice != null) voice.release();
@@ -539,7 +540,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // 1.2.4: a third spot, behind the catcher and above his head, looking at the pitcher (test).
     // It only picks settings for the same judging (zone, entry side, no entry band); nothing in
     // the judging itself changes, and the two old spots keep exactly what they had.
-    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (포수 앞)", "포수 뒤 (머리 위)"};
+    private static final String[] CAM_LONG = {"투수 뒤 (삼각대)", "바닥 (투수·포수 사이)", "포수 뒤 (머리 위)"};
     private static final String[] CAM_SHORT = {"투수 뒤", "바닥", "포수 뒤"};
     private static final String CAM_OVER = "catcher";
     private static final String OVER_SAFETY = "폰은 포수 머리보다 충분히 높게(손을 뻗어도 안 닿게), 포수보다 조금 뒤에 단단히 고정해 주세요. "
@@ -1410,9 +1411,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.3.5: each item's name on its own line (highlighted), what it does on the line below
         Ui.helpDialog(this, "설정 설명", null,
                 "#기본", "",
+                "카메라 위치", "투수 뒤는 투수 뒤 삼각대에서 포수 쪽을, 바닥은 투수와 포수 사이 바닥의 작은 삼각대에서 포수 쪽을 봐요. 존은 자리마다 따로 기억해요.",
                 "카메라 위치 '포수 뒤 (머리 위)'", OVER_SAFETY,
                 "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
+                "판정 외치기", "켜면 판정이 나올 때마다 '스트라이크', '볼'을 소리로 말해요. 소리는 음성 탭에서 바꿔요.",
                 "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요. 이름 옆에 등록됨 · 연결됨/끊김이 나오고, '등록 화면'을 누르면 바로 번호를 넣는 화면으로 가요.",
                 "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
                 "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
@@ -1426,6 +1429,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "고속 속도", "카메라 속도가 120fps(고속)일 때 실제로 몇 fps로 받을지예요. 기본은 120fps예요. 240fps는 공을 더 촘촘히 보지만 화면이 어두워지고 폰이 더 뜨거워질 수 있어요. 240이 안 되면 알아서 120으로 받아요.",
                 "존 자동 그리기", "포수 얼굴 위치로 존을 먼저 그려요.",
                 "화면 180도", "폰을 거꾸로 붙였을 때 켜요.",
+                "감지 확인 모드", "공을 어떻게 찾는지 화면에 표시해요. 점검할 때만 켜요. 판정 계산은 같아요.",
                 "공 들어오는 쪽", "이쪽에서 존까지 날아온 공만 판정해요.",
                 "속도 단위", "km/h 또는 mph.",
                 "속도 시작 기준", "'공이 처음 보일 때'는 판정이 끝난 뒤 지난 장면을 거꾸로 따라가 공이 손을 떠나 처음 보인 때부터 재요. '투수 팔 동작'은 사람 인식으로 투수 손목이 가장 빨리 움직인 때부터 재요 (투수 몸이 화면에 다 보여야 해요).",
