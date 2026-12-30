@@ -291,6 +291,15 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             case "side": showSide(); break;
             case "placement": showPlacement(); break;
             case "play": showPlay(); break;
+            case "play_bar": // 1.4.9: the bat held level, as a bar on the zone
+                showPlay();
+                ui.postDelayed(new Runnable() {
+                    public void run() {
+                        batView.setLiveBat(0.55f);
+                        ui.postDelayed(this, 200);
+                    }
+                }, 1200);
+                break;
             case "play_fly": // 1.4.8: a ball on its way, frozen just inside the hit window
                 showPlay();
                 ui.postDelayed(new Runnable() {
@@ -814,6 +823,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     showSetup();
                 }
             })));
+            // 1.4.9: the bat held level shows as a bar on the zone
+            cells.add(Ui.cell(this, "배트 높이 막대", segB(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_livebar", true) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    prefs.edit().putBoolean("bat_livebar", i == 0).apply();
+                    showSetup();
+                }
+            })));
             cells.add(Ui.cell(this, "TV 지연", Ui.cellButton(this, tvLagMs < 0 ? "재기 · 아직 안 잼" : "다시 재기 · " + tvLagMs + "ms", click(new Runnable() {
                 public void run() {
                     showSide();
@@ -997,6 +1013,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "보조 카메라", "포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.",
                 "타구 화면", "친 뒤 공이 날아가는 화면을 보여 줄지 골라요. 숨기면 결과 글자만 나와요.",
                 "난이도", "쉬움(기본)은 맞는 범위가 넓어요. 공이 온 때와 0.18초 안, 높이 22cm 안이면 맞아요. 보통은 0.11초, 14cm예요. 계산 방법은 같고 범위만 달라요.",
+                "배트 높이 막대", "준비할 때 배트를 가로로 들고 있으면, 그 높이가 TV의 스트라이크 존 위에 하늘색 막대로 보여요. 옆 카메라 화면에도 같은 자리에 보여요. 어디로 휘두를지 미리 맞춰 볼 때 써요. 배트가 기울어 있거나 안 보이면 막대가 사라져요.",
                 "공 도착 표시", "공이 던져지면 존 둘레에 노란 테두리가 생겨 점점 좁아지고, 공이 플레이트에 온 순간 존과 딱 겹쳐요. 화면 아래 막대도 초록 칸까지 차요. 초록일 때 휘두르면 시간이 맞아요. TV 지연만큼 늦게 보여도 공과 같이 늦어서 그대로 맞춰 치면 돼요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
@@ -2146,6 +2163,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 p.setStrokeWidth(sm ? 1 : Ui.dp(2));
                 c.drawCircle(sx(pq[0]), sy(pq[1]), sm ? 6 : Ui.dp(11), p);
             }
+            // 1.4.9: the bat held level, as a bar at that height over the plate
+            float lb = liveBatH;
+            if (screen != S_AUX && !Float.isNaN(lb) && prefs.getBoolean("bat_livebar", true) && camera.dispW > 0) {
+                float q = zBot - lb * (zBot - zTop), zhp = (zBot - zTop) * camera.dispH;
+                float y = sy(q), x = sx(plateX);
+                boolean in = lb >= 0 && lb <= 1;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeWidth(small ? 3 : Ui.dp(5));
+                p.setColor(in ? 0xFF7CF5FF : 0xFFB0BEC5);
+                c.drawLine(x - 0.6f * zhp, y, x + 0.6f * zhp, y, p);
+            }
             // the last swing path (main phone)
             if (screen != S_AUX) {
                 synchronized (rt) {
@@ -2792,6 +2821,44 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             rn++;
         }
         checkCross(prevIdx);
+        if (screen == S_PLAY || screen == S_SIDE) liveBat(pq);
+    }
+
+    /** 1.4.9: the bat held level, as a height in the zone (0 bottom, 1 top), smoothed; NaN = not level or not seen */
+    private volatile float liveBatH = Float.NaN;
+    private long liveBatPostAt;
+    private float liveBatPosted = Float.NaN;
+
+    /** camera thread: the bat tip with the other end (grip, or the hands) at about the same height */
+    private void liveBat(float[] pq) {
+        float zh = zBot - zTop, h = Float.NaN;
+        if (pq != null && zh > 0.01f) {
+            float other = Float.NaN;
+            PoseHelper ph = pose;
+            if (tracker.wholeBat && tracker.gripFound) other = orient(tracker.gripU, tracker.gripV)[1];
+            else if (ph != null && handsFresh()) other = ph.handQ;
+            float q = Float.NaN;
+            if (Float.isNaN(other)) q = pq[1];
+            else if (Math.abs(pq[1] - other) < 0.3f * zh) q = (pq[1] + other) / 2;
+            if (!Float.isNaN(q)) h = (zBot - q) / zh;
+            if (h < -0.7f || h > 1.7f) h = Float.NaN;
+        }
+        float o = liveBatH;
+        liveBatH = Float.isNaN(h) ? Float.NaN : Float.isNaN(o) ? h : o + 0.5f * (h - o);
+        long now = System.nanoTime();
+        final float v = liveBatH;
+        // only when it changes: a bar that goes away once, a bar that moves about 30 times a second
+        boolean nanNow = Float.isNaN(v), nanWas = Float.isNaN(liveBatPosted);
+        if (nanNow && nanWas) return;
+        if (!nanNow && !nanWas && now - liveBatPostAt < 33_000_000L) return;
+        liveBatPostAt = now;
+        liveBatPosted = v;
+        ui.post(new Runnable() {
+            public void run() {
+                if (batView != null) batView.setLiveBat(v);
+                if (overlay != null) overlay.invalidate();
+            }
+        });
     }
 
     /** camera time to this phone's System.nanoTime */
@@ -3116,6 +3183,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         batView.hitView = prefs.getBoolean("bat_hitview", true);
         // 1.4.8: when the ball arrives, and the easy (wider) windows drawn on it
         batView.arriveOn = prefs.getBoolean("bat_arrive", true);
+        batView.liveBarOn = prefs.getBoolean("bat_livebar", true);
         boolean easy = easyMode();
         batView.hitWin = easy ? EASY_T : 0.11f;
         batView.goodWin = easy ? 0.035f * EASY_T / 0.11f : 0.035f;
