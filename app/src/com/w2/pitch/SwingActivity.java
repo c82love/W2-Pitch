@@ -88,6 +88,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
     // settings
     private boolean rhb = true, plateOn = true, wholeBat = true;
     private int speedIdx = 1;
+    /** 1.4.3: front camera (see yourself), the batting camera speed (shared with TV batting) */
+    private boolean swFront;
+    private int camFps = 30;
+    /** 1.4.3 (front camera): right after a swing it plays slowly twice by itself, then back to the camera */
+    private boolean autoBack;
+    private int autoLoops;
 
     // swings
     private final List<SwingMath.Swing> today = new ArrayList<SwingMath.Swing>();
@@ -136,6 +142,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         plateOn = prefs.getBoolean("plate_show", true);
         wholeBat = prefs.getBoolean("bat_whole", true);
         speedIdx = prefs.getInt("sw_speed", 1);
+        swFront = prefs.getBoolean("sw_front", false);
+        camFps = prefs.getInt("batcam_fps", 30) >= 60 ? 60 : 30;
         refVideo = prefs.getBoolean("sw_ref_video", true);
         syncContactOnly = prefs.getBoolean("sw_sync_contact", false);
         tracker.wholeBat = wholeBat;
@@ -191,6 +199,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             case "place": show(S_PLACE); break;
             case "cam": show(S_CAM); break;
             case "replay": show(S_REPLAY); break;
+            case "replay_auto": autoBack = true; show(S_REPLAY); break;
             case "compare": compareRef = false; overlayMode = false; show(S_COMPARE); break;
             case "compare_over": compareRef = false; overlayMode = true; show(S_COMPARE); break;
             case "compare_ref": compareRef = true; overlayMode = false; show(S_COMPARE); break;
@@ -302,14 +311,55 @@ public class SwingActivity extends Activity implements CameraController.Listener
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
             return;
         }
-        if (resumed) camera.start();
+        if (resumed) {
+            applyCamChoice();
+            camera.start();
+        }
+    }
+
+    /** 1.4.3: the batting camera's own speed and front or back, before it opens */
+    private void applyCamChoice() {
+        camera.setNormalMaxFps(camFps);
+        camera.setFront(swFront);
+    }
+
+    /** the picture is a mirror (front camera): the drawing follows it, the words still read the right way */
+    private boolean mirrorShown() {
+        return camera.frontOpen();
+    }
+
+    private void mtext(Canvas c, String t, float x, float y, Paint pt) {
+        if (!mirrorShown()) {
+            c.drawText(t, x, y, pt);
+            return;
+        }
+        Paint.Align a = pt.getTextAlign();
+        c.save();
+        c.scale(-1, 1, x, y);
+        pt.setTextAlign(a == Paint.Align.LEFT ? Paint.Align.RIGHT : a == Paint.Align.RIGHT ? Paint.Align.LEFT : a);
+        c.drawText(t, x, y, pt);
+        pt.setTextAlign(a);
+        c.restore();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        // 1.4.3: a touch during the slow look stops the trip back to the camera
+        if (autoBack && screen == S_REPLAY && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            autoBack = false;
+            toast("멈췄어요. '다시 스윙하기'로 카메라에 돌아가요");
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
         if (code == 7 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
-            if (screen == S_CAM && resumed) camera.start();
+            if (screen == S_CAM && resumed) {
+                applyCamChoice();
+                camera.start();
+            }
         } else if (code == 7) {
             toast("카메라를 쓸 수 있게 허용해 주세요");
         }
@@ -471,6 +521,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
             saveToday();
             shown = s;
             toast("스윙을 찾았어요");
+            autoBack = camera.frontOpen();
+            autoLoops = 0;
             show(S_REPLAY);
         }
     }
@@ -616,6 +668,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     private void show(int s) {
         if (s != screen) Ui.forgetScroll("sw"); // 1.4.2: another screen starts from the top; a button press keeps the place
+        if (s != S_REPLAY) autoBack = false;
         screen = s;
         hideBars();
         if (s != S_REF) dropRefFrames();
@@ -767,7 +820,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         LinearLayout left = Ui.vbox(this);
         left.addView(new PlaceView(), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(hint("폰은 타자 앞쪽 대각선, 투수 쪽으로 45도 방향 약 3m, 가슴 높이에 가로로 세워요. "
-                + "TV 타격 연습 자리(홈플레이트 건너편 정면)와는 달라요. TV는 없어도 되고, 공 없이 빈 스윙으로 해요."), Ui.lpTop(-1, -2, 6));
+                + "TV 타격 연습 자리(홈플레이트 건너편 정면)와는 달라요. TV는 없어도 되고, 공 없이 빈 스윙으로 해요."
+                + (swFront ? " 앞 카메라는 폰 화면이 나를 보게 세워요. 내 모습이 거울처럼 보여요." : "")), Ui.lpTop(-1, -2, 6));
         LinearLayout right = Ui.vbox(this);
         LinearLayout cHand = chips("타자", new String[]{"우타", "좌타"}, rhb ? 0 : 1, i -> {
             rhb = i == 0;
@@ -790,6 +844,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
             save();
             show(S_PLACE);
         });
+        // 1.4.3: front camera to see yourself; the camera's speed (the same setting as TV batting)
+        LinearLayout cCam = chips("카메라", new String[]{"뒤 카메라", "앞 카메라"}, swFront ? 1 : 0, i -> {
+            swFront = i == 1;
+            prefs.edit().putBoolean("sw_front", swFront).apply();
+            show(S_PLACE);
+        });
+        LinearLayout cFps = chips("카메라 속도", new String[]{"보통 30", "60"}, camFps >= 60 ? 1 : 0, i -> {
+            camFps = i == 1 ? 60 : 30;
+            prefs.edit().putInt("batcam_fps", camFps).apply();
+            show(S_PLACE);
+        });
         // 1.3.4: which person engine (new MediaPipe / old ML Kit), to compare on the phone
         LinearLayout cEngine = chips("사람 인식", PoseHelper.ENGINE_NAMES_UI, PoseHelper.wanted(this) == 1 ? 0 : 1, i -> {
             poseWanted = i == 0 ? 1 : 0;
@@ -799,10 +864,13 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (land()) {
             // lying down: two to a row so the column fits without scrolling
             right.addView(Ui.row(this, 8, cHand, cEngine));
+            right.addView(Ui.row(this, 8, cCam, cFps), Ui.lpTop(-1, -2, 8));
             right.addView(cSlow, Ui.lpTop(-1, -2, 8));
             right.addView(Ui.row(this, 8, cBat, cPlate), Ui.lpTop(-1, -2, 8));
         } else {
             right.addView(cHand);
+            right.addView(cCam, Ui.lpTop(-1, -2, 8));
+            right.addView(cFps, Ui.lpTop(-1, -2, 8));
             right.addView(cSlow, Ui.lpTop(-1, -2, 8));
             right.addView(cBat, Ui.lpTop(-1, -2, 8));
             right.addView(cPlate, Ui.lpTop(-1, -2, 8));
@@ -917,7 +985,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         // 1.3.1: the words and buttons sit beside the camera picture (a strip on the right lying
         // down, a band at the bottom standing up), and the picture gets smaller to make room,
         // so nothing covers the gray person or the plate drawing
-        camInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
+        camInfo = Ui.text(this, "", swFront ? 16 : 13, Ui.YELLOW, true); // 1.4.3: bigger with the front camera (read from afar)
         // 1.3.3: a fixed number of lines (what is missing, then why the last movement did or did not count)
         camInfo.setLineSpacing(0, 1f);
         camInfo.setMinLines(land ? 4 : 2);
@@ -983,11 +1051,13 @@ public class SwingActivity extends Activity implements CameraController.Listener
         bar.addOnLayoutChangeListener(fit);
         f.setOnTouchListener((v, e) -> {
             // the picture no longer fills the screen, so move the touch into the picture's own place
+            // (the box, not the drawing: the drawing is turned as a mirror with the front camera)
             int[] a = new int[2], b = new int[2];
             v.getLocationOnScreen(a);
-            live.getLocationOnScreen(b);
+            camBox.getLocationOnScreen(b);
             MotionEvent me = MotionEvent.obtain(e);
             me.offsetLocation(a[0] - b[0], a[1] - b[1]);
+            if (live.getScaleX() < 0) me.setLocation(live.getWidth() - me.getX(), me.getY());
             boolean used = live.dispatchTouchEvent(me);
             me.recycle();
             return used;
@@ -1087,6 +1157,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         @Override
         protected void onDraw(Canvas c) {
             if (screen != S_CAM || camera.dispW <= 0) return;
+            // 1.4.3: the front camera's picture is a mirror; the whole drawing follows it
+            float want = mirrorShown() ? -1f : 1f;
+            if (getScaleX() != want) setScaleX(want);
+            boolean fr = want < 0;
             float ox = camera.offX, oy = camera.offY, w = camera.dispW, h = camera.dispH;
             Guide g = new Guide(ox, oy, w, h);
             // guide person: the same see-through batter as TV batting (BatterFigure), turned the way
@@ -1119,22 +1193,22 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 p.setColor(Ui.TEXT);
                 c.drawPath(pl, p);
                 p.setStyle(Paint.Style.FILL);
-                p.setTextSize(Ui.dp(11));
+                p.setTextSize(Ui.dp(fr ? 15 : 11));
                 p.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
                 // the words on the open side of the plate (away from the batter), never off the picture
                 float ly = sumY / PLATE_UW.length + Ui.dp(4);
-                String away = g.dir > 0 ? "← 홈플레이트를 여기에" : "홈플레이트를 여기에 →";
+                String away = (g.dir > 0) != fr ? "← 홈플레이트를 여기에" : "홈플레이트를 여기에 →";
                 float tw = p.measureText(away);
                 if (g.dir > 0 && maxX + Ui.dp(8) + tw <= ox + w - Ui.dp(4)) {
                     p.setTextAlign(Paint.Align.LEFT);
-                    c.drawText(away, maxX + Ui.dp(8), ly, p);
+                    mtext(c, away, maxX + Ui.dp(8), ly, p);
                 } else if (g.dir < 0 && minX - Ui.dp(8) - tw >= ox + Ui.dp(4)) {
                     p.setTextAlign(Paint.Align.RIGHT);
-                    c.drawText(away, minX - Ui.dp(8), ly, p);
+                    mtext(c, away, minX - Ui.dp(8), ly, p);
                 } else {
                     p.setTextAlign(Paint.Align.CENTER);
                     float yy = Math.min(maxY + Ui.dp(16), oy + h - Ui.dp(4));
-                    c.drawText("홈플레이트를 여기에 맞춰요", (minX + maxX) / 2, yy, p);
+                    mtext(c, "홈플레이트를 여기에 맞춰요", (minX + maxX) / 2, yy, p);
                 }
                 p.clearShadowLayer();
             }
@@ -1142,19 +1216,19 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float[] b = liveBody;
             if (b != null) {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Ui.dp(3));
+                p.setStrokeWidth(Ui.dp(fr ? 6 : 3)); // 1.4.3: thicker with the front camera (seen from afar)
                 p.setColor(batterOn ? Ui.GREEN : 0x99A0AAB8); // grey: seen, but not the batter
                 for (int[] bn : SwingMath.BONES) {
                     float x1 = b[bn[0] * 2], y1 = b[bn[0] * 2 + 1], x2 = b[bn[1] * 2], y2 = b[bn[1] * 2 + 1];
                     if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
                     c.drawLine(ox + x1 * w, oy + y1 * h, ox + x2 * w, oy + y2 * h, p);
                 }
-                if (!Float.isNaN(b[0])) c.drawCircle(ox + b[0] * w, oy + b[1] * h, Ui.dp(10), p);
+                if (!Float.isNaN(b[0])) c.drawCircle(ox + b[0] * w, oy + b[1] * h, Ui.dp(fr ? 14 : 10), p);
             }
             if (tracker.found && !Float.isNaN(tipP)) {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Ui.YELLOW);
-                c.drawCircle(ox + tipP * w, oy + tipQ * h, Ui.dp(6), p);
+                c.drawCircle(ox + tipP * w, oy + tipQ * h, Ui.dp(fr ? 10 : 6), p);
             }
         }
 
@@ -1276,6 +1350,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         final SwingMath.Swing s = shown;
         if (s == null) return listScreen();
         startPlayback(s);
+        if (autoBack) {
+            tm = tFrom;
+            playing = true;
+        }
         LinearLayout left = Ui.vbox(this);
         FrameLayout box = new FrameLayout(this);
         box.setBackground(Ui.round(Ui.CAM_BG, Ui.LINE, 12, 1));
@@ -1283,7 +1361,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         sv.add(s, s.ref ? Ui.GREEN : Ui.TEXT, true);
         views.add(sv);
         box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-        left.addView(labeled(box, (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + " · " + speedName(), Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
+        String lab = (isBest(s) ? "⭐ 최고 스윙" : s.ref ? "🎬 기준 영상" : "방금 스윙") + " · " + speedName();
+        if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
+        left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
         left.addView(Ui.text(this, "파랑: 배트 끝(준비) · 노랑: 맞는 구간 · 빨강: 마무리 · 초록: 손 · 노란 점선: 처음 머리 자리", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
@@ -1376,13 +1456,22 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (!views.isEmpty()) {
                 if (playing && now >= holdUntil) {
                     float before = tm;
-                    tm += dt * SPEEDS[speedIdx];
+                    // 1.4.3: the slow look by itself is never faster than 0.5x
+                    tm += dt * (autoBack ? Math.min(0.5f, SPEEDS[speedIdx]) : SPEEDS[speedIdx]);
                     // 1.4.0: comparing, the playback rests a moment at the contact so both can be seen there
                     if (!Float.isNaN(holdAtT) && before < holdAtT && tm >= holdAtT) {
                         tm = holdAtT;
                         holdUntil = now + 700;
                     }
-                    if (tm > tTo) tm = tFrom;
+                    if (tm > tTo) {
+                        tm = tFrom;
+                        if (autoBack && screen == S_REPLAY && ++autoLoops >= 2) {
+                            autoBack = false;
+                            show(S_CAM);
+                            ui.postDelayed(this, 16);
+                            return;
+                        }
+                    }
                 }
                 followRefVideo();
                 for (SwingView sv : views) sv.invalidate();
@@ -2461,6 +2550,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "배트", "'배트 색'으로 잡아 둔 색이 손 가까이에 있을 때만 배트로 봐요. 색을 못 잡았으면 손이 지나간 길로 봐요.",
                 "화면 아래 글씨", "노란 글씨는 지금 무엇이 모자란지(발이 안 보여요, 손이 덜 빨랐어요 같은) 알려 줘요. 초록 글씨면 준비된 거예요.",
                 "사람 인식 엔진", "'폰 놓기'에서 새 엔진·예전 엔진을 골라요. 새 엔진은 사람 윤곽까지 알아서 옷 색에 덜 속아요.",
+                "카메라 (앞/뒤)", "앞 카메라는 폰 화면이 나를 보게 세우고, 내 모습을 거울처럼 보면서 연습해요. 뼈대와 글씨가 크게 나오고, 스윙하면 느린 다시보기가 두 번 나온 뒤 카메라로 돌아가요(화면을 누르면 멈춰요). 우타·좌타 계산은 뒤 카메라와 같아요.",
+                "카메라 속도", "보통 30이 기본이에요. 폰이 넉넉하면 60으로 올려요. TV 타격 연습과 같은 설정이에요.",
                 "#결과 보는 법", "",
                 "머리 움직임", "준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.",
                 "엉덩이가 손보다 먼저", "엉덩이(노란 선)가 돌기 시작한 때와 손이 나가기 시작한 때를 비교해요. 엉덩이가 조금 먼저면 좋아요.",

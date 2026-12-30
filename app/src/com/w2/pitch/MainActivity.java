@@ -334,7 +334,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         CameraController.debugGlView = n.equals("live_gl");
         CameraController.debugCodec = n.equals("live_codec");
-        debugChipF = n.equals("live_chip") ? "120모드 · 받음 120 · 처리 118fps · 놓침 2/초 · 옆 카메라 없음" : null;
+        debugChipF = n.equals("live_chip") ? "고속 120 · 받음 120 · 처리 118fps · 놓침 2/초 · 폰이 뜨거워요 · 옆 카메라 없음"
+                : n.equals("live_hsfail") || n.equals("zone_hsfail") ? "보통 30fps · 고속 안 됨: 폰이 고속 방법 3가지를 모두 거절했어요" : null;
+        if (n.endsWith("_hsfail")) {
+            hs120 = true;
+            hsLive = false;
+        }
+        debugAux = n.equals("set_aux") ? "등록됨 · 끊김" : null;
         switch (n) {
             case "home_pitch": prefs.edit().putInt("homeMode", 0).commit(); showStart(); break;
             case "home_bat": prefs.edit().putInt("homeMode", 1).commit(); showStart(); break;
@@ -362,6 +368,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             case "live_gl": openCamScreen(SCR_LIVE); break;
             case "live_codec": openCamScreen(SCR_LIVE); break;
             case "live_chip": openCamScreen(SCR_LIVE); break;
+            case "live_hsfail": openCamScreen(SCR_LIVE); break;
+            case "zone_hsfail": openCamScreen(SCR_ZONE); break;
+            case "set_aux": setTab = 0; auxOn = true; showSettings(false); break;
             case "options": showOptionsDialog(); break;
             case "remote": showRemoteDialog(); break;
             case "viewer_addr": askViewerAddress(true); break;
@@ -495,6 +504,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             super.onBackPressed();
         } else if (screen == SCR_SET && settingsFromLive) {
             openCamScreen(zone != null ? SCR_LIVE : SCR_ZONE);
+        } else if (screen == SCR_SET && settingsFromZone) {
+            settingsFromZone = false;
+            VoicePanel.leave();
+            openCamScreen(SCR_ZONE);
         } else if (screen == SCR_ZONE && !auxMode) {
             if (zone != null) {
                 saveZone();
@@ -547,6 +560,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private void showStart() {
+        settingsFromZone = false;
         if (calStep > 0) calCancel();
         stopAux();
         stopCamera();
@@ -960,6 +974,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private int setTab;
     private boolean settingsFromLive;
+    /** 1.4.3: the settings were opened with the 설정 button on the zone screen (they go back there) */
+    private boolean settingsFromZone;
     /** Where the zone screen was opened from (back goes there): the home screen or the settings. */
     private int zoneFrom = SCR_START;
     /** -1 no colour picking; 0 ball colour, 1 a colour to ignore (then back to the settings). */
@@ -1009,7 +1025,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     refreshOptions();
                 }
             }));
-            cells.add(optCell("보조 카메라", new String[]{"끔", "켬"}, new Opt() {
+            // 1.4.3: the item says whether a side phone is set up and linked now, and opens the
+            // screen with the QR code and number to link one
+            final View auxCell = optCell("보조 카메라", new String[]{"끔", "켬"}, new Opt() {
                 public int get() {
                     return auxOn ? 1 : 0;
                 }
@@ -1017,7 +1035,22 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 public void set(int i) {
                     setAuxOn(i == 1);
                 }
+            }, Ui.cellButton(this, "등록 화면", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showRemoteDialog();
+                }
             }));
+            Runnable auxLabel = new Runnable() {
+                @Override
+                public void run() {
+                    if (auxCell instanceof LinearLayout && ((LinearLayout) auxCell).getChildAt(0) instanceof TextView)
+                        ((TextView) ((LinearLayout) auxCell).getChildAt(0)).setText("보조 카메라 · " + auxStatus());
+                }
+            };
+            optRefresh.add(auxLabel);
+            auxLabel.run();
+            cells.add(auxCell);
             cells.add(Ui.cell(this, "공 색", Ui.cellButton(this, detector.colorOn ? "다시 잡기 · 잡음" : "잡기 · 아직 안 잡음", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1314,12 +1347,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             gs = sv;
         }
 
-        LinearLayout next = Ui.longButton(this, fromLive ? "저장하고 판정으로" : "다음: 존 맞추기", land, new View.OnClickListener() {
+        ui.removeCallbacks(auxTick);
+        ui.postDelayed(auxTick, 2000);
+        LinearLayout next = Ui.longButton(this, fromLive ? "저장하고 판정으로" : settingsFromZone ? "저장하고 존 맞추기로" : "다음: 존 맞추기", land, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 VoicePanel.leave();
                 if (settingsFromLive) {
                     openCamScreen(zone != null ? SCR_LIVE : SCR_ZONE);
+                } else if (settingsFromZone) {
+                    // 1.4.3: opened with the zone screen's 설정 button: back to the zone, the game kept
+                    settingsFromZone = false;
+                    openCamScreen(SCR_ZONE);
                 } else {
                     game.newGame();
                     game.save(prefs);
@@ -1374,7 +1413,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "카메라 위치 '포수 뒤 (머리 위)'", OVER_SAFETY,
                 "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
-                "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요.",
+                "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요. 이름 옆에 등록됨 · 연결됨/끊김이 나오고, '등록 화면'을 누르면 바로 번호를 넣는 화면으로 가요.",
                 "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
                 "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
                 "속도 표시", "켜면 판정 화면 점수판 옆에 방금 공의 속도가 나와요. 재미로 보는 대략의 값이에요 (보통 ±5km/h쯤 틀려요). 고급 탭 '카메라 속도'가 120fps일 때만 재고, 처리한 장수가 1초에 100장보다 적었던 공은 '—'로 둬요. 판정에는 아무 영향이 없어요.",
@@ -2026,7 +2065,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** Judging was opened from the zone screen (back goes there). */
     private boolean liveFromZone;
-    private Button homeBtn;
+    private Button homeBtn, zoneSetPill;
     private LinearLayout zoneBottom;
     private View zoneSpacer;
     private Button zoomIn, zoomOut;
@@ -2156,6 +2195,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         setPill.setContentDescription("존 도구 열기·닫기");
+        // 1.4.3: the settings from the zone screen, as on the batting zone screen
+        zoneSetPill = pill("설정", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (zone != null) {
+                    saveZone();
+                    saveZoom();
+                }
+                zonePanelOpen = false;
+                settingsFromZone = true;
+                showSettings(false);
+            }
+        });
+        zoneSetPill.setContentDescription("투구 연습 설정 열기");
         // 1.3.2: 플레이트 보이기 in the top row of the zone screen, as on the batting screens
         platePill = pill("플레이트", new View.OnClickListener() {
             @Override
@@ -2170,7 +2223,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 setOrient((orientMode + 1) % 3);
             }
         });
-        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, rotBtn, platePill, setPill, menuBtn};
+        Button[] bs = {startBtn, pauseBtn, voiceBtn, castBtn, qrPill, rotBtn, platePill, setPill, zoneSetPill, menuBtn};
         // 1.2.0: TV, QR and the screen turn live on the home screen and in the menu now
         castBtn.setVisibility(View.GONE);
         qrPill.setVisibility(View.GONE);
@@ -2181,6 +2234,37 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             topBar.addView(b, lp);
         }
         camFrame.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        // 1.4.3: the camera speed and links on one short line at the top edge of the picture
+        // (before, a second line in the state box, which was cut); when the fast mode fell back to
+        // normal, the reason stays here with a button to try the fast mode again
+        infoRow = new LinearLayout(this);
+        // the line on top, the button under it (side by side the button was squeezed)
+        infoRow.setOrientation(LinearLayout.VERTICAL);
+        infoRow.setGravity(Gravity.START);
+        infoLine = Ui.text(this, "", 11, Ui.SUB2, false);
+        infoLine.setSingleLine(true);
+        infoLine.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        infoLine.setBackground(Ui.round(0x990E1116, 0, 6, 0));
+        infoLine.setPadding(Ui.dp(6), Ui.dp(2), Ui.dp(6), Ui.dp(2));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-2, -2);
+        ilp.weight = 0;
+        infoRow.addView(infoLine, ilp);
+        hsRetryBtn = pill("고속 다시 시도", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                retryHighSpeed();
+            }
+        });
+        hsRetryBtn.setTextSize(12);
+        hsRetryBtn.setTextColor(Ui.YELLOW);
+        hsRetryBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, Ui.dp(40));
+        rlp.topMargin = Ui.dp(4);
+        infoRow.addView(hsRetryBtn, rlp);
+        FrameLayout.LayoutParams irp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        irp.leftMargin = Ui.dp(6);
+        irp.rightMargin = Ui.dp(6);
+        camFrame.addView(infoRow, irp);
         Ui.fitRow(topBar);
         Ui.fitLine(chip);
 
@@ -2370,6 +2454,24 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private boolean hs120, hsLive;
     /** screen check only: the longest speed line, to see that it is not cut */
     private String debugChipF;
+    private LinearLayout infoRow;
+    private TextView infoLine;
+    private Button hsRetryBtn;
+    private String infoShown = "";
+
+    /** 1.4.3: '고속 다시 시도': ask for the fast mode again now (also after the phone refused it) */
+    private void retryHighSpeed() {
+        if (!hs120 || camera == null) return;
+        hsLive = true;
+        camera.setHighSpeed(true);
+        if (isCamScreen()) {
+            stopCamera();
+            loadZone();
+            startCamera();
+            if (zone == null && screen == SCR_LIVE) openCamScreen(SCR_ZONE);
+        }
+        updateChip();
+    }
     /** 1.3.6: how fast the fast mode goes, 120 (default) or 240 */
     private int hsFps = 120;
 
@@ -2421,7 +2523,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         hsLive = false;
         loadZone();
         loadZoom();
-        Toast.makeText(this, why + ". 보통 속도로 판정해요", Toast.LENGTH_LONG).show();
+        // 1.4.3: the reason stays on the line at the top of the picture (was a toast that went away)
         if (zone == null && screen == SCR_LIVE) openCamScreen(SCR_ZONE);
         updateChip();
         refreshOptions();
@@ -2455,6 +2557,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         voiceBtn.setVisibility(live && !auxMode ? View.VISIBLE : View.GONE);
         menuBtn.setVisibility(live && !auxMode ? View.VISIBLE : View.GONE);
         setPill.setVisibility(live || sampleMode >= 0 ? View.GONE : View.VISIBLE);
+        zoneSetPill.setVisibility(live || sampleMode >= 0 || auxMode ? View.GONE : View.VISIBLE);
         platePill.setVisibility(live || sampleMode >= 0 || auxMode ? View.GONE : View.VISIBLE);
         setPill.setText(zonePanelOpen ? "도구 닫기" : "존 도구");
         setPill.setTextColor(zonePanelOpen ? Ui.YELLOW : Ui.TEXT);
@@ -2581,6 +2684,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 p.bottomMargin = bottom;
                 p.topMargin = top;
                 v.setLayoutParams(p);
+            }
+        }
+        if (infoRow != null) {
+            // the top edge of the picture, under the top bar when the bar lies over the picture
+            FrameLayout.LayoutParams ip = (FrameLayout.LayoutParams) infoRow.getLayoutParams();
+            int it = Math.max(top, topBar.getHeight()) + Ui.dp(4);
+            int ir = right + Ui.dp(6);
+            if (ip.topMargin != it || ip.rightMargin != ir) {
+                ip.topMargin = it;
+                ip.rightMargin = ir;
+                infoRow.setLayoutParams(ip);
             }
         }
         camFrame.post(new Runnable() {
@@ -3158,6 +3272,33 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         return (gateOn ? "입구 띠 켬" : "입구 띠 끔") + " · " + (watchAll ? "화면 전체" : "존 주변") + " · " + (judgeCross ? "네모 지날 때" : "잡은 자리")
                 + " · " + LEVEL_NAMES[level] + " · " + (buttonMode ? "버튼 후 4초" : "자동") + (auxOn ? " · 보조 카메라" : "");
     }
+
+    /** 1.4.3: in a few words: is a side phone set up (it has linked once), and is it linked now */
+    private String auxStatus() {
+        boolean conn = remote != null && remote.auxConnected();
+        long seen = prefs.getLong("aux_last_seen", 0);
+        if (conn && System.currentTimeMillis() - seen > 30000) {
+            seen = System.currentTimeMillis();
+            prefs.edit().putLong("aux_last_seen", seen).apply();
+        }
+        if (debugAux != null) return debugAux;
+        if (!auxOn) return seen > 0 ? "등록됨 · 꺼 둠" : "꺼 둠";
+        if (conn) return "등록됨 · 연결됨";
+        return seen > 0 ? "등록됨 · 끊김" : "아직 등록 안 됨";
+    }
+
+    /** screen check only */
+    private String debugAux;
+
+    /** 1.4.3: while the settings are open, the side phone's state is read again every 2 s */
+    private final Runnable auxTick = new Runnable() {
+        @Override
+        public void run() {
+            if (screen != SCR_SET) return;
+            refreshOptions();
+            ui.postDelayed(this, 2000);
+        }
+    };
 
     private void setAuxOn(boolean on) {
         auxOn = on;
@@ -3965,33 +4106,38 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         chipWhat = what;
         chipColor = color;
+        chip.setText(what);
         // 1.3.5: the frames that really arrive; with 120 asked for, whether that mode is on
-        // 1.3.7: in the fast mode, what the camera sends and what the app looks at, apart
+        // 1.4.3: on one line at the top of the picture: mode · frames · heat · links
         String f;
-        // 1.3.9: the speed line stays, so a camera that sends nothing shows as such
+        String reason = null;
         String starting = camera != null ? camera.startingNote() : null;
         if (starting != null) f = starting;
         else if (fps <= 0) f = isCamScreen() ? "카메라 화면 기다리는 중" : "";
-        else if (!hs120) f = Math.round(fps) + "fps";
-        else if (hsLive && camera != null) {
+        else if (!hs120) f = "보통 " + Math.round(fps) + "fps";
+        else if (hsLive && camera != null && camera.highSpeedActive()) {
             float cf = camera.cameraFps();
             int lost = camera.lostPerSecond();
-            f = camera.highSpeedFps() + "모드" + (cf > 0 ? " · 받음 " + Math.round(cf) : "") + " · 처리 " + Math.round(fps) + "fps"
+            f = "고속 " + camera.highSpeedFps() + (cf > 0 ? " · 받음 " + Math.round(cf) : "") + " · 처리 " + Math.round(fps) + "fps"
                     + (lost > 0 ? " · 놓침 " + lost + "/초" : "");
-        } else f = "고속 안 됨 · 처리 " + Math.round(fps) + "fps";
+        } else {
+            reason = camera != null ? camera.normalReason() : null;
+            f = "보통 " + Math.round(fps) + "fps · 고속 안 됨" + (reason != null ? ": " + reason : "");
+        }
+        if (camera != null && f.length() > 0 && (reason == null || !reason.contains("뜨거"))) f += camera.thermalNote();
         if (remote != null && remote.viewerConnected()) f += (f.length() > 0 ? " · " : "") + "다른 폰 연결됨";
         if (auxOn && !auxMode && remote != null) f += (f.length() > 0 ? " · " : "") + (remote.auxConnected() ? "옆 카메라 연결됨" : "옆 카메라 없음");
         if (debugChipF != null) f = debugChipF;
-        if (f.length() == 0) {
-            chip.setText(what);
-        } else {
-            SpannableStringBuilder sb = new SpannableStringBuilder(what);
-            sb.append('\n');
-            int st = sb.length();
-            sb.append(f);
-            sb.setSpan(new android.text.style.RelativeSizeSpan(0.88f), st, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            sb.setSpan(new android.text.style.ForegroundColorSpan(Ui.SUB), st, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            chip.setText(sb);
+        if (infoLine != null) {
+            if (!f.equals(infoShown)) {
+                infoShown = f;
+                infoLine.setText(f);
+            }
+            int iv = f.length() == 0 || !isCamScreen() ? View.GONE : View.VISIBLE;
+            if (infoRow.getVisibility() != iv) infoRow.setVisibility(iv);
+            boolean retry = hs120 && !auxMode && (f.contains("고속 안 됨"));
+            int rv = retry ? View.VISIBLE : View.GONE;
+            if (hsRetryBtn.getVisibility() != rv) hsRetryBtn.setVisibility(rv);
         }
         chip.setTextColor(color);
     }

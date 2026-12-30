@@ -86,6 +86,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private int countIdx;      // index into COUNTS / ABS
     private int pickMode;      // 0 app mixes, 1 set order, 2 picked on the remote
     private boolean rhb = true, previewKind, showInset = true;
+    /** 1.4.3: front camera (see yourself on this phone); the batting camera's speed, 30 (default) or 60 */
+    private boolean batFront;
+    private int batFps = 30;
     private int insL, insR, insB;
     private int pitcherKind;   // 0 3D figure, 1 video
     private int auxKind;       // 0 none, 1 catcher spot, 2 floor
@@ -421,6 +424,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         rhb = prefs.getBoolean("bat_rhb", true);
         previewKind = prefs.getBoolean("bat_preview", false);
         showInset = prefs.getBoolean("bat_inset", true);
+        batFront = prefs.getBoolean("bat_front", false);
+        batFps = prefs.getInt("batcam_fps", 30) >= 60 ? 60 : 30;
         pitcherKind = prefs.getInt("bat_pitcher", 0);
         auxKind = prefs.getInt("bat_aux", 0);
         tvLagMs = prefs.getInt("bat_tvLag", -1);
@@ -594,7 +599,21 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
             return;
         }
-        if (resumed) camera.start();
+        if (resumed) {
+            applyCamChoice();
+            camera.start();
+        }
+    }
+
+    /** 1.4.3: the batting camera's own speed (not the pitching one) and front or back, before it opens */
+    private void applyCamChoice() {
+        camera.setNormalMaxFps(batFps);
+        camera.setFront(batFront && screen != S_AUX);
+    }
+
+    /** the picture on this phone is a mirror (front camera): the lines are flipped to match, the words are not */
+    private boolean mirrorShown() {
+        return camera.frontOpen();
     }
 
     @Override
@@ -602,7 +621,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         super.onRequestPermissionsResult(code, perms, res);
         if (VoicePanel.onPermission(this, code, res)) return;
         if (code == 7 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
-            if (needsCamera()) camera.start();
+            if (needsCamera()) {
+                applyCamChoice();
+                camera.start();
+            }
         } else if (code == 7) {
             toast("카메라를 쓸 수 있게 허락해 주세요. 배트 끝을 보려면 카메라가 필요해요");
         }
@@ -624,13 +646,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             lp = new FrameLayout.LayoutParams(-1, -1);
         } else {
             int sw = getResources().getDisplayMetrics().widthPixels;
-            int w = Math.round(sw * (landscape() ? 0.24f : 0.42f));
+            // 1.4.3: with the front camera the box is bigger: it is how you see yourself
+            int w = Math.round(sw * (batFront ? (landscape() ? 0.36f : 0.62f) : (landscape() ? 0.24f : 0.42f)));
             lp = new FrameLayout.LayoutParams(w, Math.round(w * 0.75f), Gravity.BOTTOM | Gravity.LEFT);
             lp.leftMargin = Ui.dp(8);
             lp.bottomMargin = Ui.dp(8);
         }
         camBox.setLayoutParams(lp);
-        camBox.setAlpha(how == 2 && !showInset ? 0f : 1f);
+        camBox.setAlpha(how == 2 && !showInset && !batFront ? 0f : 1f);
         camBox.setVisibility(View.VISIBLE);
         overlay.small = how == 2;
         overlay.invalidate();
@@ -724,7 +747,16 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 }
             }));
             cells.add(Ui.cell(this, "투수 모습", pk[0], pk[1], deco));
-            cells.add(Ui.cell(this, "보조 카메라", segB(new String[]{"없음", "포수", "바닥"}, auxKind, new Pick() {
+            cells.add(Ui.cell(this, "카메라", segB(new String[]{"뒤 카메라", "앞 카메라"}, batFront ? 1 : 0, new Pick() {
+                public void pick(int i) {
+                    batFront = i == 1;
+                    prefs.edit().putBoolean("bat_front", batFront).apply();
+                    showSetup();
+                    if (batFront) toast("앞 카메라: 폰 화면이 타자 쪽을 보게 세워요. 내 모습이 거울처럼 보여요");
+                }
+            })));
+            cells.add(Ui.cell(this, auxKind == 0 ? "보조 카메라" : "보조 카메라 · " + (remote.auxConnected() ? "연결됨" : "연결 안 됨"),
+                    segB(new String[]{"없음", "포수", "바닥"}, auxKind, new Pick() {
                 public void pick(int i) {
                     auxKind = i;
                     save();
@@ -789,6 +821,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                         prefs.edit().remove("bat_cy").remove("bat_cu").remove("bat_cv").apply();
                     }
                     save();
+                    showSetup();
+                }
+            })));
+            cells.add(Ui.cell(this, "카메라 속도", segB(new String[]{"보통 30", "60"}, batFps >= 60 ? 1 : 0, new Pick() {
+                public void pick(int i) {
+                    batFps = i == 1 ? 60 : 30;
+                    prefs.edit().putInt("batcam_fps", batFps).apply();
                     showSetup();
                 }
             })));
@@ -903,6 +942,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "#기본", "",
                 "진행 방식", "개수는 정한 공 수만큼, 타석 대결은 볼카운트로 타석을 겨뤄요.",
                 "투수 모습", "3D 투수나 내가 찍은 영상 중에서 골라요. 꾸미기에서 모습을 바꿔요.",
+                "카메라", "뒤 카메라가 기본이에요. 앞 카메라는 폰 화면이 타자 쪽을 보게 세워서 내 모습을 거울처럼 보면서 쳐요. 판정 계산은 같아요. 스윙하면 방금 스윙이 작은 화면에 느리게 한 번 나와요.",
                 "보조 카메라", "포수나 바닥 쪽에 다른 폰을 두면 공 높이를 더 잘 봐요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
@@ -910,6 +950,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "손목 보기", "손목 위치로 스윙 시작을 더 정확히 봐요.",
                 "사람 인식", "새 엔진은 사람 모양(윤곽)까지 알아서 옷 색을 배트로 착각하는 일이 줄어요. 폰이 느리면 알아서 가벼운 쪽으로 바꿔요. 이상하면 예전 엔진으로 돌릴 수 있어요.",
                 "배트 보기", "배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.",
+                "카메라 속도", "타격 카메라만의 속도예요(투구 설정과 따로). 보통 30이 기본이고 화면이 덜 끊겨요. 폰이 넉넉하면 60으로 올려요.",
                 "화면 180도", "폰을 거꾸로 세웠을 때 켜요.",
                 "#폰 자리", "",
                 "옆 카메라", "홈플레이트 건너편, 타자 정면 2.5~3m에 가로로 세워요. 타자는 몸(가슴)이 폰 쪽, 얼굴은 TV 쪽을 보며 옆으로 서요. 옆 카메라 화면의 ⓘ에 위에서 본 배치도가 있어요.",
@@ -1665,7 +1706,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 toast(tapWhat());
             }
         }));
-        Button sideB = Ui.secondary(this, pitcherLeft ? "공 오는 쪽: 왼쪽" : "공 오는 쪽: 오른쪽", click(new Runnable() {
+        // 1.4.3: with the front camera the picture is a mirror, so the side is named as it looks
+        Button sideB = Ui.secondary(this, pitcherLeft != batFront ? "공 오는 쪽: 왼쪽" : "공 오는 쪽: 오른쪽", click(new Runnable() {
             public void run() {
                 pitcherLeft = !pitcherLeft;
                 save();
@@ -1780,7 +1822,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             c.drawPath(pl, p);
             tp.setTextAlign(Paint.Align.CENTER);
             tp.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
-            c.drawText("홈플레이트를 여기에 맞춰요", x0 + dir * len * 0.5f, gy + th + Ui.dp(16), tp);
+            mtext(c, "홈플레이트를 여기에 맞춰요", x0 + dir * len * 0.5f, gy + th + Ui.dp(16), tp);
             tp.clearShadowLayer();
             tp.setTextAlign(Paint.Align.LEFT);
         }
@@ -1790,7 +1832,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             PoseHelper ph = pose;
             float[] pts = ph.arms; // 6 points: l shoulder, l elbow, l wrist, r shoulder, r elbow, r wrist (p,q; NaN = not seen)
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(small ? 2 : Ui.dp(2));
+            boolean fr = mirrorShown();
+            p.setStrokeWidth(small ? 2 : Ui.dp(fr ? 4 : 2));
             p.setColor(0xCC7FE7FF);
             for (int side = 0; side < 2; side++) {
                 for (int k = 0; k < 2; k++) {
@@ -1802,14 +1845,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             p.setStyle(Paint.Style.FILL);
             for (int side = 0; side < 2; side++) {
                 int a = (side * 3 + 2) * 2;
-                if (!Float.isNaN(pts[a])) c.drawCircle(sx(pts[a]), sy(pts[a + 1]), small ? 3 : Ui.dp(5), p);
+                if (!Float.isNaN(pts[a])) c.drawCircle(sx(pts[a]), sy(pts[a + 1]), small ? 3 : Ui.dp(fr ? 7 : 5), p);
             }
         }
 
         @Override
         protected void onDraw(Canvas c) {
             if (!camera.mapReady()) return;
-            float lw = small ? 2f : Ui.dp(2);
+            // 1.4.3: the front camera's picture on screen is a mirror; the lines follow it (touches too)
+            float want = mirrorShown() ? -1f : 1f;
+            if (getScaleX() != want) setScaleX(want);
+            boolean fr = want < 0;
+            float lw = small && !fr ? 2f : Ui.dp(2);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(lw);
             if (screen == S_AUX) {
@@ -1818,8 +1865,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 p.setColor(0xFF6FB3FF);
                 c.drawLine(sx(auxOut), sy(0), sx(auxOut), sy(1), p);
                 if (!small) {
-                    c.drawText("몸쪽", sx(auxIn) + Ui.dp(6), sy(0.5f), tp);
-                    c.drawText("바깥", sx(auxOut) + Ui.dp(6), sy(0.5f), tp);
+                    mtext(c, "몸쪽", sx(auxIn) + Ui.dp(6), sy(0.5f), tp);
+                    mtext(c, "바깥", sx(auxOut) + Ui.dp(6), sy(0.5f), tp);
                     float mid = (auxIn + auxOut) / 2f;
                     p.setColor(0x66FFFFFF);
                     c.drawLine(sx(mid), sy(0.3f), sx(mid), sy(0.7f), p);
@@ -1843,12 +1890,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     c.drawCircle(sx(plateX), sy(0.5f * (zTop + zBot)) + Ui.dp(60), Ui.dp(9), p);
                     tp.setTextAlign(Paint.Align.CENTER);
                     float ax = pitcherLeft ? sx(0) + Ui.dp(60) : sx(1) - Ui.dp(60);
-                    c.drawText(pitcherLeft ? "← 공이 오는 쪽 (TV)" : "공이 오는 쪽 (TV) →", ax, sy(0.08f) + Ui.dp(40), tp);
+                    mtext(c, pitcherLeft != fr ? "← 공이 오는 쪽 (TV)" : "공이 오는 쪽 (TV) →", ax, sy(0.08f) + Ui.dp(40), tp);
                     tp.setTextAlign(Paint.Align.LEFT);
                 }
             }
             if (!small) drawGuide(c);
-            if (screen != S_AUX && handsFresh()) drawArms(c, p, small);
+            if (screen != S_AUX && handsFresh()) drawArms(c, p, small && !fr);
             // the tape
             if (tracker.found && tracker.wholeBat && tracker.gripFound) {
                 float[] a = orient(tracker.u, tracker.v), g = orient(tracker.gripU, tracker.gripV);
@@ -1861,11 +1908,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 float[] pq = orient(tracker.u, tracker.v);
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xFFFF3D9A);
-                c.drawCircle(sx(pq[0]), sy(pq[1]), small ? 4 : Ui.dp(7), p);
+                boolean sm = small && !fr;
+                c.drawCircle(sx(pq[0]), sy(pq[1]), sm ? 4 : Ui.dp(7), p);
                 p.setStyle(Paint.Style.STROKE);
                 p.setColor(0xFFFFFFFF);
-                p.setStrokeWidth(small ? 1 : Ui.dp(2));
-                c.drawCircle(sx(pq[0]), sy(pq[1]), small ? 6 : Ui.dp(11), p);
+                p.setStrokeWidth(sm ? 1 : Ui.dp(2));
+                c.drawCircle(sx(pq[0]), sy(pq[1]), sm ? 6 : Ui.dp(11), p);
             }
             // the last swing path (main phone)
             if (screen != S_AUX) {
@@ -1887,6 +1935,63 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     }
                 }
             }
+            if (replayStartMs > 0) drawReplay(c);
+        }
+
+        /** 1.4.3 (front camera): the swing just made, slowly, over a darkened picture */
+        private void drawReplay(Canvas c) {
+            long el = SystemClock.uptimeMillis() - replayStartMs;
+            long tNow = replayFrom + (long) (el * 1_000_000L * REPLAY_RATE);
+            if (tNow > replayTo) {
+                replayStartMs = 0;
+                return;
+            }
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xD90E1116);
+            c.drawRect(sx(0), sy(0), sx(1), sy(1), p);
+            synchronized (snT) {
+                int from = Math.max(0, snN - SNAP), at = -1;
+                float px = Float.NaN, py = 0;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Ui.dp(small ? 3 : 4));
+                p.setColor(0xFFFF7A00);
+                for (int k = from; k < snN; k++) {
+                    int i = k % SNAP;
+                    if (snT[i] < replayFrom || snT[i] > tNow) continue;
+                    at = i;
+                    if (Float.isNaN(snP[i])) {
+                        px = Float.NaN;
+                        continue;
+                    }
+                    float x = sx(snP[i]), y = sy(snQ[i]);
+                    if (!Float.isNaN(px)) c.drawLine(px, py, x, y, p);
+                    px = x;
+                    py = y;
+                }
+                if (at >= 0) {
+                    float[] pts = snA[at];
+                    p.setStrokeWidth(Ui.dp(small ? 3 : 4));
+                    p.setColor(0xFF7FE7FF);
+                    for (int side = 0; side < 2; side++) {
+                        for (int k = 0; k < 2; k++) {
+                            int a = (side * 3 + k) * 2, b = a + 2;
+                            if (Float.isNaN(pts[a]) || Float.isNaN(pts[b])) continue;
+                            c.drawLine(sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), p);
+                        }
+                    }
+                    p.setStyle(Paint.Style.FILL);
+                    if (!Float.isNaN(snP[at])) {
+                        p.setColor(0xFFFF3D9A);
+                        c.drawCircle(sx(snP[at]), sy(snQ[at]), Ui.dp(small ? 5 : 8), p);
+                    }
+                }
+            }
+            tp.setTextAlign(Paint.Align.CENTER);
+            tp.setColor(Ui.YELLOW);
+            mtext(c, "방금 스윙 · 느리게", (sx(0) + sx(1)) / 2f, sy(0) + Ui.dp(small ? 16 : 22), tp);
+            tp.setColor(0xFFFFFFFF);
+            tp.setTextAlign(Paint.Align.LEFT);
+            postInvalidateOnAnimation();
         }
 
         @Override
@@ -2213,6 +2318,48 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gt = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    /**
+     * 1.4.3: words on the camera lines. With the front camera the lines are drawn as a mirror (like
+     * the picture); the words are turned back so they read the right way, at the mirrored place.
+     */
+    private void mtext(Canvas c, String s, float x, float y, Paint pt) {
+        if (!mirrorShown()) {
+            c.drawText(s, x, y, pt);
+            return;
+        }
+        Paint.Align a = pt.getTextAlign();
+        c.save();
+        c.scale(-1, 1, x, y);
+        pt.setTextAlign(a == Paint.Align.LEFT ? Paint.Align.RIGHT : a == Paint.Align.RIGHT ? Paint.Align.LEFT : a);
+        c.drawText(s, x, y, pt);
+        pt.setTextAlign(a);
+        c.restore();
+    }
+
+    // 1.4.3: front camera: the last moments, for a slow look right after a swing
+    private static final int SNAP = 150;
+    private static final float REPLAY_RATE = 0.35f;
+    private final long[] snT = new long[SNAP];
+    private final float[][] snA = new float[SNAP][12];
+    private final float[] snP = new float[SNAP], snQ = new float[SNAP];
+    private int snN;
+    private volatile long replayFrom, replayTo, replayStartMs;
+
+    /** camera thread: keep this moment (arms and bat tip) while the front camera is on */
+    private void keepSnap(long t, float[] pq) {
+        PoseHelper ph = pose;
+        synchronized (snT) {
+            int i = snN % SNAP;
+            snT[i] = t;
+            float[] a = snA[i];
+            if (ph != null && handsFresh() && ph.arms != null && ph.arms.length >= 12) System.arraycopy(ph.arms, 0, a, 0, 12);
+            else java.util.Arrays.fill(a, Float.NaN);
+            snP[i] = pq == null ? Float.NaN : pq[0];
+            snQ[i] = pq == null ? Float.NaN : pq[1];
+            snN++;
+        }
+    }
+
     /** Height line, level line, the batter's box and where the swing goes. */
     private void drawGuide(Canvas c) {
         float x0 = camera.offX, y0 = camera.offY, w = camera.dispW, h = camera.dispH;
@@ -2227,7 +2374,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         gp.setColor(0xCC4FD1E8);
         c.drawLine(x0, cy, x0 + w, cy, gp);
         gt.setColor(0xFF4FD1E8);
-        if (screen != S_AUX) c.drawText("폰 높이선: 존 가운데가 이 선 가까이", x0 + Ui.dp(8), cy - Ui.dp(6), gt);
+        if (screen != S_AUX) mtext(c, "폰 높이선: 존 가운데가 이 선 가까이", x0 + Ui.dp(8), cy - Ui.dp(6), gt);
         // level: the true horizontal as it looks on the screen
         if (!Float.isNaN(rollDeg)) {
             boolean lvl = Math.abs(rollDeg) <= 3;
@@ -2241,7 +2388,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             c.drawCircle(cx, cy, Ui.dp(4), gp);
             gt.setColor(lvl ? 0xFF3DDC84 : 0xFFFFC93C);
             gt.setTextAlign(Paint.Align.CENTER);
-            c.drawText(lvl ? "수평 OK" : "수평 " + Math.round(Math.abs(rollDeg)) + "°", cx, cy + Ui.dp(22), gt);
+            mtext(c, lvl ? "수평 OK" : "수평 " + Math.round(Math.abs(rollDeg)) + "°", cx, cy + Ui.dp(22), gt);
             gt.setTextAlign(Paint.Align.LEFT);
         }
         if (screen == S_AUX) {
@@ -2274,7 +2421,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             c.drawLine(ex2, ey, ex2 + dir * Ui.dp(8), ey + Ui.dp(6), gp);
             gt.setColor(0xFFFFC93C);
             gt.setTextAlign(dir > 0 ? Paint.Align.RIGHT : Paint.Align.LEFT);
-            c.drawText("TV를 봐요", ex2 - dir * Ui.dp(4), ey + Ui.dp(5), gt);
+            mtext(c, "TV를 봐요", ex2 - dir * Ui.dp(4), ey + Ui.dp(5), gt);
             gt.setTextAlign(Paint.Align.LEFT);
         }
         gp.setStrokeWidth(Ui.dp(1.5f));
@@ -2289,7 +2436,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         c.drawRect(bl, bt, br, bb, gp);
         gt.setColor(0xDDFFFFFF);
         gt.setTextAlign(Paint.Align.CENTER);
-        c.drawText("타자 자리 · " + (rhb ? "우타" : "좌타") + (sideSeesChest() ? ", 카메라에 가슴이 보여요" : ", 카메라에 등이 보여요"),
+        mtext(c, "타자 자리 · " + (rhb ? "우타" : "좌타") + (sideSeesChest() ? ", 카메라에 가슴이 보여요" : ", 카메라에 등이 보여요"),
                 (bl + br) / 2f, Math.max(y0 + Ui.dp(14), bt - Ui.dp(4)), gt);
         // where the bat tip goes during the swing
         float rx = swingReachW() * w, ry = zh * 1.0f;
@@ -2297,7 +2444,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         gp.setColor(0x99FF7A00);
         c.drawOval(px - rx, my - ry, px + rx, my + ry, gp);
         gt.setColor(0xFFFFA040);
-        c.drawText("배트가 지나가는 곳: 화면 안에 들어오게", px, Math.min(y0 + h - Ui.dp(6), my + ry + Ui.dp(14)), gt);
+        mtext(c, "배트가 지나가는 곳: 화면 안에 들어오게", px, Math.min(y0 + h - Ui.dp(6), my + ry + Ui.dp(14)), gt);
         gt.setTextAlign(Paint.Align.LEFT);
         gp.setPathEffect(null);
     }
@@ -2313,7 +2460,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         float top = floorY - H * 1.0f;
         gt.setColor(0xDDE0E6EE);
         gt.setTextAlign(Paint.Align.CENTER);
-        c.drawText(label, cx, Math.max(camera.offY + Ui.dp(14), top - Ui.dp(4)), gt);
+        mtext(c, label, cx, Math.max(camera.offY + Ui.dp(14), top - Ui.dp(4)), gt);
         gt.setTextAlign(Paint.Align.LEFT);
     }
 
@@ -2396,6 +2543,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         }
         float[] pq = tracker.found ? orient(tracker.u, tracker.v) : null;
+        if (screen != S_AUX && camera.frontOpen()) keepSnap(t, pq);
         if (screen == S_AUX) {
             auxFrame(t, pq);
             return;
@@ -3093,6 +3241,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     /** the camera saw the tape pass the plate line */
     private void onSwing(long tc, float q, float kmh) {
         if (cur == null || phase != P_FLY) return;
+        if (camera.frontOpen()) {
+            // 1.4.3: the front camera shows the swing just made, slowly, in the camera box
+            replayFrom = tc - 900_000_000L;
+            replayTo = tc + 400_000_000L;
+            replayStartMs = SystemClock.uptimeMillis() + 150;
+            overlay.postInvalidate();
+        }
         ui.removeCallbacks(noSwing);
         final long lag = (tvLagMs < 0 ? 150 : tvLagMs) * 1_000_000L;
         final float dt = (tc - (tArrive + lag)) / 1e9f; // minus = early

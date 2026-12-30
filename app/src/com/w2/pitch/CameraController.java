@@ -94,9 +94,37 @@ final class CameraController {
     private final Listener listener;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private HandlerThread thread;
+    /**
+     * 1.4.3: one camera thread for the whole app, kept while the app runs. Before, every start made a
+     * new thread and the old one was closing the camera at the same time, so a quick leave and come
+     * back (or pitching to batting) could open the camera before it was let go. Now closing and
+     * opening are done one after the other on this thread, from every screen.
+     */
+    private static HandlerThread sThread;
+    private static Handler sBg;
+
+    private static Handler camThread() {
+        synchronized (CameraController.class) {
+            if (sThread == null) {
+                sThread = new HandlerThread("w2-camera");
+                sThread.start();
+                sBg = new Handler(sThread.getLooper());
+            }
+            return sBg;
+        }
+    }
+
+    /** camera thread: cameras asked to open or not yet fully closed (any screen); a new open waits for 0 */
+    private static int sOutstanding;
+    private static long sOutstandingSince;
+    /** which start this is; work posted for an earlier start sees another number and does nothing */
+    private volatile int gen;
     private Handler bg;
     private CameraDevice device;
+    /** the callback of the camera now open (or opening) */
+    private DevCb devCb;
+    /** 1.4.3: the preview picture made for the camera view, let go once its session has closed */
+    private Surface ownedPreview;
     private CameraCaptureSession session;
     private ImageReader reader;
     private boolean running;
@@ -107,6 +135,20 @@ final class CameraController {
     // 0.8.4 120-frame mode: asked for by the user, and whether it is running now
     volatile boolean wantHighSpeed;
     private volatile boolean hsActive, hsFailed;
+    /**
+     * 1.4.3: the phone itself refused every way of asking for the fast mode (not a slow start or a
+     * camera hiccup). Only this is kept from one start to the next, until the fast mode is turned on
+     * again or '고속 다시 시도' is pressed; anything else tries the fast mode again at the next start.
+     */
+    private volatile boolean hsRefused;
+    /** this start: every failed way so far was a refusal by the phone */
+    private boolean hsAllRefusals;
+    /** 1.4.3: why the camera is at normal speed although the fast mode is on (short, for the screen); null when not */
+    private volatile String hsReason;
+    /** 1.4.3: highest normal frame rate asked for (batting uses its own setting, 30 or 60) */
+    private volatile int normalCap = FPS_MAX;
+    /** 1.4.3: the front camera (swing practice / TV batting only; never the fast mode) */
+    private volatile boolean front, frontOpen;
     private Size hsSize, normalAnalysis, normalPreview;
     private Range<Integer> hsRange;
     /**
@@ -189,7 +231,22 @@ final class CameraController {
         tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
-                if (running) open();
+                if (!running) return;
+                final int g = gen;
+                camThread().post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!running || gen != g) return;
+                        // 1.4.3: the view got a new picture board while the camera was already open
+                        // (before, nothing happened and the screen stayed black): set the camera up again on it
+                        if (device != null) closeSessionThen(new Runnable() {
+                            public void run() {
+                                if (running && gen == g && device != null) createSession();
+                            }
+                        });
+                        else open();
+                    }
+                });
             }
 
             @Override
@@ -199,6 +256,16 @@ final class CameraController {
 
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                // 1.4.3: the picture board is gone: stop sending to it (it is set up again when a new one comes)
+                if (running) {
+                    final int g = gen;
+                    camThread().post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (running && gen == g && session != null) closeSessionThen(null);
+                        }
+                    });
+                }
                 return true;
             }
 
@@ -247,11 +314,12 @@ final class CameraController {
         zoomCy = Math.max(half, Math.min(1f - half, cy));
         zoom = z;
         final Handler h = bg;
+        final int g = gen;
         if (h != null) {
             h.post(new Runnable() {
                 @Override
                 public void run() {
-                    if (session != null && curPreview != null) startRepeating(curPreview, curReader);
+                    if (running && gen == g && session != null && curPreview != null) startRepeating(curPreview, curReader);
                 }
             });
         }
@@ -308,35 +376,39 @@ final class CameraController {
     void start() {
         if (running) return;
         running = true;
+        final int g = ++gen;
         triedFallback = false;
         reopenTries = 0;
         noFrameRetries = 0;
+        hsStallRetries = 0;
         fpsWindowStart = 0;
-        thread = new HandlerThread("w2-camera");
-        thread.start();
-        bg = new Handler(thread.getLooper());
-        if (tv.isAvailable()) open();
+        // 1.4.3: every start tries the fast mode again, unless the phone itself refused every way last time
+        hsFailed = hsRefused;
+        hsTry = 0;
+        hsAllRefusals = true;
+        hsReason = hsRefused ? "폰이 고속 방법을 모두 거절했어요" : null;
+        bg = camThread();
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                if (running && gen == g && tv.isAvailable()) open();
+            }
+        });
+        bg.postDelayed(new Watchdog(g), 1000);
     }
 
     void stop() {
         if (!running) return;
         running = false;
-        lastStopAt = SystemClock.uptimeMillis();
-        opening = false;
-        final CameraCaptureSession s = session;
-        final CameraDevice d = device;
-        final ImageReader r = reader;
-        final HandlerThread t = thread;
-        final GlReader g = glReader;
-        if (g != null) lastWorkMs = g.workMs;
-        if (codec != null) lastEncFps = codec.encFps;
-        glReader = null;
-        final CodecPipe cpOld = codec;
-        codec = null;
-        session = null;
-        device = null;
-        reader = null;
-        thread = null;
+        gen++;
+        // 1.4.3: closing on purpose is not "the app stopped while the fast mode was starting":
+        // the mark goes now (before, it went only after the old thread had closed everything, so
+        // coming back within a second read it as a crash and started at normal speed)
+        if (hsGuardSet) setGuard(false);
+        GlReader g0 = glReader;
+        if (g0 != null) lastWorkMs = g0.workMs;
+        CodecPipe c0 = codec;
+        if (c0 != null) lastEncFps = c0.encFps;
         Handler h = bg;
         bg = null;
         if (h == null) return;
@@ -345,67 +417,188 @@ final class CameraController {
             @Override
             public void run() {
                 if (recorder != null) endRecording(null);
-                try {
-                    if (s != null) s.close();
-                } catch (Exception ignored) {
-                }
-                try {
-                    if (d != null) d.close();
-                } catch (Exception ignored) {
-                }
+                closeAll();
+            }
+        });
+    }
+
+    /** Camera thread: close the session and the camera; the parts it sent to go once the camera has closed. */
+    private void closeAll() {
+        final CameraCaptureSession s = session;
+        final CameraDevice d = device;
+        final ImageReader r = reader;
+        final GlReader g = glReader;
+        final CodecPipe cp = codec;
+        final Surface op = ownedPreview;
+        final DevCb cb = devCb;
+        session = null;
+        device = null;
+        reader = null;
+        glReader = null;
+        codec = null;
+        ownedPreview = null;
+        curPreview = null;
+        curReader = null;
+        opening = false;
+        closingSession = null;
+        afterSessionClosed = null;
+        try {
+            if (s != null) s.close();
+        } catch (Exception ignored) {
+        }
+        Runnable rel = new Runnable() {
+            @Override
+            public void run() {
                 try {
                     if (r != null) r.close();
                 } catch (Exception ignored) {
                 }
-                // 1.3.9: the encoder and the graphics part go only after the camera has stopped
-                // sending to them (before, the encoder could go first while the camera still sent)
-                if (cpOld != null) cpOld.release();
+                // 1.3.9: the encoder and the graphics part go only after the camera has stopped sending to them
+                if (cp != null) cp.release();
                 if (g != null) g.release();
-                if (hsGuardSet) setGuard(false);
-                if (t != null) t.quitSafely();
+                if (op != null) op.release();
             }
-        });
+        };
+        if (d != null && cb != null) {
+            cb.afterClose(rel);
+            try {
+                d.close();
+            } catch (Exception e) {
+                cb.closed();
+            }
+        } else {
+            rel.run();
+        }
+    }
+
+    /**
+     * 1.4.3: one camera open. Callbacks of an earlier start (left before it finished opening) only
+     * close their camera and count it as let go; they never touch the camera of the start now running.
+     */
+    private final class DevCb extends CameraDevice.StateCallback {
+        final int myGen;
+        boolean done;
+        private final List<Runnable> after = new ArrayList<Runnable>();
+
+        DevCb(int g) {
+            myGen = g;
+        }
+
+        boolean current() {
+            return running && gen == myGen && devCb == this;
+        }
+
+        void afterClose(Runnable r) {
+            if (done) r.run();
+            else after.add(r);
+        }
+
+        /** the camera is let go: count it, run what waited for it */
+        void closed() {
+            if (done) return;
+            done = true;
+            sOutstanding = Math.max(0, sOutstanding - 1);
+            for (Runnable r : after) {
+                try {
+                    r.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            after.clear();
+        }
+
+        /** onClosed should follow close(); if it never comes, count it let go a little later anyway */
+        void closeSoon(CameraDevice cd) {
+            try {
+                cd.close();
+            } catch (Throwable ignored) {
+            }
+            camThread().postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    closed();
+                }
+            }, 1500);
+        }
+
+        @Override
+        public void onOpened(CameraDevice cd) {
+            if (!current()) {
+                closeSoon(cd);
+                return;
+            }
+            opening = false;
+            device = cd;
+            createSession();
+        }
+
+        @Override
+        public void onClosed(CameraDevice cd) {
+            closed();
+        }
+
+        @Override
+        public void onDisconnected(CameraDevice cd) {
+            boolean cur = current() && (device == cd || opening);
+            closeSoon(cd);
+            if (!cur) return;
+            opening = false;
+            device = null;
+            // 1.3.9: before, the picture just stopped with no word; now say so and open again once
+            lostCamera("카메라 연결이 끊겼어요");
+        }
+
+        @Override
+        public void onError(CameraDevice cd, int error) {
+            boolean cur = current() && (device == cd || opening);
+            closeSoon(cd);
+            if (!cur) return;
+            opening = false;
+            device = null;
+            lostCamera("카메라 오류 " + error + (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE
+                    ? " (다른 앱이 쓰는 중일 수 있어요)" : ""));
+        }
     }
 
     /** 1.3.9: the camera stopped or would not open: open it again once (normal speed), then only say so */
     private int reopenTries;
 
     private void lostCamera(String why) {
-        CameraCaptureSession s = session;
+        final CameraCaptureSession s = session;
+        final CodecPipe cp = codec;
+        final GlReader g = glReader;
+        final Surface op = ownedPreview;
         session = null;
         curPreview = null;
         curReader = null;
+        codec = null;
+        glReader = null;
+        ownedPreview = null;
+        closingSession = null;
+        afterSessionClosed = null;
         try {
             if (s != null) s.close();
         } catch (Throwable ignored) {
         }
-        final CodecPipe cp = codec;
-        final GlReader g = glReader;
-        codec = null;
-        glReader = null;
         if (cp != null) cp.release();
         if (g != null) g.release();
+        if (op != null) op.release();
         if (hsGuardSet) setGuard(false);
         if (!running) return;
         if (reopenTries++ < 1) {
-            if (wantHighSpeed && !hsFailed) {
+            if (hsActive) {
                 // the fast mode may be what upset the camera: the second try is at normal speed
-                hsFailed = true;
-                useHighSpeedSizes(false);
-                main.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        updateTransform();
-                        listener.onHighSpeedFailed("고속 모드에서 카메라가 멈췄어요");
-                    }
-                });
+                // (1.4.3: for this time only; the next start tries the fast mode again)
+                hsAllRefusals = false;
+                normalNow("고속 중에 카메라가 멈췄어요");
             }
             fail(why + ". 다시 켜요");
+            final int gg = gen;
             final Handler h = bg;
             if (h != null) h.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (running && bg == h) open();
+                    if (running && gen == gg) open();
                 }
             }, 800);
         } else {
@@ -413,32 +606,53 @@ final class CameraController {
         }
     }
 
-    private static long lastStopAt;
+    /** Camera thread: go on at normal speed for this start, and tell the screen why. */
+    private void normalNow(String why) {
+        hsFailed = true;
+        final String w = why + thermalNote();
+        hsReason = w;
+        useHighSpeedSizes(false);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                updateTransform();
+                listener.onHighSpeedFailed(w);
+            }
+        });
+    }
 
     private void open() {
-        if (opening || device != null || bg == null) return;
-        // 1.3.9: the camera that just closed may still be letting go on its old thread: give it a moment
-        long wait = lastStopAt + 700 - SystemClock.uptimeMillis();
-        if (wait > 0) {
-            final Handler h = bg;
-            h.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (running && bg == h) open();
-                }
-            }, wait);
-            return;
+        if (!running || opening || device != null || bg == null) return;
+        // 1.4.3: wait until every camera asked to close (on any screen) has really let go, rather
+        // than a fixed 0.7 s (the fast mode can take longer to close)
+        long now = SystemClock.uptimeMillis();
+        if (sOutstanding > 0) {
+            if (now - sOutstandingSince < 2500) {
+                final int g = gen;
+                bg.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (running && gen == g) open();
+                    }
+                }, 60);
+                return;
+            }
+            sOutstanding = 0; // never heard back: go on
         }
         opening = true;
         final CameraManager cm = (CameraManager) act.getSystemService(Context.CAMERA_SERVICE);
         try {
-            String id = null;
+            String id = null, backId = null;
+            int wantFacing = front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
             for (String c : cm.getCameraIdList()) {
                 Integer facing = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
-                    id = c;
-                    break;
-                }
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK && backId == null) backId = c;
+                if (facing != null && facing == wantFacing && id == null) id = c;
+            }
+            if (id == null && front && backId != null) {
+                id = backId;
+                fail("앞 카메라를 찾지 못해서 뒤 카메라로 켰어요");
+                opening = true;
             }
             if (id == null && cm.getCameraIdList().length > 0) id = cm.getCameraIdList()[0];
             if (id == null) {
@@ -447,6 +661,8 @@ final class CameraController {
             }
             cameraId = id;
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+            Integer lf = ch.get(CameraCharacteristics.LENS_FACING);
+            frontOpen = lf != null && lf == CameraCharacteristics.LENS_FACING_FRONT;
             activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             Float mz = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
             maxZoom = mz == null || activeArray == null ? 1f : Math.max(1f, Math.min(6f, mz));
@@ -466,12 +682,13 @@ final class CameraController {
             normalAnalysis = analysisSize = pickAnalysis(map.getOutputSizes(ImageFormat.YUV_420_888));
             normalPreview = previewSize = pickPreview(map.getOutputSizes(SurfaceTexture.class), analysisSize);
             allFps = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-            fpsRange = pickFps(allFps, FPS_MAX);
+            fpsRange = pickFps(allFps, normalCap);
             // 0.8.4: what this phone offers. Live analysis can only use the normal ranges above; the
             // phone's high-speed (slow-motion) mode only feeds a video recorder or the preview, not the
             // picture the app reads frame by frame.
             highSpeedMax = 0;
-            try {
+            hsSize = null;
+            if (!frontOpen) try {
                 int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
                 boolean hs = false;
                 if (caps != null) for (int c : caps) if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO) hs = true;
@@ -484,16 +701,23 @@ final class CameraController {
             }
             if (wantHighSpeed && !hsFailed && hsSize != null && guardOn()) {
                 // 1.3.9: last time the fast mode was starting, the app stopped (closed or stuck):
-                // start normal this time; turning the fast mode on again in the settings tries again
+                // start normal this time (1.4.3: only when the app itself was closed then, and only
+                // this once; the mark goes, so the next start tries the fast mode again)
+                setGuard(false);
                 hsFailed = true;
-                logTry("지난번 고속 모드를 켜는 중에 앱이 멈췄어요. 이번엔 보통 속도로 켰어요");
+                hsAllRefusals = false;
+                logTry("지난번 고속 모드를 켜는 중에 앱이 꺼졌어요. 이번엔 보통 속도로 켰어요");
+                final String w = "지난번 고속 시작 중에 앱이 꺼졌어요";
+                hsReason = w;
                 main.post(new Runnable() {
                     @Override
                     public void run() {
-                        listener.onHighSpeedFailed("지난번 고속 모드를 켜는 중에 앱이 멈췄어요");
+                        listener.onHighSpeedFailed(w);
                     }
                 });
             }
+            if (wantHighSpeed && hsSize == null && !frontOpen) hsReason = highSpeedMax > 0 ? "이 폰은 고속 크기를 안 열어 줘요" : "이 폰은 고속 모드가 없어요";
+            if (wantHighSpeed && recSurface != null) hsReason = "판정 녹화 중에는 보통 속도예요";
             useHighSpeedSizes(wantHighSpeed && !hsFailed && hsSize != null && recSurface == null);
             main.post(new Runnable() {
                 @Override
@@ -501,42 +725,17 @@ final class CameraController {
                     updateTransform();
                 }
             });
-            cm.openCamera(id, new CameraDevice.StateCallback() {
-                @Override
-                public void onOpened(CameraDevice cd) {
-                    opening = false;
-                    if (!running) {
-                        cd.close();
-                        return;
-                    }
-                    device = cd;
-                    createSession();
-                }
-
-                @Override
-                public void onDisconnected(CameraDevice cd) {
-                    opening = false;
-                    try {
-                        cd.close();
-                    } catch (Throwable ignored) {
-                    }
-                    if (device == cd) device = null;
-                    // 1.3.9: before, the picture just stopped with no word; now say so and open again once
-                    lostCamera("카메라 연결이 끊겼어요");
-                }
-
-                @Override
-                public void onError(CameraDevice cd, int error) {
-                    opening = false;
-                    try {
-                        cd.close();
-                    } catch (Throwable ignored) {
-                    }
-                    if (device == cd) device = null;
-                    lostCamera("카메라 오류 " + error + (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE
-                            ? " (다른 앱이 쓰는 중일 수 있어요)" : ""));
-                }
-            }, bg);
+            DevCb cb = new DevCb(gen);
+            devCb = cb;
+            if (sOutstanding == 0) sOutstandingSince = SystemClock.uptimeMillis();
+            sOutstanding++;
+            try {
+                cm.openCamera(id, cb, bg);
+            } catch (Exception e) {
+                cb.closed();
+                devCb = null;
+                throw e;
+            }
         } catch (CameraAccessException e) {
             fail("카메라를 열지 못했어요");
         } catch (SecurityException e) {
@@ -674,6 +873,8 @@ final class CameraController {
         if (on != wantHighSpeed) setGuard(false);
         wantHighSpeed = on;
         hsFailed = false;
+        hsRefused = false;
+        hsReason = null;
         hsTry = 0;
         hsOkNote = null;
         synchronized (hsLog) {
@@ -690,35 +891,16 @@ final class CameraController {
         return hsSize != null;
     }
 
-    /** The fast mode did not work: back to the normal camera, and tell the screen. Camera thread. */
-    private void highSpeedFailed(final String why0) {
+    /**
+     * The fast mode did not work: the next way, or back to the normal camera, and tell the screen.
+     * Camera thread. {@code refused}: the phone itself said no (kept until the next try by hand);
+     * otherwise (slow start, stopped) the next start tries again.
+     */
+    private void highSpeedFailed(final String why0, boolean refused) {
         if (!hsActive) return;
+        if (!refused) hsAllRefusals = false;
         logTry(planName() + ": " + why0);
         hsOkNote = null;
-        // 1.3.9: stop the camera sending first, then let the encoder and graphics part go a moment later
-        CameraCaptureSession s0 = session;
-        if (s0 != null) {
-            try {
-                s0.stopRepeating();
-                s0.abortCaptures();
-            } catch (Throwable ignored) {
-            }
-        }
-        final CodecPipe oldCp = codec;
-        final GlReader oldGl = glReader;
-        codec = null;
-        glReader = null;
-        if (oldCp != null || oldGl != null) {
-            Runnable rel = new Runnable() {
-                @Override
-                public void run() {
-                    if (oldCp != null) oldCp.release();
-                    if (oldGl != null) oldGl.release();
-                }
-            };
-            if (bg != null) bg.postDelayed(rel, 400);
-            else rel.run();
-        }
         // 1.3.5: another size or fps range this phone lists, before giving up
         if (hsTry + 1 < hsPlanSize.size()) {
             hsTry++;
@@ -732,39 +914,126 @@ final class CameraController {
                     updateTransform();
                 }
             });
-            CameraCaptureSession s = session;
-            session = null;
-            curPreview = null;
-            curReader = null;
-            try {
-                if (s != null) s.close();
-            } catch (Exception ignored) {
-            }
-            if (device != null) createSession();
+            // 1.4.3: the session of the way that failed closes first, then the next way opens
+            // (before, the next one started at once, while the camera was still busy with the last)
+            closeSessionThen(new Runnable() {
+                @Override
+                public void run() {
+                    if (device != null) createSession();
+                }
+            });
             return;
         }
-        hsFailed = true;
-        setGuard(false);
+        if (hsGuardSet) setGuard(false);
         int n = hsPlanSize.size();
-        final String why = (n > 1 ? "고속 방법 " + n + "가지를 모두 거절했어요" : why0)
-                + " · 보통 최대 " + normalMaxFps() + "fps";
-        useHighSpeedSizes(false);
-        main.post(new Runnable() {
+        String why;
+        if (hsAllRefusals) {
+            hsRefused = true;
+            why = n > 1 ? "폰이 고속 방법 " + n + "가지를 모두 거절했어요" : "폰이 고속을 거절했어요";
+        } else {
+            int k = why0.indexOf(" (");
+            why = "고속이 시작되지 않았어요" + (k > 0 ? " (" + why0.substring(0, k) + ")" : "");
+        }
+        normalNow(why);
+        closeSessionThen(new Runnable() {
             @Override
             public void run() {
-                updateTransform();
-                listener.onHighSpeedFailed(why);
+                if (device != null) createSession();
             }
         });
-        CameraCaptureSession s = session;
+    }
+
+    /**
+     * 1.4.3: close the session now on, and only when the camera says it has closed (or after 1 s),
+     * let go what it sent to and run {@code next}. Camera thread.
+     */
+    private CameraCaptureSession closingSession;
+    private Runnable afterSessionClosed;
+
+    private void closeSessionThen(final Runnable next) {
+        final CameraCaptureSession s = session;
+        final Surface op = ownedPreview;
+        final CodecPipe cp = codec;
+        final GlReader gl = glReader;
         session = null;
         curPreview = null;
         curReader = null;
-        try {
-            if (s != null) s.close();
-        } catch (Exception ignored) {
+        ownedPreview = null;
+        codec = null;
+        glReader = null;
+        final int g0 = gen;
+        final Runnable done = new Runnable() {
+            boolean ran;
+
+            @Override
+            public void run() {
+                if (ran) return;
+                ran = true;
+                if (closingSession == s) {
+                    closingSession = null;
+                    afterSessionClosed = null;
+                }
+                if (cp != null) cp.release();
+                if (gl != null) gl.release();
+                if (op != null) op.release();
+                if (next != null && running && gen == g0) next.run();
+            }
+        };
+        if (s == null) {
+            done.run();
+            return;
         }
-        if (device != null) createSession();
+        closingSession = s;
+        afterSessionClosed = done;
+        try {
+            s.stopRepeating();
+            s.abortCaptures();
+        } catch (Throwable ignored) {
+        }
+        try {
+            s.close();
+        } catch (Throwable e) {
+            done.run();
+            return;
+        }
+        camThread().postDelayed(done, 1000);
+    }
+
+    private void sessionClosed(CameraCaptureSession s) {
+        if (s != null && s == closingSession && afterSessionClosed != null) afterSessionClosed.run();
+    }
+
+    /** every session tells when it has closed */
+    private abstract class SessCb extends CameraCaptureSession.StateCallback {
+        final int myGen = gen;
+        final CameraDevice myDev = device;
+
+        /** this session belongs to the camera and start now running */
+        boolean stale() {
+            return !running || gen != myGen || device == null || device != myDev;
+        }
+
+        @Override
+        public void onClosed(CameraCaptureSession s) {
+            sessionClosed(s);
+        }
+    }
+
+    /** 1.4.3: how long the fast mode may take to send its first frames before the next way is tried */
+    private static final int HS_START_MS = 4000;
+
+    /** Camera thread, HS_START_MS after a fast session started: did enough real frames arrive? */
+    private void checkHighSpeedStart(final GlReader g, final CodecPipe cp) {
+        final int g0 = gen;
+        camThread().postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!running || gen != g0 || !hsActive || glReader != g || g == null || codec != cp) return;
+                if (g.frames >= 30) return;
+                highSpeedFailed(cp != null ? "화면이 오지 않음 (압축 " + cp.encoded + "장, 처리 " + g.frames + "장)"
+                        : "화면이 오지 않음 (" + g.frames + "장)", false);
+            }
+        }, HS_START_MS);
     }
 
     private void createHighSpeedSession() {
@@ -776,6 +1045,7 @@ final class CameraController {
         }
         try {
             SurfaceTexture st = tv.getSurfaceTexture();
+            // 1.4.3: no picture board yet: the camera is set up when it comes
             if (st == null || device == null) return;
             st.setDefaultBufferSize(hsSize.getWidth(), hsSize.getHeight());
             // 1.3.6: one picture only (the phone refused two of the same kind); the graphics part
@@ -792,36 +1062,31 @@ final class CameraController {
             });
             final Surface glSurface = glReader.start(hsSize.getWidth(), hsSize.getHeight(), st);
             if (glSurface == null) {
-                highSpeedFailed("그래픽 처리를 준비하지 못했어요");
+                highSpeedFailed("그래픽 처리를 준비하지 못했어요", true);
                 return;
             }
-            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(glSurface), new CameraCaptureSession.StateCallback() {
+            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(glSurface), new SessCb() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
-                    if (!running || device == null) {
+                    if (stale()) {
                         s.close();
                         return;
                     }
                     session = s;
+                    sessionAt = SystemClock.uptimeMillis();
                     startRepeating(previewSurface, glSurface);
-                    // no frames after a while: this phone doesn't really give them, go back to normal
-                    final GlReader g = glReader;
-                    final Handler h = bg;
-                    if (h != null) h.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (hsActive && glReader == g && g != null && g.frames < 30) highSpeedFailed("화면이 오지 않음 (" + g.frames + "장)");
-                        }
-                    }, 2500);
+                    // no frames after a while: this phone doesn't really give them, try the next way
+                    checkHighSpeedStart(glReader, null);
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    highSpeedFailed("카메라 준비(세션)를 거절");
+                    if (stale()) return;
+                    highSpeedFailed("카메라 준비(세션)를 거절", true);
                 }
             }, bg);
         } catch (Throwable e) {
-            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")");
+            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")", true);
         }
     }
 
@@ -835,6 +1100,8 @@ final class CameraController {
             if (st == null || device == null) return;
             st.setDefaultBufferSize(hsSize.getWidth(), hsSize.getHeight());
             final Surface previewSurface = new Surface(st);
+            if (ownedPreview != null) ownedPreview.release();
+            ownedPreview = previewSurface;
             if (codec != null) codec.release();
             codec = null;
             if (glReader != null) glReader.release();
@@ -848,7 +1115,7 @@ final class CameraController {
             });
             final Surface glSurface = glReader.start(hsSize.getWidth(), hsSize.getHeight());
             if (glSurface == null) {
-                highSpeedFailed("그래픽 처리를 준비하지 못했어요");
+                highSpeedFailed("그래픽 처리를 준비하지 못했어요", true);
                 return;
             }
             final CodecPipe cp = new CodecPipe();
@@ -867,43 +1134,38 @@ final class CameraController {
                     if (hb != null) hb.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (codec == cp && hsActive) highSpeedFailed(w);
+                            if (codec == cp && hsActive) highSpeedFailed(w, false);
                         }
                     });
                 }
             }, why);
             if (encSurface == null) {
                 codec = null;
-                highSpeedFailed(why[0] == null ? "영상 압축기 준비 실패" : why[0]);
+                highSpeedFailed(why[0] == null ? "영상 압축기 준비 실패" : why[0], true);
                 return;
             }
-            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(previewSurface, encSurface), new CameraCaptureSession.StateCallback() {
+            device.createConstrainedHighSpeedCaptureSession(Arrays.asList(previewSurface, encSurface), new SessCb() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
-                    if (!running || device == null) {
+                    if (stale()) {
                         s.close();
                         return;
                     }
                     session = s;
+                    sessionAt = SystemClock.uptimeMillis();
                     startRepeating(previewSurface, encSurface);
-                    final GlReader g = glReader;
-                    final Handler h = bg;
-                    if (h != null) h.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (hsActive && codec == cp && glReader == g && g != null && g.frames < 30)
-                                highSpeedFailed("화면이 오지 않음 (압축 " + cp.encoded + "장, 처리 " + g.frames + "장)");
-                        }
-                    }, 2500);
+                    // 1.4.3: 4 s (was 2.5 s), judged by the frames that really arrived
+                    checkHighSpeedStart(glReader, cp);
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    highSpeedFailed("카메라 준비(세션)를 거절");
+                    if (stale()) return;
+                    highSpeedFailed("카메라 준비(세션)를 거절", true);
                 }
             }, bg);
         } catch (Throwable e) {
-            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")");
+            highSpeedFailed("카메라 준비 중 오류 (" + shortErr(e) + ")", true);
         }
     }
 
@@ -915,9 +1177,11 @@ final class CameraController {
         return act.getSharedPreferences("w2_camera_guard", Context.MODE_PRIVATE);
     }
 
+    /** 1.4.3: only a mark left by an earlier run of the app counts (the app was closed or stuck then) */
     private boolean guardOn() {
         try {
-            return guardPrefs().getBoolean("hs_starting", false);
+            android.content.SharedPreferences p = guardPrefs();
+            return p.getBoolean("hs_starting", false) && p.getInt("hs_pid", -1) != android.os.Process.myPid();
         } catch (Throwable e) {
             return false;
         }
@@ -926,41 +1190,118 @@ final class CameraController {
     private void setGuard(boolean on) {
         hsGuardSet = on;
         try {
-            guardPrefs().edit().putBoolean("hs_starting", on).commit();
+            guardPrefs().edit().putBoolean("hs_starting", on).putInt("hs_pid", android.os.Process.myPid()).commit();
         } catch (Throwable ignored) {
         }
     }
 
     /** 1.3.9: no picture some seconds after the camera was set up: say so on the screen, and try once more */
-    private int noFrameRetries;
+    private int noFrameRetries, hsStallRetries;
+    /** 1.4.3: when the app last got a frame, and when the session now on was set up (uptime ms) */
+    private volatile long lastProgressAt, sessionAt;
 
-    private void watchFrames(final long procAtStart) {
-        final Handler h = bg;
-        if (h == null) return;
-        h.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (!running || bg != h || hsActive) return;
-                if (procTotal > procAtStart) {
+    /**
+     * 1.4.3: looks every 1.5 s, in the fast mode too (before, only once, 5 s after the normal camera
+     * was set up, and never in the fast mode): no frames for a while means the camera stopped
+     * sending; set it up again once, then (fast mode) go to normal speed with the reason.
+     */
+    private final class Watchdog implements Runnable {
+        final int g;
+
+        Watchdog(int g) {
+            this.g = g;
+        }
+
+        @Override
+        public void run() {
+            if (!running || gen != g) return;
+            camThread().postDelayed(this, 1500);
+            if (session == null || opening || closingSession != null) return;
+            long now = SystemClock.uptimeMillis();
+            long since = Math.max(lastProgressAt, sessionAt);
+            if (hsActive && lastProgressAt < sessionAt) return; // starting: checkHighSpeedStart looks
+            long limit = hsActive ? 2000 : 5000;
+            if (now - since < limit) {
+                if (lastProgressAt > sessionAt && now - sessionAt > 10000) {
                     noFrameRetries = 0;
-                    return;
+                    hsStallRetries = 0;
                 }
-                if (noFrameRetries++ < 1) {
-                    fail("카메라 화면이 오지 않아서 다시 켜요");
-                    CameraCaptureSession s = session;
-                    session = null;
-                    curPreview = null;
-                    curReader = null;
-                    try {
-                        if (s != null) s.close();
-                    } catch (Exception ignored) {
-                    }
-                    if (device != null) createSession();
-                } else {
-                    fail("카메라 화면이 오지 않아요. 홈으로 갔다가 다시 들어와 보세요");
-                }
+                return;
             }
-        }, 5000);
+            if (hsActive) {
+                if (hsStallRetries++ < 1) {
+                    logTry(planName() + ": 화면이 멈춰서 다시 켬");
+                    closeSessionThen(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (device != null) createSession();
+                        }
+                    });
+                } else {
+                    hsAllRefusals = false;
+                    hsTry = Math.max(0, hsPlanSize.size() - 1); // no other way: straight to normal
+                    highSpeedFailed("고속 중에 화면이 멈췄어요", false);
+                }
+                return;
+            }
+            if (noFrameRetries++ < 1) {
+                fail("카메라 화면이 오지 않아서 다시 켜요");
+                closeSessionThen(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (device != null) createSession();
+                    }
+                });
+            } else {
+                sessionAt = now + 3_600_000L; // said once; quiet until it is set up again
+                fail("카메라 화면이 오지 않아요. 홈으로 갔다가 다시 들어와 보세요");
+            }
+        }
+    }
+
+    /** 1.4.3: the phone's heat level (0 fine ... 4+ very hot), -1 when the phone doesn't say */
+    static int thermalStatus(Context c) {
+        try {
+            Object pm = c.getSystemService(Context.POWER_SERVICE);
+            Object r = pm.getClass().getMethod("getCurrentThermalStatus").invoke(pm);
+            return r instanceof Integer ? (Integer) r : -1;
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    /** " · 폰이 뜨거워요" when the phone says it is warm enough to slow the camera, else "" */
+    String thermalNote() {
+        long now = SystemClock.uptimeMillis();
+        if (now - thermalAt > 3000) {
+            thermalAt = now;
+            thermalCached = thermalStatus(act);
+        }
+        return thermalCached >= 2 ? " · 폰이 뜨거워요" : "";
+    }
+
+    private long thermalAt;
+    private int thermalCached = -1;
+
+    /** 1.4.3: why the fast mode is asked for but the camera runs at normal speed; null when not so */
+    String normalReason() {
+        if (!wantHighSpeed || hsActive) return null;
+        return hsReason;
+    }
+
+    /** 1.4.3: highest normal frame rate (batting: 30 or 60). Before start(). */
+    void setNormalMaxFps(int f) {
+        normalCap = Math.max(15, Math.min(FPS_MAX, f));
+    }
+
+    /** 1.4.3: use the front camera (before start()). Never the fast mode. */
+    void setFront(boolean f) {
+        front = f;
+    }
+
+    /** the front camera is open: the preview on screen is mirrored, the frames the app reads are not */
+    boolean frontOpen() {
+        return frontOpen;
     }
 
     /** 1.3.9: words for the screen while the fast mode is being set up (null when not) */
@@ -1063,7 +1404,13 @@ final class CameraController {
                 });
                 ps = glReader.start(previewSize.getWidth(), previewSize.getHeight(), st);
             }
-            final Surface previewSurface = ps != null ? ps : new Surface(st);
+            final Surface previewSurface;
+            if (ps != null) previewSurface = ps;
+            else {
+                previewSurface = new Surface(st);
+                if (ownedPreview != null) ownedPreview.release();
+                ownedPreview = previewSurface;
+            }
             if (reader != null) {
                 try {
                     reader.close();
@@ -1095,16 +1442,16 @@ final class CameraController {
             final Surface readerSurface = reader.getSurface();
             List<Surface> outs = new ArrayList<Surface>(Arrays.asList(previewSurface, readerSurface));
             if (recSurface != null) outs.add(recSurface);
-            device.createCaptureSession(outs, new CameraCaptureSession.StateCallback() {
+            device.createCaptureSession(outs, new SessCb() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
-                    if (!running || device == null) {
+                    if (stale()) {
                         s.close();
                         return;
                     }
                     session = s;
+                    sessionAt = SystemClock.uptimeMillis();
                     startRepeating(previewSurface, readerSurface);
-                    watchFrames(procTotal);
                     if (recPendingStart && recorder != null) {
                         recPendingStart = false;
                         try {
@@ -1121,6 +1468,7 @@ final class CameraController {
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
+                    if (stale()) return;
                     if (recSurface != null) {
                         // this phone can't record and analyse at the same time at this size: go on without recording
                         endRecording("이 폰에서는 판정하면서 녹화할 수 없어요");
@@ -1163,7 +1511,7 @@ final class CameraController {
                     hs.setRepeatingBurst(hs.createHighSpeedRequestList(b.build()), null, bg);
                 }
             } catch (Throwable e) {
-                highSpeedFailed("화면 요청을 거절 (" + shortErr(e) + ")");
+                highSpeedFailed("화면 요청을 거절 (" + shortErr(e) + ")", true);
             }
             return;
         }
@@ -1223,7 +1571,7 @@ final class CameraController {
                 fpsRange = pickFps(allFps, FPS_REC);
                 triedFallback = false;
                 if (!prepareRecorder(l.nextRecFile(recIndex))) {
-                    fpsRange = pickFps(allFps, FPS_MAX);
+                    fpsRange = pickFps(allFps, normalCap);
                     return;
                 }
                 recPendingStart = true;
@@ -1246,16 +1594,12 @@ final class CameraController {
     }
 
     private void reconfigure() {
-        CameraCaptureSession s = session;
-        session = null;
-        curPreview = null;
-        if (s != null) {
-            try {
-                s.close();
-            } catch (Exception ignored) {
+        closeSessionThen(new Runnable() {
+            @Override
+            public void run() {
+                if (device != null) createSession();
             }
-        }
-        createSession();
+        });
     }
 
     private boolean prepareRecorder(File f) {
@@ -1351,7 +1695,7 @@ final class CameraController {
 
     private void endRecording(String error) {
         RecListener l = recListener;
-        fpsRange = pickFps(allFps, FPS_MAX);
+        fpsRange = pickFps(allFps, normalCap);
         triedFallback = false;
         if (recorder != null && recording) {
             try {
@@ -1441,6 +1785,7 @@ final class CameraController {
 
     private void countFps(long ts) {
         procTotal++;
+        lastProgressAt = SystemClock.uptimeMillis();
         if (procTotal == 30) reopenTries = 0;
         if (hsGuardSet && hsActive && procTotal == 120) setGuard(false);
         CodecPipe cp0 = codec;
@@ -1479,7 +1824,10 @@ final class CameraController {
             }
             lostPerSec = Math.round(lostWin * 1e9f / dt);
             lostWin = 0;
-            if (hsActive) hsOkNote = planName() + ": 켜짐";
+            if (hsActive) {
+                hsOkNote = planName() + ": 켜짐";
+                hsReason = null;
+            }
             if (!hsActive && wantHighSpeed && hsFailed && hsOkNote == null)
                 hsOkNote = "보통 모드 " + (fpsRange == null || triedFallback ? "기본" : rangeName(fpsRange)) + "fps로 받는 중: 실제 " + Math.round(fps) + "fps";
             fpsWindowStart = ts;
@@ -1563,7 +1911,9 @@ final class CameraController {
         m.postTranslate(vw / 2f, vh / 2f);
         tv.setTransform(m);
 
-        rot = (sensorOrientation - d + extra + 360) % 360;
+        // 1.4.3: the front camera turns the other way; the frames the app reads are not mirrored
+        // (only the preview is), so the pose is worked out unmirrored and the drawing is flipped
+        rot = frontOpen ? (sensorOrientation + d + extra) % 360 : (sensorOrientation - d + extra + 360) % 360;
         dispW = wr * s;
         dispH = hr * s;
         offX = (vw - dispW) / 2f;
