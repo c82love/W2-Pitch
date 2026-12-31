@@ -590,7 +590,29 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         title.setIncludeFontPadding(false);
         title.setGravity(Gravity.CENTER);
         title.setShadowLayer(Ui.dp(10), 0, Ui.dp(2), 0xCC000000);
-        titleRow.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        // 1.4.20: a small share sign at the top right of the title sends the latest version's page (KakaoTalk etc.);
+        // an empty place of the same size on the left keeps the title in the middle
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.TOP);
+        int shareW = Ui.dp(34);
+        head.addView(new View(this), new LinearLayout.LayoutParams(shareW, 1));
+        head.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        android.widget.ImageView shareB = new android.widget.ImageView(this);
+        shareB.setImageDrawable(new Icon(Icon.SHARE, Ui.SUB, 20));
+        shareB.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        shareB.setContentDescription("최신 버전 링크 보내기");
+        shareB.setBackground(Ui.ripple(Ui.round(0x00000000, 0x00000000, 17, 0)));
+        shareB.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareLatest();
+            }
+        });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(shareW, shareW);
+        sp.leftMargin = Ui.dp(2);
+        head.addView(shareB, sp);
+        titleRow.addView(head, new LinearLayout.LayoutParams(-2, -2));
         versionView = Ui.text(this, versionLine(), 11, Ui.SUB, false);
         versionView.setPaintFlags(versionView.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         versionView.setSingleLine(true);
@@ -4805,6 +4827,21 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 });
             }
         }, "w2-zip").start();
+    }
+
+    /** 1.4.20: the latest version's download page, for another phone (KakaoTalk, messages, mail ...) */
+    private void shareLatest() {
+        String url = "https://github.com/c82love/W2-Pitch-Releases/releases/latest";
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT, "W2-Ballpark 최신 버전");
+        i.putExtra(Intent.EXTRA_TEXT, "W2-Ballpark 최신 버전 받기\n" + url
+                + "\n처음 설치할 때는 '출처를 알 수 없는 앱' 설치를 허용해 주세요.");
+        try {
+            startActivity(Intent.createChooser(i, "최신 버전 링크 보내기"));
+        } catch (Exception e) {
+            Toast.makeText(this, "보낼 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void share(List<File> zips) {
