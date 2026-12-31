@@ -16,11 +16,10 @@ import java.io.InputStream;
  * Only drawings over the camera picture; nothing in the judging uses them.
  */
 final class FieldFigure {
-    static final int CATCHER_FRONT = 0, PITCHER_BACK_RIGHT = 1, CATCHER_SIDE_LEFT = 2, CATCHER_SIDE_RIGHT = 3,
-            PITCHER_RIGHT = 4, PITCHER_LEFT = 5, CATCHER_BACK_CLOSE = 6, PITCHER_BACK_LEFT = 7;
-    // the pitcher's back (behind the pitcher and the floor spots) is drawn once its pictures are in assets/field
-    private static final String[] FILES = {"catcher-front", "pitcher-back-right", "catcher-side-left",
-            "catcher-side-right", "pitcher-right-front", "pitcher-left-front", "catcher-back-close", "pitcher-back-left"};
+    static final int CATCHER_FRONT = 0, CATCHER_SIDE_LEFT = 1, CATCHER_SIDE_RIGHT = 2,
+            PITCHER_RIGHT = 3, PITCHER_LEFT = 4, CATCHER_BACK_CLOSE = 5;
+    private static final String[] FILES = {"catcher-front", "catcher-side-left",
+            "catcher-side-right", "pitcher-right-front", "pitcher-left-front", "catcher-back-close"};
     private static final Bitmap[] pics = new Bitmap[FILES.length];
     private static final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final RectF dst = new RectF();
