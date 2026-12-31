@@ -690,10 +690,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 showStats();
             }
         }));
-        ts.add(Ui.tile(this, Icon.REMOTE, "리모컨 연결", "QR 보여주기 · 리모컨", false, new View.OnClickListener() {
+        // 1.4.24: like 보조 카메라: this phone becomes the remote, straight to the list of main phones
+        ts.add(Ui.tile(this, Icon.REMOTE, "리모컨 연결", "이 폰을 리모컨으로", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showRemoteChoice();
+                askViewerAddress(false);
             }
         }));
         ts.add(Ui.tile(this, Icon.TV, "TV로 보기", "폰 화면을 TV에", false, new View.OnClickListener() {
@@ -5219,7 +5220,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             a.setTextIsSelectable(true);
             box.addView(a, Ui.lpTop(-2, -2, 10));
             TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요.\n"
-                    + "· 다른 폰에 W2-Ballpark가 있으면: 그 폰의 리모컨 연결 > 이 폰을 리모컨으로에서 이 폰을 누르세요. 이 폰에 '허용' 창이 뜨면 '허용'을 누르면 돼요. 번호는 필요 없어요.\n"
+                    + "· 다른 폰에 W2-Ballpark가 있으면: 그 폰 홈의 '리모컨 연결'에서 이 폰을 누르세요. 이 폰에 '허용' 창이 뜨면 '허용'을 누르면 돼요. 번호는 필요 없어요.\n"
                     + "· 앱이 없으면: 다른 폰 카메라로 이 QR을 찍으면 인터넷 창에서 열려요(번호 " + remote.code + "가 QR에 들어 있어요). 앱이 있는데 인터넷 창으로 열리면 위쪽 '앱으로 열기'를 누르세요.\n"
                     + "이 폰은 새 경기 시작 > 존 맞추기 > 완료로 판정 화면까지 가 주세요. 그래야 다른 폰에 판정이 나와요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
             box.addView(how, Ui.lpTop(-1, -2, 10));
@@ -5282,7 +5283,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         codeIn.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         codeIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
         codeIn.setText(savedCode.matches("[0-9]{4}") ? savedCode : ""); // 1.4.18: a pairing key is not typed here
-        final TextView status = Ui.text(this, "같은 와이파이에서 " + (asAux ? "판정 폰" : "카메라 폰") + "을 찾는 중이에요…", 13, Ui.YELLOW, false);
+        final TextView status = Ui.text(this, "같은 와이파이에서 " + (asAux ? "판정 폰" : "메인 폰") + "을 찾는 중이에요…", 13, Ui.YELLOW, false);
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
         box.addView(status);
@@ -5292,12 +5293,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         box.addView(Ui.text(this, asAux
                 ? "판정 폰에서 W2-Ballpark를 켜 두면 위에 나와요. 처음 한 번은 폰을 누르면 판정 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요. "
                 + "이 폰은 홈플레이트 왼쪽 옆, 무릎~허리 높이에 가로로 세워 주세요."
-                : "카메라 폰에서 W2-Ballpark를 켜 두면 위에 나와요. 처음 한 번은 폰을 누르면 카메라 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요.",
+                : "메인 폰(투구 판정이나 타격을 하는 폰)에서 W2-Ballpark를 켜 두면 위에 나와요. 처음 한 번은 폰을 누르면 메인 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요.",
                 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
         // 1.4.18: the number and the address only when the list cannot help (an older app on the other phone)
         final LinearLayout manual = Ui.vbox(this);
         manual.addView(codeIn, Ui.lpTop(-1, -2, 4));
-        manual.addView(Ui.text(this, "카메라 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        manual.addView(Ui.text(this, asAux ? "판정 폰 주소" : "메인 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         manual.addView(hostIn, Ui.lpTop(-1, -2, 2));
         manual.setVisibility(View.GONE);
         final Button manualB = Ui.secondary(this, "번호로 직접 연결 (목록에 안 나올 때)", null);
@@ -5313,7 +5314,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         box.addView(manualB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         box.addView(manual, Ui.lpTop(-1, -2, 4));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle(asAux ? "보조 카메라: 판정 폰에 연결" : "다른 폰 화면 보기·리모컨")
+                .setTitle(asAux ? "보조 카메라: 판정 폰에 연결" : "리모컨: 메인 폰에 연결")
                 .setView(tidied(scroll(box, false)))
                 .setPositiveButton("연결", new DialogInterface.OnClickListener() {
                     @Override
@@ -5338,7 +5339,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .create();
         dlg.show();
         PhonePicker.autoId = auto ? prefs.getString("viewerId", null) : null;
-        PhonePicker.run(this, dlg, phones, status, asAux ? "판정 폰" : "카메라 폰", asAux ? "투구 판정" : null,
+        PhonePicker.run(this, dlg, phones, status, asAux ? "판정 폰" : "메인 폰", asAux ? "투구 판정" : null,
                 prefs.getString("viewerId", null), prefs, new PhonePicker.Pick() {
                     @Override
                     public void picked(RemoteServer.Found f, String key) {

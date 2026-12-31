@@ -72,9 +72,11 @@ final class PairUi {
         final Activity a = front;
         if (a == null || a.isFinishing() || open != null || waiting.isEmpty()) return;
         final String[] w = waiting.get(0);
-        String as = w[2].isEmpty() ? "" : " " + w[2] + "(으)로";
+        // 1.4.24: the title says what for (리모컨 / 보조 카메라) and which phone
+        String what = w[2].isEmpty() ? "" : w[2];
+        String as = what.isEmpty() ? "" : " " + what + (what.endsWith("컨") ? "으로" : "로");
         open = new AlertDialog.Builder(a, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle(w[1] + "이(가) 연결하려고 해요")
+                .setTitle((what.isEmpty() ? "연결 요청" : what + " 연결 요청") + " · " + w[1])
                 .setMessage("같은 와이파이의 " + w[1] + "이(가) 이 폰에" + as + " 연결하려고 해요. 허용하면 다음부터는 묻지 않고 바로 연결돼요. 모르는 폰이면 거절하세요.")
                 .setPositiveButton("허용", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {

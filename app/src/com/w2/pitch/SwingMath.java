@@ -69,6 +69,9 @@ final class SwingMath {
         float swingTime = Float.NaN; // start to contact, seconds
         float shoulderRatio = Float.NaN; // shoulder width / torso at start: tells the camera angle
         float peak;                  // hand speed at contact, torso lengths per second
+        // 1.4.24: where the numbers came from, only so the replay can draw them (the numbers are the same)
+        float hipT = Float.NaN, handT = Float.NaN; // when the hips started turning, when the hands got going
+        int pathA = -1, pathB = -1;                // the frames the path angle was measured between
     }
 
     // ------------------------------------------------------------------ small helpers
@@ -413,16 +416,24 @@ final class SwingMath {
             }
         }
         if (hipF >= 0 && handF >= 0) r.lead = s.t[handF] - s.t[hipF];
+        if (hipF >= 0) r.hipT = s.t[hipF];
+        if (handF >= 0) r.handT = s.t[handF];
         // path through contact: the bat tip if it was seen, else the hands
         int a = Math.max(s.start, s.contact - 3);
         float[] bat = pathAngle(s, a, s.contact, true);
         if (bat != null) {
             r.angle = bat[0];
             r.angleFromBat = true;
+            r.pathA = (int) bat[1];
+            r.pathB = (int) bat[2];
         } else {
             // no bat: the hands just through contact (before it they are still coming down from the shoulder)
             float[] hand = pathAngle(s, Math.max(s.start, s.contact - 1), Math.min(s.n() - 1, s.contact + 1), false);
-            if (hand != null) r.angle = hand[0];
+            if (hand != null) {
+                r.angle = hand[0];
+                r.pathA = (int) hand[1];
+                r.pathB = (int) hand[2];
+            }
         }
         // camera angle: how wide the shoulders look against the torso, at the start
         float sw = Math.abs(x(s, s.start, LSH) - x(s, s.start, RSH));
@@ -442,7 +453,7 @@ final class SwingMath {
         float dx = bat ? s.tip[fb][0] - s.tip[fa][0] : handX(s, fb) - handX(s, fa);
         float dy = bat ? s.tip[fb][1] - s.tip[fa][1] : handY(s, fb) - handY(s, fa);
         if (Math.hypot(dx, dy) < 1e-4) return null;
-        return new float[]{(float) Math.toDegrees(Math.atan2(-dy, Math.abs(dx)))};
+        return new float[]{(float) Math.toDegrees(Math.atan2(-dy, Math.abs(dx))), fa, fb};
     }
 
     // ------------------------------------------------------------------ playing two swings together
