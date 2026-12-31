@@ -180,6 +180,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         History.init(this, prefs); // 1.4.14: keep each day's records for 지난 기록
+        FieldFigure.init(this); // 1.4.22: people on the zone screen to place the phone by
         game = Game.load(prefs);
         game.save(prefs);
         cam = prefs.getString("cam", "pitcher");
@@ -1047,6 +1048,18 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     refreshOptions();
                 }
             }));
+            // 1.4.22: only which pitcher picture the zone screen shows behind the catcher
+            cells.add(optCell("투수 던지는 손", new String[]{"오른손", "왼손"}, new Opt() {
+                public int get() {
+                    return prefs.getBoolean("pitch_hand_r", true) ? 0 : 1;
+                }
+
+                public void set(int i) {
+                    prefs.edit().putBoolean("pitch_hand_r", i == 0).apply();
+                    applyPlateGuide();
+                    refreshOptions();
+                }
+            }));
             cells.add(optCell("판정 강도", LEVEL_NAMES, new Opt() {
                 public int get() {
                     return level;
@@ -1464,6 +1477,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "#기본", "",
                 "카메라 위치", "투수 뒤는 투수 뒤 삼각대에서 포수 쪽을, 바닥은 투수와 포수 사이 바닥의 작은 삼각대에서 포수 쪽을 봐요. 존은 자리마다 따로 기억해요.",
                 "카메라 위치 '포수 뒤 (머리 위)'", OVER_SAFETY,
+                "투수 던지는 손", "존 화면의 자리 그림에서 투수 모습만 바꿔요. 판정에는 아무 영향이 없어요.",
+                "자리 그림 (존 화면 '플레이트')", "존 화면에서 '플레이트'를 켜면 홈플레이트와 함께 사람 그림이 반투명으로 나와요. 투수 뒤·바닥은 포수 앞모습, 포수 뒤는 포수 뒷모습(던지는 손 쪽 어깨 너머)과 먼 투수, 옆 보조 카메라는 투수 쪽을 보는 포수 옆모습이에요. 실제 사람이 그림과 비슷하게 겹치면 폰 자리가 맞은 거예요. 오른쪽 '숙임' 막대는 폰이 숙여진 정도이고 초록 칸 안이면 좋아요 (포수 뒤는 5~10° 아래). 판정 계산은 그대로예요.",
                 "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
                 "판정 외치기", "켜면 판정이 나올 때마다 '스트라이크', '볼'을 소리로 말해요. 소리는 음성 탭에서 바꿔요.",
@@ -2943,14 +2958,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         boolean on = prefs.getBoolean("plate_show", true);
         platePill.setBackground(Ui.ripple(on ? Ui.round(Ui.SEL_BG, Ui.SEL, 999, 2) : Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
         platePill.setTextColor(on ? Ui.SEL_TEXT : Ui.SUB);
-        platePill.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (on ? "켬" : "끔"));
+        platePill.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트와 사람 그림, 지금 " + (on ? "켬" : "끔"));
     }
 
     /** the zone screen's home plate drawing: on or off, and for which camera spot */
     private void applyPlateGuide() {
         if (overlay == null) return;
-        overlay.plateCam = prefs.getBoolean("plate_show", true) ? camIndex() : -1;
+        boolean show = prefs.getBoolean("plate_show", true);
+        overlay.plateCam = show && !auxMode ? camIndex() : -1;
         overlay.plateGapM = plateGapCm() / 100f;
+        // 1.4.22: the people drawn with the plate, to place the phone by
+        overlay.figCam = show ? (auxMode ? 3 : camIndex()) : -1;
+        overlay.figRightHand = prefs.getBoolean("pitch_hand_r", true);
+        overlay.figPitcherLeft = prefs.getInt("entry_side", 2) != 3;
+        overlay.figPitchM = pitchDist;
         overlay.invalidate();
     }
 
@@ -5768,9 +5789,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     };
 
-    /** The guide is for the behind-pitcher view and the side camera, on the zone screen. */
+    /** The guide is on the zone screen for every camera spot (1.4.22: also the floor and behind the catcher). */
     private boolean guideWanted() {
-        return screen == SCR_ZONE && calStep == 0 && ("pitcher".equals(cam) || auxMode);
+        return screen == SCR_ZONE && calStep == 0;
     }
 
     private void updateGuideSensor() {
@@ -5792,6 +5813,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         guideListening = false;
         tiltDeg = Float.NaN;
         if (overlay != null) {
+            overlay.tiltNow = Float.NaN;
             overlay.guideY = Float.NaN;
             overlay.guideSide = false;
         }
@@ -5805,9 +5827,17 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             guideText.setVisibility(View.GONE);
             overlay.guideY = Float.NaN;
             overlay.guideSide = false;
+            overlay.tiltNow = Float.NaN;
             overlay.invalidate();
             return;
         }
+        if (!auxMode && !"pitcher".equals(cam)) {
+            refreshGuideOther();
+            return;
+        }
+        overlay.tiltLo = -4;
+        overlay.tiltHi = 4;
+        overlay.tiltNow = tiltDeg;
         PointF cb = camera.fieldToBuf(0.5f, 0.5f);
         PointF cv = camera.toView(cb.x, cb.y);
         overlay.guideY = cv.y;
@@ -5837,6 +5867,47 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         }
         if (!auxMode && !ok) msg += " (투수 몸에 가리면 투수 옆으로 조금 비켜서)";
+        guideText.setText(msg);
+        guideText.setTextColor(ok ? Ui.GREEN : Ui.YELLOW);
+        guideText.setVisibility(View.VISIBLE);
+        overlay.invalidate();
+    }
+
+    /**
+     * 1.4.22: the floor and behind-the-catcher spots. No level line there: behind the catcher the
+     * phone looks down 5~10 degrees over the catcher's throwing-arm shoulder, and the floor phone
+     * only has to see the catcher like the drawing.
+     */
+    private void refreshGuideOther() {
+        overlay.guideY = Float.NaN;
+        overlay.guideSide = false;
+        boolean over = CAM_OVER.equals(cam);
+        int t = Float.isNaN(tiltDeg) ? 0 : Math.round(tiltDeg);
+        RectF z = zoneOnView();
+        float vh = overlay.getHeight() > 0 ? overlay.getHeight() : 1;
+        String msg;
+        boolean ok = false;
+        if (over) {
+            overlay.tiltLo = 5;
+            overlay.tiltHi = 10;
+            overlay.tiltNow = tiltDeg;
+            if (t < 5) msg = "폰을 아래로 조금 더 숙여 주세요 (5~10°, 지금 " + t + "°)";
+            else if (t > 10) msg = "폰이 너무 숙여졌어요 (5~10°, 지금 " + t + "°)";
+            else if (z == null) msg = "존을 먼저 그려 주세요";
+            else if (z.bottom / vh < 0.5f) msg = "플레이트가 화면 아래쪽 3분의 1쯤 오게 폰을 조금 더 숙이거나 내려 주세요";
+            else if (z.top / vh > 0.85f) msg = "플레이트가 너무 아래예요. 폰을 조금 들어 주세요";
+            else {
+                ok = true;
+                msg = "자리 좋아요 · 숙임 " + t + "°. 투수가 화면 위에 다 보이는지 봐 주세요";
+            }
+        } else {
+            overlay.tiltNow = Float.NaN;
+            if (z == null) msg = "존을 먼저 그려 주세요";
+            else {
+                ok = true;
+                msg = "포수가 그림과 비슷하게 보이면 자리 좋아요";
+            }
+        }
         guideText.setText(msg);
         guideText.setTextColor(ok ? Ui.GREEN : Ui.YELLOW);
         guideText.setVisibility(View.VISIBLE);
