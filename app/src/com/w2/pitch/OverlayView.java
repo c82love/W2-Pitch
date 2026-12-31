@@ -82,6 +82,19 @@ final class OverlayView extends View {
     int plateCam = -1;
     /** 1.3.4: how high the zone's bottom is over the floor (m), which makes the gap to the plate */
     float plateGapM = 0.4f;
+    /**
+     * 1.4.22 people to place the phone by (원님's pictures, see FieldFigure): -1 off, else the spot
+     * (0 behind the pitcher, 1 on the floor, 2 behind the catcher, 3 the side camera)
+     */
+    int figCam = -1;
+    /** the pitcher throws right-handed (behind the catcher) */
+    boolean figRightHand = true;
+    /** side camera: the pitcher is on the left of the picture */
+    boolean figPitcherLeft = true;
+    /** pitching distance (m), for the pitcher's size behind the catcher */
+    float figPitchM = 4.5f;
+    /** the phone's tilt down (degrees) and the good range, or NaN for no bar */
+    float tiltNow = Float.NaN, tiltLo, tiltHi;
     /** Glove height check: 0 off, 1 picture locked (taking shots), 2 moving the yellow line on a still picture. */
     int calMode;
     float calLineY = Float.NaN;
@@ -254,8 +267,10 @@ final class OverlayView extends View {
     protected void onDraw(Canvas c) {
         drawGate(c);
         RectF z = host.zoneOnView();
+        if (mode == MODE_ZONE && calMode == 0 && figCam >= 0) drawFigures(c, z);
         if (z != null) drawZone(c, z);
         if (mode == MODE_ZONE && calMode == 0) drawGuide(c);
+        if (mode == MODE_ZONE && calMode == 0 && !Float.isNaN(tiltNow)) drawTilt(c);
         if (mode == MODE_ZONE && calMode == 0 && plateCam >= 0 && z != null) drawPlate(c, z);
         float[] cl = mode == MODE_ZONE || calMode != 0 ? host.calLinesOnView() : null;
         if (cl != null && z != null) drawCalLines(c, z, cl);
@@ -305,6 +320,113 @@ final class OverlayView extends View {
         txt.setColor(color);
         c.drawText(s, x, y, txt);
         txt.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** the plain camera seen from each spot: height over the floor and distance to the plate's front edge (m), as drawPlate */
+    private static float[] spotModel(int cam) {
+        if (cam == 0) return new float[]{1.2f, 12f};
+        if (cam == 2) return new float[]{1.6f, 1.1f};
+        return new float[]{0.15f, 2.0f};
+    }
+
+    /**
+     * 1.4.22: the people as each spot should see them, placed from the zone like the plate drawing
+     * (through the same plain camera), so they line up with real people when the phone is in the right place.
+     */
+    private void drawFigures(Canvas c, RectF z) {
+        int w = getWidth(), h = getHeight();
+        if (w < 10 || h < 10) return;
+        if (figCam == 3) {
+            int k = figPitcherLeft ? FieldFigure.CATCHER_SIDE_LEFT : FieldFigure.CATCHER_SIDE_RIGHT;
+            if (z != null && z.width() > Ui.dp(8)) {
+                float pxPerM = z.width() / 0.432f;
+                float fh = Math.min(1.1f * pxPerM, h * 0.6f);
+                float foot = Math.min(h - Ui.dp(8), z.bottom + Math.max(0f, plateGapM) * pxPerM);
+                float half = FieldFigure.widthAt(k, fh) / 2;
+                float cx = figPitcherLeft ? z.right + 0.2f * pxPerM + half * 0.6f : z.left - 0.2f * pxPerM - half * 0.6f;
+                FieldFigure.draw(c, k, cx, foot, fh);
+            } else {
+                FieldFigure.draw(c, k, w * (figPitcherLeft ? 0.62f : 0.38f), h * 0.72f, h * 0.24f);
+            }
+            return;
+        }
+        if (figCam == 2) {
+            // the catcher's back at the bottom left (the phone looks over his throwing-arm shoulder)
+            int kb = FieldFigure.CATCHER_BACK_CLOSE;
+            float bw = Math.min(w * 0.8f, h * 0.45f / FieldFigure.aspect(kb));
+            FieldFigure.drawCorner(c, kb, 0, h, bw);
+        }
+        float[] m = spotModel(figCam);
+        float camH = m[0], dZone = m[1];
+        if (z == null || z.width() < Ui.dp(8)) {
+            // no zone yet: where they sit when the phone is in the usual place
+            if (figCam == 2) FieldFigure.draw(c, figRightHand ? FieldFigure.PITCHER_RIGHT : FieldFigure.PITCHER_LEFT, w * 0.5f, h * 0.43f, h * 0.23f);
+            else {
+                FieldFigure.draw(c, FieldFigure.CATCHER_FRONT, w * 0.5f, h * 0.66f, h * 0.22f);
+                if (figCam == 0) pitcherBack(c, w * 0.5f, h * 0.98f, h * 0.55f);
+            }
+            return;
+        }
+        float pxPerM = z.width() / 0.432f;
+        float front = z.bottom + Math.max(0f, plateGapM) * pxPerM;
+        float horizon = front - camH * pxPerM;
+        float cx = z.centerX();
+        if (figCam == 2) {
+            float d = dZone + Math.max(1f, figPitchM) + 0.3f, k = dZone / d;
+            float foot = horizon + camH * pxPerM * k;
+            float fh = 1.6f * pxPerM * k;
+            FieldFigure.draw(c, figRightHand ? FieldFigure.PITCHER_RIGHT : FieldFigure.PITCHER_LEFT, cx, foot, fh);
+        } else {
+            // the catcher crouched behind the plate's point (about 0.7 m behind its front edge), 1.1 m tall
+            float d = dZone + 0.7f, k = dZone / d;
+            float foot = horizon + camH * pxPerM * k;
+            float fh = 1.1f * pxPerM * k;
+            if (fh > h * 0.8f) fh = h * 0.8f;
+            FieldFigure.draw(c, FieldFigure.CATCHER_FRONT, cx, foot, fh);
+            // behind the pitcher: his back in front, beside the line to the plate (the floor phone is past him)
+            if (figCam != 0) return;
+            float dp = Math.max(1.5f, dZone - Math.max(1f, figPitchM) - 0.3f), kp = dZone / dp;
+            pitcherBack(c, cx - 0.35f * pxPerM * kp, horizon + camH * pxPerM * kp, 1.6f * pxPerM * kp);
+        }
+    }
+
+    /** the pitcher from behind, if its picture is there yet (kept to the picture's bottom) */
+    private void pitcherBack(Canvas c, float cx, float foot, float fh) {
+        int k = figRightHand ? FieldFigure.PITCHER_BACK_RIGHT : FieldFigure.PITCHER_BACK_LEFT;
+        if (!FieldFigure.has(k)) return;
+        float maxFoot = getHeight() * 1.0f;
+        if (foot > maxFoot) foot = maxFoot;
+        FieldFigure.draw(c, k, cx, foot, Math.min(fh, getHeight() * 0.7f));
+    }
+
+    /** the phone's tilt on a short bar at the right edge, with the good range in green */
+    private void drawTilt(Canvas c) {
+        int w = getWidth(), h = getHeight();
+        float x0 = w - Ui.dp(22), y0 = h * 0.30f, y1 = h * 0.62f, bw = Ui.dp(10);
+        tmp.set(x0, y0, x0 + bw, y1);
+        fill.setColor(0x99000000);
+        c.drawRoundRect(tmp, bw / 2, bw / 2, fill);
+        float span = 30f;
+        float lo = y0 + (Math.max(-15f, tiltLo) + 15f) / span * (y1 - y0);
+        float hi = y0 + (Math.min(15f, tiltHi) + 15f) / span * (y1 - y0);
+        tmp.set(x0 + Ui.dp(2), lo, x0 + bw - Ui.dp(2), hi);
+        fill.setColor(0xAA3DDC84);
+        c.drawRect(tmp, fill);
+        float t = Math.max(-15f, Math.min(15f, tiltNow));
+        float y = y0 + (t + 15f) / span * (y1 - y0);
+        boolean ok = tiltNow >= tiltLo && tiltNow <= tiltHi;
+        fill.setColor(ok ? Ui.GREEN : Ui.YELLOW);
+        android.graphics.Path p = new android.graphics.Path();
+        p.moveTo(x0 - Ui.dp(10), y - Ui.dp(7));
+        p.lineTo(x0 - Ui.dp(10), y + Ui.dp(7));
+        p.lineTo(x0 - Ui.dp(1), y);
+        p.close();
+        c.drawPath(p, fill);
+        txt.setTextAlign(Paint.Align.CENTER);
+        txt.setTypeface(Typeface.DEFAULT);
+        txt.setTextSize(Ui.dp(11));
+        txt.setColor(0xFFE8EDF3);
+        c.drawText("숙임", x0 + bw / 2, y1 + Ui.dp(14), txt);
     }
 
     /** The camera's level line (and for the side camera where the plate goes), to help place the phone. */
