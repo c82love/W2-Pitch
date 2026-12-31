@@ -598,7 +598,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         int shareW = Ui.dp(34);
         head.addView(new View(this), new LinearLayout.LayoutParams(shareW, 1));
         head.addView(title, new LinearLayout.LayoutParams(-2, -2));
-        android.widget.ImageView shareB = new android.widget.ImageView(this);
+        final android.widget.ImageView shareB = new android.widget.ImageView(this);
         shareB.setImageDrawable(new Icon(Icon.SHARE, Ui.SUB, 20));
         shareB.setScaleType(android.widget.ImageView.ScaleType.CENTER);
         shareB.setContentDescription("최신 버전 링크 보내기");
@@ -794,9 +794,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             top.setOrientation(LinearLayout.HORIZONTAL);
             top.setGravity(Gravity.BOTTOM);
             title.setGravity(Gravity.START | Gravity.BOTTOM);
-            titleRow.removeView(title);
             titleRow.removeView(versionView);
+            // 1.4.21: the title and its share sign come out of their centred row (1.4.20 moved only the title,
+            // which was still in that row, so the home screen stopped when lying down)
+            head.removeView(title);
+            head.removeView(shareB);
             top.addView(title, new LinearLayout.LayoutParams(-2, -2));
+            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(Ui.dp(34), Ui.dp(34));
+            sl.gravity = Gravity.TOP;
+            sl.leftMargin = Ui.dp(2);
+            top.addView(shareB, sl);
             versionView.setPadding(Ui.dp(10), 0, Ui.dp(8), Ui.dp(4));
             top.addView(versionView, new LinearLayout.LayoutParams(-2, -2));
             top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
