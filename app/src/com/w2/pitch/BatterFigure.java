@@ -32,11 +32,21 @@ final class BatterFigure {
         return fy + y * h;
     }
 
-    /**
-     * @param toCatcher +1 when the catcher is to the right on the picture, -1 when to the left
-     * @param front     true when the camera sees the batter's chest (false: his back)
-     */
+    /** 1.4.19: which way the camera sees the batter */
+    static final int VIEW_FRONT = 0, VIEW_BACK = 1, VIEW_SIDE = 2, VIEW_DIAG = 3;
+
+    /** the old call: front = chest seen, else back; handedness from the side the hands go */
     static void draw(Canvas c, float centerX, float floorY, float height, int toCatcher, boolean front, int alpha) {
+        draw(c, centerX, floorY, height, toCatcher, front ? VIEW_FRONT : VIEW_BACK, true, alpha);
+    }
+
+    /**
+     * @param toCatcher +1 when the hands (catcher side) are to the right on the picture, -1 when to the left;
+     *                  the face looks the other way. For the side view this is where the chest and face do NOT point.
+     * @param view      VIEW_FRONT (chest seen), VIEW_BACK, VIEW_SIDE (seen along the pitch line), VIEW_DIAG (swing practice)
+     * @param rhb       right-handed batter
+     */
+    static void draw(Canvas c, float centerX, float floorY, float height, int toCatcher, int view, boolean rhb, int alpha) {
         cx = centerX;
         fy = floorY;
         h = height;
@@ -46,15 +56,17 @@ final class BatterFigure {
         // shadow on the floor
         fill.setColor(alpha / 2 << 24);
         c.drawOval(Math.min(X(-0.30f), X(0.28f)), Y(-0.022f), Math.max(X(-0.30f), X(0.28f)), Y(0.022f), fill);
-        // 1.4.16: the user's own batter pictures (uniform folds kept), when chosen and loaded
-        // 1.4.18: both pictures show the batter's back, so where the camera sees the chest (front) the plain
-        // figure is used; the back picture only where the camera really sees the back
-        int pic = style == STYLE_AUTO ? (front ? -1 : 1) : style == STYLE_SIDE ? 0 : style == STYLE_BACK ? 1 : -1;
-        if (pic >= 0 && pics[pic] != null) {
-            picture(c, pic, alpha);
-            return;
+        // 1.4.19: 원님's own guide pictures, one for each view and hand (uniform folds kept)
+        int v = viewFor(view);
+        if (v >= 0) {
+            int k = v == VIEW_SIDE ? (dir < 0 ? 4 : 5) : v * 2 + (rhb ? 0 : 1);
+            if (pics[k] != null) {
+                picture(c, k, alpha);
+                return;
+            }
         }
         int save = c.saveLayerAlpha(null, alpha);
+        boolean front = v != VIEW_BACK;
         // pass 1: the whole person a little bigger in a light colour = one outline around him
         grow = 0.011f;
         person(c, front, 0xFFF2F5F8, 0xFFF2F5F8, 0xFFF2F5F8, 0xFFF2F5F8, 0xFFF2F5F8);
@@ -64,28 +76,45 @@ final class BatterFigure {
         c.restoreToCount(save);
     }
 
-    // ---------------------------------------------------------------- 1.4.16: picture batters
+    /** the view actually drawn for a screen's own view: the screen's when 자동, the chosen one otherwise, -1 for the plain figure */
+    static int viewFor(int screenView) {
+        if (style == STYLE_DRAWN) return -1;
+        return style == STYLE_AUTO ? screenView : style - 1;
+    }
 
-    /** prefs key and the choices: 0 auto (side picture when the chest is seen, back picture when his back is), 1 side, 2 back, 3 the drawn figure */
-    static final String PREF = "batter_fig";
-    static final int STYLE_AUTO = 0, STYLE_SIDE = 1, STYLE_BACK = 2, STYLE_DRAWN = 3;
-    static final String[] NAMES = {"자동", "옆모습", "뒷모습", "단순 그림"};
+    // ---------------------------------------------------------------- 1.4.19: 원님's guide pictures
+
+    /** prefs key and the choices: 0 auto (by the screen), 1 front, 2 back, 3 side, 4 diagonal, 5 the plain drawn figure */
+    static final String PREF = "batter_fig2";
+    static final int STYLE_AUTO = 0, STYLE_DRAWN = 5;
+    static final String[] NAMES = {"자동", "앞", "뒤", "옆", "대각", "단순"};
     static int style = STYLE_AUTO;
-    private static final String[] FILES = {"batter/side.png", "batter/back.png"};
-    /** per picture: middle of the feet (x), top of the head (y), bottom of the feet (y), in picture pixels; 1.4.17: both are drawn
-     *  like the drawn figure for dir +1 (hands at the back shoulder on the right = catcher side, face toward the pitcher on the left) */
-    private static final float[][] META = {{213.1f, 151.4f, 851.4f}, {183.2f, 88.7f, 788.7f}};
-    private static final Bitmap[] pics = new Bitmap[2];
+    /** index = view * 2 + (right-handed ? 0 : 1); the side pair is by facing instead: 4 faces right, 5 faces left */
+    private static final String[] FILES = {"right-front", "left-front", "right-back", "left-back", "right-side", "left-side", "diagonal-1", "diagonal-2"};
+    /** per picture: middle of the feet (x), top of the helmet (y), bottom of the feet (y), in picture pixels */
+    private static final float[][] META = {
+            {241.5f, 162.8f, 1050.0f}, {227.2f, 152.2f, 1014.8f},
+            {219.4f, 167.2f, 1033.5f}, {245.6f, 140.2f, 1004.2f},
+            {222.4f, 123.8f, 1005.8f}, {200.6f, 148.5f, 1021.5f},
+            {207.8f, 166.5f, 1062.8f}, {210.8f, 143.2f, 1041.0f}};
+    /** per picture: where its hands (catcher side) are, +1 right / -1 left; the side ones face away from that */
+    private static final int[] NATIVE = {-1, 1, 1, -1, -1, 1, -1, 1};
+    private static final Bitmap[] pics = new Bitmap[FILES.length];
     private static final Paint picPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final Matrix mx = new Matrix();
 
     /** reads the chosen style and loads the pictures once (missing pictures fall back to the drawn figure) */
     static void init(Context ctx, android.content.SharedPreferences prefs) {
+        if (!prefs.contains(PREF)) {
+            // 1.4.16-1.4.18 kept 0 auto, 1 side, 2 back, 3 plain; only the plain choice carries over
+            int old = prefs.getInt("batter_fig", 0);
+            prefs.edit().putInt(PREF, old == 3 ? STYLE_DRAWN : STYLE_AUTO).apply();
+        }
         style = prefs.getInt(PREF, STYLE_AUTO);
         if (style < 0 || style > STYLE_DRAWN) style = STYLE_AUTO;
         for (int i = 0; i < pics.length; i++) {
             if (pics[i] != null) continue;
-            try (InputStream in = ctx.getAssets().open(FILES[i])) {
+            try (InputStream in = ctx.getAssets().open("batter/guide/" + FILES[i] + ".webp")) {
                 pics[i] = BitmapFactory.decodeStream(in);
             } catch (Throwable t) {
                 pics[i] = null;
@@ -98,10 +127,9 @@ final class BatterFigure {
         float[] m = META[k];
         float s = h / (m[2] - m[1]);
         mx.reset();
-        // 1.4.17: the pictures already face the way the drawn figure does for dir +1; mirror them only for dir -1
-        // (1.4.16 had this the wrong way round, so the batter faced away from the pitcher)
         mx.postTranslate(-m[0], -m[2]);
-        mx.postScale(dir > 0 ? s : -s, s);
+        // mirrored only when the picture's hands are on the other side from where this screen wants them
+        mx.postScale(NATIVE[k] == dir ? s : -s, s);
         mx.postTranslate(cx, fy);
         picPaint.setAlpha(alpha);
         c.drawBitmap(b, mx, picPaint);

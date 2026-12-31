@@ -1557,8 +1557,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
             // he looks from the front diagonal: the near (pitcher side) half bigger and lower,
             // the far (catcher side) half smaller, chest toward the plate.
             int sv = c.save();
-            c.concat(g.turn());
-            BatterFigure.draw(c, g.cx, g.floorY, VIEW_KID_H * g.pxPerM, g.dir, true, 130);
+            // 1.4.19: 원님's diagonal picture is already drawn from this angle, so it is not turned again
+            if (BatterFigure.viewFor(BatterFigure.VIEW_DIAG) != BatterFigure.VIEW_DIAG) c.concat(g.turn());
+            BatterFigure.draw(c, g.cx, g.floorY, VIEW_KID_H * g.pxPerM, g.dir, BatterFigure.VIEW_DIAG, rhb, 130);
             c.restoreToCount(sv);
             // (drawn after the person: the plate is nearer the phone than his feet)
             // home plate on the floor beside the batter's feet, as it looks from the front diagonal
