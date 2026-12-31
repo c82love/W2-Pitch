@@ -31,6 +31,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.view.ViewGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -1806,11 +1807,13 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (onVid) {
             // 1.4.7: the swing on its own camera pictures, the skeleton on top
             OwnVidBox ob = new OwnVidBox(s, s, Ui.TEXT);
+            ob.sv.guides = true;
             ownBoxes.add(ob);
             views.add(ob.sv);
             box.addView(ob, new FrameLayout.LayoutParams(-1, -1));
         } else {
             SwingView sv = new SwingView();
+            sv.guides = true;
             sv.add(s, s.ref ? Ui.GREEN : Ui.TEXT, true);
             views.add(sv);
             box.addView(sv, new FrameLayout.LayoutParams(-1, -1));
@@ -1819,17 +1822,22 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
         left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
-        left.addView(Ui.text(this, "파랑: 배트 끝(준비) · 노랑: 맞는 구간 · 빨강: 마무리 · 초록: 손 · 노란 점선: 처음 머리 자리", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
+        // 1.4.24: standing up, the picture is as big as it can be with the results still under it on one screen;
+        // from '보기' down it scrolls
+        final boolean tall = !land();
+        LinearLayout res = tall ? left : null;
         LinearLayout right = Ui.vbox(this);
+        LinearLayout resTo = tall ? res : right;
         if (s.drill != null) {
             LinearLayout dp0 = panel();
             TextView dt = Ui.text(this, s.drill, 15, s.drill.contains("딱 맞았어요") ? Ui.GREEN : Ui.YELLOW, true);
             dp0.addView(dt);
-            right.addView(dp0, Ui.lpTop(-1, -2, 0));
-            right.addView(metrics(s, true), Ui.lpTop(-1, -2, 6));
+            resTo.addView(dp0, Ui.lpTop(-1, -2, tall ? 6 : 0));
+            resTo.addView(metrics(s, true), Ui.lpTop(-1, -2, 6));
         } else {
-            right.addView(metrics(s, true));
+            resTo.addView(metrics(s, true), tall ? Ui.lpTop(-1, -2, 6) : new LinearLayout.LayoutParams(-1, -2));
         }
         if (hasVid(s)) {
             LinearLayout vo = panel();
@@ -1856,8 +1864,32 @@ public class SwingActivity extends Activity implements CameraController.Listener
         r.addView(star, Ui.weight(1, 0));
         r.addView(cmp, Ui.weight(1, 6));
         if (!s.ref) right.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        if (tall) {
+            right.addView(Ui.longButton(this, "다시 스윙하기", false, v -> show(S_CAM)), Ui.lpTop(-1, -2, 8));
+            return frame("느린 다시보기", tallScroll(left, right), new View(this), false);
+        }
         right.addView(main(Ui.longButton(this, "다시 스윙하기", false, v -> show(S_CAM))), Ui.lpTop(-1, -2, 8));
         return frame("느린 다시보기", left, right, true);
+    }
+
+    /** 1.4.24: top fills exactly one screen (its picture takes what is left), rest comes under it by scrolling */
+    private View tallScroll(final LinearLayout top, LinearLayout rest) {
+        final ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        LinearLayout col = Ui.vbox(this);
+        col.addView(top, new LinearLayout.LayoutParams(-1, Ui.dp(400)));
+        col.addView(rest, Ui.lpTop(-1, -2, 6));
+        sv.addView(col);
+        sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int h = b - t;
+            ViewGroup.LayoutParams lp = top.getLayoutParams();
+            if (h > 0 && lp.height != h) {
+                lp.height = h;
+                top.setLayoutParams(lp);
+            }
+        });
+        Ui.keepScroll(sv, "sw" + screen + "T");
+        return sv;
     }
 
     private static SwingMath.Swing copyOf(SwingMath.Swing s) {
@@ -3184,6 +3216,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         /** 1.4.0: drawn over the original video (points in video-height units, put at vox + x * vk), at the shown picture's time */
         boolean vid;
         float vox, voy, vk = 1, vidT = Float.NaN;
+        /** 1.4.24: draw what each result is compared with (head band, hips/hands timing, flat-path fan) */
+        boolean guides;
+        private SwingMath.Result gm;
+        private SwingMath.Swing gmOf;
 
         SwingView() {
             super(SwingActivity.this);
@@ -3229,6 +3265,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     drawOne(c, s, colors.get(i), trails.get(i), ts, fr[0], fr[1], ox, oy, scale / fr[2], scale, flipped(s), sw.size() > 1 && i > 0);
                 }
             }
+            if (guides) guideTiming(c, sw.get(0), now);
             // where we are in the swing
             p.setStyle(Paint.Style.FILL);
             p.setTextSize(Ui.dp(12));
@@ -3237,6 +3274,162 @@ public class SwingActivity extends Activity implements CameraController.Listener
             String phase = now < m.t[m.start] ? "준비" : now < m.t[m.contact] - 0.02f ? "스윙" : Math.abs(rel) <= 0.04f ? "맞는 순간" : "마무리";
             p.setColor(Math.abs(rel) <= 0.04f ? Ui.YELLOW : Ui.SUB2);
             c.drawText(phase, W - Ui.dp(8), Ui.dp(20), p);
+        }
+
+        private SwingMath.Result gres(SwingMath.Swing s) {
+            if (gm == null || gmOf != s) {
+                gm = SwingMath.measure(s);
+                gmOf = s;
+            }
+            return gm;
+        }
+
+        private int gradeColor(String t) {
+            return "ok".equals(t) ? Ui.GREEN : "warn".equals(t) ? Ui.YELLOW : "bad".equals(t) ? Ui.RED : Ui.SUB;
+        }
+
+        private void label(Canvas c, String t, float x, float y, int color) {
+            p.setStyle(Paint.Style.FILL);
+            p.setTextSize(Ui.dp(11));
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            float tw = p.measureText(t);
+            x = Math.max(tw / 2 + Ui.dp(4), Math.min(getWidth() - tw / 2 - Ui.dp(4), x));
+            p.setColor(0xB0000000);
+            c.drawRoundRect(x - tw / 2 - Ui.dp(4), y - Ui.dp(12), x + tw / 2 + Ui.dp(4), y + Ui.dp(4), Ui.dp(4), Ui.dp(4), p);
+            p.setColor(color);
+            c.drawText(t, x, y, p);
+            p.setFakeBoldText(false);
+        }
+
+        /**
+         * 1.4.24: the head's good range (5 cm each side of where it started) and how far it has gone so far,
+         * and the flat-path fan (12 degrees up and down) with the measured path through contact.
+         * Ld = one torso length in point units (= 48 cm).
+         */
+        private void guideShapes(Canvas c, SwingMath.Swing s, float ts, ToScreen mp, float Ld, float unit) {
+            SwingMath.Result g = gres(s);
+            if (Ld <= 0 || s.start < 0 || s.contact <= s.start) return;
+            float cm = Ld / SwingMath.TORSO_CM;
+            // head
+            float hx0 = SwingMath.x(s, s.start, SwingMath.NOSE), hy0 = SwingMath.y(s, s.start, SwingMath.NOSE);
+            if (!Float.isNaN(hx0)) {
+                float Y = mp.y(hy0), top = Y - 0.55f * unit, bot = Y + 0.55f * unit;
+                float a = mp.x(hx0 - 5 * cm), b = mp.x(hx0 + 5 * cm);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0x2E3DDC84);
+                c.drawRect(Math.min(a, b), top, Math.max(a, b), bot, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Ui.dp(1.5f));
+                p.setPathEffect(new DashPathEffect(new float[]{Ui.dp(3), Ui.dp(3)}, 0));
+                p.setColor(0xAAFFC93C);
+                for (int sg = -1; sg <= 1; sg += 2) {
+                    float xx = mp.x(hx0 + sg * 9 * cm);
+                    c.drawLine(xx, top, xx, bot, p);
+                }
+                p.setPathEffect(null);
+                if (ts >= s.t[s.start]) {
+                    // furthest so far (up to contact): the same number the result shows at contact
+                    float best = 0, bx = hx0;
+                    for (int f = s.start; f <= s.contact && f < s.n() && s.t[f] <= ts; f++) {
+                        float h = SwingMath.x(s, f, SwingMath.NOSE);
+                        if (!Float.isNaN(h) && Math.abs(h - hx0) > best) {
+                            best = Math.abs(h - hx0);
+                            bx = h;
+                        }
+                    }
+                    int v = Math.round(best / cm);
+                    int col = v <= 5 ? Ui.GREEN : v <= 9 ? Ui.YELLOW : Ui.RED;
+                    float ay = top - Ui.dp(4), x0 = mp.x(hx0), x1 = mp.x(bx);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(Ui.dp(3));
+                    p.setColor(col);
+                    c.drawLine(x0, ay, x1, ay, p);
+                    c.drawLine(x0, ay - Ui.dp(5), x0, ay + Ui.dp(5), p);
+                    c.drawLine(x1, ay - Ui.dp(5), x1, ay + Ui.dp(5), p);
+                    label(c, "머리 " + v + "cm", (x0 + x1) / 2, ay - Ui.dp(8), col);
+                }
+            }
+            // bat path through contact
+            if (g.pathA >= 0 && g.pathB > g.pathA && g.pathB < s.n() && !Float.isNaN(g.angle) && ts >= s.t[g.pathB]) {
+                boolean bat = g.angleFromBat;
+                float ax = bat ? s.tip[g.pathA][0] : SwingMath.handX(s, g.pathA), ay = bat ? s.tip[g.pathA][1] : SwingMath.handY(s, g.pathA);
+                float bx = bat ? s.tip[g.pathB][0] : SwingMath.handX(s, g.pathB);
+                if (!Float.isNaN(ax) && !Float.isNaN(bx)) {
+                    float X = mp.x(ax), Y = mp.y(ay);
+                    float dir = mp.x(bx) >= X ? 1 : -1;
+                    float len = 1.3f * unit;
+                    double t12 = Math.toRadians(12);
+                    path.reset();
+                    path.moveTo(X, Y);
+                    path.lineTo(X + dir * len * (float) Math.cos(t12), Y - len * (float) Math.sin(t12));
+                    path.lineTo(X + dir * len * (float) Math.cos(t12), Y + len * (float) Math.sin(t12));
+                    path.close();
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(0x333DDC84);
+                    c.drawPath(path, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(Ui.dp(1.5f));
+                    p.setColor(0xCCFFFFFF);
+                    p.setPathEffect(new DashPathEffect(new float[]{Ui.dp(4), Ui.dp(4)}, 0));
+                    c.drawLine(X, Y, X + dir * len, Y, p);
+                    p.setPathEffect(null);
+                    double ang = Math.toRadians(g.angle);
+                    int col = gradeColor(SwingActivity.gradePath(g)[0]);
+                    float ex = X + dir * len * (float) Math.cos(ang), ey = Y - len * (float) Math.sin(ang);
+                    p.setStrokeWidth(Ui.dp(3.5f));
+                    p.setColor(col);
+                    c.drawLine(X, Y, ex, ey, p);
+                    String deg = (g.angle > 0 ? "+" : "") + Math.round(g.angle) + "°";
+                    label(c, (bat ? "배트 " : "손 ") + deg, ex, ey - Ui.dp(8), col);
+                }
+            }
+        }
+
+        /** 1.4.24: a strip at the bottom: when the hips started turning and when the hands got going, with the play head */
+        private void guideTiming(Canvas c, SwingMath.Swing s, float now) {
+            SwingMath.Result g = gres(s);
+            if (s.start < 0 || s.contact <= s.start || s.contact >= s.n()) return;
+            float W = getWidth(), H = getHeight();
+            float t0 = s.t[s.start] - 0.15f, t1 = s.t[s.contact] + 0.05f;
+            if (!Float.isNaN(g.hipT)) t0 = Math.min(t0, g.hipT - 0.05f);
+            float L = Ui.dp(14), R = W - Ui.dp(14), y = H - Ui.dp(14);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x99000000);
+            c.drawRoundRect(Ui.dp(4), y - Ui.dp(34), W - Ui.dp(4), y + Ui.dp(10), Ui.dp(6), Ui.dp(6), p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Ui.dp(2));
+            p.setColor(Ui.SUB);
+            c.drawLine(L, y, R, y, p);
+            float k = (R - L) / Math.max(0.05f, t1 - t0);
+            float xc = L + (s.t[s.contact] - t0) * k;
+            p.setColor(Ui.YELLOW);
+            c.drawLine(xc, y - Ui.dp(6), xc, y + Ui.dp(6), p);
+            if (!Float.isNaN(g.hipT) && !Float.isNaN(g.handT)) {
+                float xh = L + (g.hipT - t0) * k, xn = L + (g.handT - t0) * k;
+                int col = gradeColor(SwingActivity.gradeHip(g)[0]);
+                p.setStrokeWidth(Ui.dp(5));
+                p.setColor(col);
+                c.drawLine(Math.min(xh, xn), y, Math.max(xh, xn) + 1, y, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Ui.YELLOW);
+                c.drawCircle(xh, y, Ui.dp(5), p);
+                p.setColor(Ui.GREEN);
+                c.drawCircle(xn, y, Ui.dp(5), p);
+                boolean close = Math.abs(xh - xn) < Ui.dp(70);
+                label(c, "엉덩이", xh - (close && xh <= xn ? Ui.dp(26) : close ? -Ui.dp(26) : 0), y - Ui.dp(12), Ui.YELLOW);
+                label(c, "손", xn + (close && xh <= xn ? Ui.dp(18) : close ? -Ui.dp(18) : 0), y - Ui.dp(12), Ui.GREEN);
+            } else {
+                label(c, "엉덩이·손 시작 못 봤어요", W / 2, y - Ui.dp(12), Ui.SUB);
+            }
+            // play head
+            if (now >= t0 && now <= t1) {
+                float xp = L + (now - t0) * k;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Ui.dp(2));
+                p.setColor(0xFFFFFFFF);
+                c.drawLine(xp, y - Ui.dp(9), xp, y + Ui.dp(7), p);
+            }
         }
 
         /**
@@ -3260,6 +3453,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 c.drawRect(X - r, Y - r * 1.15f, X + r, Y + r * 1.15f, p);
                 p.setPathEffect(null);
             }
+            if (guides && !second) guideShapes(c, s, ts, mp, k > 0 ? unit / k : 0, unit);
             // paths up to now, smoothed: bat tip and hands
             trail(c, s, true, 0, ts, mp, trail, second, Ui.dp(trail != 0 ? 3.5f : 3));
             trail(c, s, false, Math.max(0, s.start), ts, mp, trail, second, Ui.dp(trail != 0 ? 2.5f : 1.5f));

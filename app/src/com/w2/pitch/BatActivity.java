@@ -1126,7 +1126,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             t.setGravity(Gravity.CENTER);
             t.setTextIsSelectable(true);
             box.addView(t, Ui.lpTop(-2, -2, 8));
-            box.addView(Ui.text(this, "다른 폰 W2-Ballpark 홈의 '리모컨 연결 > 이 폰을 리모컨으로'에서 이 폰을 누르면 이 폰에 '허용' 창이 떠요. 처음 한 번만 '허용'을 누르면 돼요. "
+            box.addView(Ui.text(this, "다른 폰 W2-Ballpark 홈의 '리모컨 연결'에서 이 폰을 누르면 이 폰에 '허용' 창이 떠요. 처음 한 번만 '허용'을 누르면 돼요. "
                     + "투구로 바꿔도 연결은 그대로고 리모컨 화면도 따라 바뀌어요. 앱이 없는 폰은 카메라로 QR을 찍으면 인터넷 창에서 열려요(번호 " + remote.code + "). 같은 와이파이여야 해요.",
                     12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         }
