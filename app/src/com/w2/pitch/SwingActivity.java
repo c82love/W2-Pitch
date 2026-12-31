@@ -156,6 +156,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        BatterFigure.init(this, prefs);
         poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         rhb = prefs.getBoolean("bat_rhb", true);
@@ -3125,6 +3126,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         // 1.3.5: each item's name on its own line (highlighted), what it means on the line below
         Ui.helpDialog(this, "스윙 연습 설명", null,
                 "#어떻게 알아보나요 (인식 기준)", "",
+                "타자 그림", "사람 그림 모양은 TV 타격 연습 설정의 '타자 그림'에서 바꿔요.",
                 "사람", "회색 사람 그림 안에 발까지 보이게 똑바로 서서 잠깐(약 0.4초) 있으면 '타자 보여요'가 돼요. 그림 밖에 있는 사람, 앉아 있는 사람, 옷걸이의 옷은 안 봐요.",
                 "스윙", "손목이 짧은 시간에 아주 빠르게, 그리고 길게(몸통 길이의 반 넘게) 움직이면 스윙 한 번으로 세요. 천천히 휘두르거나 손만 까딱하면 안 세요. 스윙 바로 뒤(1.2초 안)의 움직임도 안 세요.",
                 "배트", "'배트 색'으로 잡아 둔 색이 손 가까이에 있을 때만 배트로 봐요. 색을 못 잡았으면 손이 지나간 길로 봐요.",

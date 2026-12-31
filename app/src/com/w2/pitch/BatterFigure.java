@@ -1,8 +1,14 @@
 package com.w2.pitch;
 
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+
+import java.io.InputStream;
 
 /**
  * 1.1.1-1.1.2: a see-through person in a batting stance for the side-camera guide: knees a little
@@ -40,6 +46,12 @@ final class BatterFigure {
         // shadow on the floor
         fill.setColor(alpha / 2 << 24);
         c.drawOval(Math.min(X(-0.30f), X(0.28f)), Y(-0.022f), Math.max(X(-0.30f), X(0.28f)), Y(0.022f), fill);
+        // 1.4.16: the user's own batter pictures (uniform folds kept), when chosen and loaded
+        int pic = style == STYLE_AUTO ? (front ? 0 : 1) : style == STYLE_SIDE ? 0 : style == STYLE_BACK ? 1 : -1;
+        if (pic >= 0 && pics[pic] != null) {
+            picture(c, pic, alpha);
+            return;
+        }
         int save = c.saveLayerAlpha(null, alpha);
         // pass 1: the whole person a little bigger in a light colour = one outline around him
         grow = 0.011f;
@@ -48,6 +60,47 @@ final class BatterFigure {
         grow = 0f;
         person(c, front, 0xFFB9C2CE, 0xFF9AA5B3, 0xFF7E8A9A, 0xFF5E6878, 0xFFE8D27A);
         c.restoreToCount(save);
+    }
+
+    // ---------------------------------------------------------------- 1.4.16: picture batters
+
+    /** prefs key and the choices: 0 auto (side picture when the chest is seen, back picture when his back is), 1 side, 2 back, 3 the drawn figure */
+    static final String PREF = "batter_fig";
+    static final int STYLE_AUTO = 0, STYLE_SIDE = 1, STYLE_BACK = 2, STYLE_DRAWN = 3;
+    static final String[] NAMES = {"자동", "옆모습", "뒷모습", "단순 그림"};
+    static int style = STYLE_AUTO;
+    private static final String[] FILES = {"batter/side.png", "batter/back.png"};
+    /** per picture: middle of the feet (x), top of the head (y), bottom of the feet (y), in picture pixels; both face +x (toward the pitcher) */
+    private static final float[][] META = {{213.1f, 151.4f, 851.4f}, {183.2f, 88.7f, 788.7f}};
+    private static final Bitmap[] pics = new Bitmap[2];
+    private static final Paint picPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private static final Matrix mx = new Matrix();
+
+    /** reads the chosen style and loads the pictures once (missing pictures fall back to the drawn figure) */
+    static void init(Context ctx, android.content.SharedPreferences prefs) {
+        style = prefs.getInt(PREF, STYLE_AUTO);
+        if (style < 0 || style > STYLE_DRAWN) style = STYLE_AUTO;
+        for (int i = 0; i < pics.length; i++) {
+            if (pics[i] != null) continue;
+            try (InputStream in = ctx.getAssets().open(FILES[i])) {
+                pics[i] = BitmapFactory.decodeStream(in);
+            } catch (Throwable t) {
+                pics[i] = null;
+            }
+        }
+    }
+
+    private static void picture(Canvas c, int k, int alpha) {
+        Bitmap b = pics[k];
+        float[] m = META[k];
+        float s = h / (m[2] - m[1]);
+        mx.reset();
+        // the drawn figure faces -x for dir +1, the pictures face +x: mirror them then
+        mx.postTranslate(-m[0], -m[2]);
+        mx.postScale(dir > 0 ? -s : s, s);
+        mx.postTranslate(cx, fy);
+        picPaint.setAlpha(alpha);
+        c.drawBitmap(b, mx, picPaint);
     }
 
     private static void person(Canvas c, boolean front, int body, int far, int helmet, int shoe, int bat) {
