@@ -450,6 +450,14 @@ final class RemoteServer {
     private static java.util.List<Found> findAll(Context ctx, int millis, String stopAt) {
         java.util.List<Found> out = new java.util.ArrayList<Found>();
         String me = phoneId(ctx);
+        // 1.4.25: this phone hears its own beacons too; the old kind carries no id, so its addresses are left out
+        java.util.Set<String> own = new java.util.HashSet<String>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                for (InetAddress ia : Collections.list(ni.getInetAddresses()))
+                    if (ia instanceof Inet4Address) own.add(ia.getHostAddress());
+        } catch (Exception ignored) {
+        }
         android.net.wifi.WifiManager.MulticastLock lock = null;
         DatagramSocket ds = null;
         try {
@@ -482,6 +490,7 @@ final class RemoteServer {
                 String m = new String(pk.getData(), 0, pk.getLength(), UTF8);
                 if (!(pk.getAddress() instanceof Inet4Address)) continue;
                 String ip = pk.getAddress().getHostAddress();
+                if (own.contains(ip)) continue;
                 Found f = new Found();
                 String portText;
                 if (m.startsWith(BEACON2)) {
@@ -503,7 +512,13 @@ final class RemoteServer {
                 } catch (NumberFormatException e) {
                     continue;
                 }
-                if (p < PORT || p >= PORT + 10 || me.equals(f.id)) continue;
+                if (me.equals(f.id)) {
+                    // its own named beacon: drop anything already heard from that address and never list it
+                    own.add(ip);
+                    for (int i = out.size() - 1; i >= 0; i--) if (out.get(i).addr.startsWith(ip + ":")) out.remove(i);
+                    continue;
+                }
+                if (p < PORT || p >= PORT + 10) continue;
                 f.addr = ip + ":" + p;
                 // one entry per phone; the named beacon wins over the old one from the same address
                 Found same = null;

@@ -267,7 +267,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
         String open = getIntent().getStringExtra("open");
         openedFor = open;
-        showSetup();
+        // 1.4.25: opened for the help camera: no settings screen behind the phone list, as in pitching
+        if ("aux".equals(open)) showAuxWait();
+        else showSetup();
         if ("side".equals(open)) showSide();
         else if ("qr".equals(open)) showRemoteQr();
         else if ("aux".equals(open)) askAuxTarget(getIntent().getBooleanExtra("auto", false));
@@ -4261,6 +4263,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private TextView auxStatus;
+
+    /** 1.4.25: what sits behind the 'pick the batting phone' window when 보조 카메라 was pressed on the home screen */
+    private void showAuxWait() {
+        batView.setVisibility(View.GONE);
+        vidTv.setVisibility(View.GONE);
+        LinearLayout b = Ui.vbox(this);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setPadding(Ui.dp(24), Ui.dp(24), Ui.dp(24), Ui.dp(24));
+        b.addView(Ui.text(this, "보조 카메라", 20, Ui.TEXT, true));
+        b.addView(Ui.text(this, "연결할 타격 폰을 고르는 중이에요", 13, Ui.SUB, false), Ui.lpTop(-2, -2, 8));
+        setPage(b, false);
+    }
 
     private void showAux() {
         screen = S_AUX;
