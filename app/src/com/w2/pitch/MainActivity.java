@@ -594,7 +594,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         versionView.setPaintFlags(versionView.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         versionView.setSingleLine(true);
         versionView.setGravity(Gravity.CENTER);
-        versionView.setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), Ui.dp(2));
+        versionView.setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6));
+        versionView.setMinHeight(Ui.dp(36)); // 1.4.13: it is a button now (update check), so easier to tap
         versionView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
