@@ -228,16 +228,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         });
         keepAwake();
 
-        String rc = prefs.getString("remoteCode", null);
-        if (rc == null) {
-            rc = String.valueOf(1000 + new java.security.SecureRandom().nextInt(9000));
-            prefs.edit().putString("remoteCode", rc).apply();
-        }
-        remote = new RemoteServer(this, this, rc);
-        if (auxOn) {
-            remote.start(); // the side camera needs this phone to be listening
-            ui.post(publish);
-        }
+        // 1.4.18: one server for the whole app (pitching and batting), so other phones stay connected
+        remote = RemoteServer.shared(this);
 
         tts = new TextToSpeech(this, this);
         voice = new Voice(this);
@@ -270,7 +262,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
         showStart();
         if (Shot.name(this) == null) updater.checkOnce();
+        boolean link = getIntent() != null && getIntent().getData() != null;
         handleLink(getIntent());
+        // 1.4.18: a phone used as a remote or side camera connects to its camera phone again by itself
+        if (!link && Shot.name(this) == null && state == null) autoReconnect();
         Shot.run(this, this::runShot);
     }
 
@@ -383,6 +378,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
+    private void autoReconnect() {
+        String last = prefs.getString("client_last", null);
+        if ("view".equals(last)) askViewerAddress(false, true);
+        else if ("aux".equals(last)) askViewerAddress(true, true);
+        else if ("bataux".equals(last)) startActivity(new Intent(this, BatActivity.class).putExtra("open", "aux").putExtra("auto", true));
+    }
+
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
@@ -420,11 +422,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         keepAwake();
         if (isCamScreen()) startCamera();
         updateGuideSensor();
-        if (auxOn && remote != null && !remote.running()) {
-            remote.start();
-            ui.removeCallbacks(publish);
-            ui.post(publish);
-        }
+        PairUi.resumed(this);
+        syncServer();
         if (screen == SCR_START) showStart();
         updater.onResume();
         updater.checkAgainIfOld();
@@ -433,6 +432,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     @Override
     protected void onPause() {
         Ui.holdScreen(this, false); // 1.4.11
+        PairUi.paused(this);
         super.onPause();
         resumed = false;
         if (voice != null && voice.recording()) {
@@ -448,7 +448,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     protected void onDestroy() {
         super.onDestroy();
         ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
-        if (remote != null) remote.stop();
+        if (remote != null && remote.ownedBy(this)) remote.stop();
         ui.removeCallbacks(publish);
         ui.removeCallbacksAndMessages(null); // 1.4.4: every repeating refresh (screen, aux status, recording) stops with the app, as in batting and swing practice
         if (viewer != null) viewer.destroy();
@@ -954,7 +954,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 else showRemoteDialog();
             }
         }), Ui.lpTop(-1, -2, 10));
-        c.addView(choiceRow("이 폰을 리모컨으로", "다른 폰의 QR을 찍거나 4자리 번호를 넣어요", new Runnable() {
+        c.addView(choiceRow("이 폰을 리모컨으로", "같은 와이파이의 메인 폰을 골라요. 처음 한 번만 메인 폰에서 '허용'", new Runnable() {
             public void run() {
                 holder[0].dismiss();
                 askViewerAddress(false);
@@ -1438,7 +1438,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
                 "판정 외치기", "켜면 판정이 나올 때마다 '스트라이크', '볼'을 소리로 말해요. 소리는 음성 탭에서 바꿔요.",
-                "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요. 이름 옆에 등록됨 · 연결됨/끊김이 나오고, '등록 화면'을 누르면 바로 번호를 넣는 화면으로 가요.",
+                "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요. 이름 옆에 등록됨 · 연결됨/끊김이 나오고, 옆 폰에서 이 폰을 고르면 이 폰에 '허용' 창이 떠요. '등록 화면'에서 '연결된 폰'을 누르면 허용한 폰을 보고 연결 해제할 수 있어요.",
                 "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
                 "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
                 "속도 표시", "켜면 판정 화면 점수판 옆에 방금 공의 속도가 나와요. 재미로 보는 대략의 값이에요 (보통 ±5km/h쯤 틀려요). 고급 탭 '카메라 속도'가 120fps일 때만 재고, 처리한 장수가 1초에 100장보다 적었던 공은 '—'로 둬요. 판정에는 아무 영향이 없어요.",
@@ -1590,6 +1590,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private void setScreen(View v) {
         if (screen != pageScreen) Ui.forgetScroll("mpg"); // 1.4.2: another screen starts from the top
         pageScreen = screen;
+        syncServer();
         root.removeAllViews();
         root.addView(v, new FrameLayout.LayoutParams(-1, -1));
         Ui.tidy(v);
@@ -3443,9 +3444,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         prefs.edit().putBoolean("auxOn", on).apply();
         if (on) {
             // the side camera reaches this phone over the same little server as the remote
-            remote.start();
-            ui.removeCallbacks(publish);
-            ui.post(publish);
+            syncServer();
         }
         refreshOptions();
     }
@@ -4965,10 +4964,32 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         else if ("rec".equals(a)) toggleTestRec();
     }
 
+    /**
+     * 1.4.18: this phone listens all the time, so a remote or side camera phone finds it and stays connected
+     * (before, it listened only while the remote window or the side camera was on). It does not listen while it
+     * is itself a remote or side camera, or while it waits on the home screen as a phone used as a remote.
+     */
+    private void syncServer() {
+        if (remote == null || !resumed) return;
+        boolean client = auxMode || screen == SCR_VIEW;
+        boolean remotePhone = screen == SCR_START && !auxOn && prefs.getString("client_last", null) != null;
+        if (client || remotePhone) {
+            if (remote.ownedBy(this) && remote.running()) remote.stop();
+            ui.removeCallbacks(publish);
+            return;
+        }
+        // this phone films and judges now: it is a camera phone, not a remote, so it doesn't reconnect as one
+        if ((screen == SCR_ZONE || screen == SCR_LIVE) && prefs.getString("client_last", null) != null) prefs.edit().remove("client_last").apply();
+        remote.attach(this, this, "투구 판정", "remote.html", null);
+        if (!remote.running()) remote.start();
+        ui.removeCallbacks(publish);
+        ui.post(publish);
+    }
+
     private final Runnable publish = new Runnable() {
         @Override
         public void run() {
-            if (remote == null || !remote.running()) return;
+            if (remote == null || !remote.running() || !remote.ownedBy(MainActivity.this)) return;
             remote.state = buildState();
             grabFrameForRemote();
             ui.postDelayed(this, 300);
@@ -5080,6 +5101,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** Camera phone: start the little server and show the QR code for the second phone. */
     private void showRemoteDialog() {
+        remote.attach(this, this, "투구 판정", "remote.html", null);
         remote.start();
         if (!remote.running()) {
             Toast.makeText(this, "연결을 열지 못했어요. 앱을 다시 켜 주세요", Toast.LENGTH_LONG).show();
@@ -5108,9 +5130,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             a.setGravity(Gravity.CENTER);
             a.setTextIsSelectable(true);
             box.addView(a, Ui.lpTop(-2, -2, 10));
-            TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요. 연결 번호는 " + remote.code + "예요.\n"
-                    + "· 다른 폰에 W2-Ballpark가 있으면: 시작 화면의 '화면 보기·리모컨'을 누르면 이 폰을 찾아 줘요. 번호 " + remote.code + "만 넣으면 앱 리모컨이 열려요.\n"
-                    + "· 앱이 없으면: 다른 폰 카메라로 이 QR을 찍으면 인터넷 창에서 열려요. 앱이 있는데 인터넷 창으로 열리면 위쪽 '앱으로 열기'를 누르세요.\n"
+            TextView how = Ui.text(this, "다른 폰은 같은 와이파이(또는 이 폰의 핫스팟)에 연결해 주세요.\n"
+                    + "· 다른 폰에 W2-Ballpark가 있으면: 그 폰의 리모컨 연결 > 이 폰을 리모컨으로에서 이 폰을 누르세요. 이 폰에 '허용' 창이 뜨면 '허용'을 누르면 돼요. 번호는 필요 없어요.\n"
+                    + "· 앱이 없으면: 다른 폰 카메라로 이 QR을 찍으면 인터넷 창에서 열려요(번호 " + remote.code + "가 QR에 들어 있어요). 앱이 있는데 인터넷 창으로 열리면 위쪽 '앱으로 열기'를 누르세요.\n"
                     + "이 폰은 새 경기 시작 > 존 맞추기 > 완료로 판정 화면까지 가 주세요. 그래야 다른 폰에 판정이 나와요. 인터넷은 필요 없어요.", 13, Ui.SUB, false);
             box.addView(how, Ui.lpTop(-1, -2, 10));
         }
@@ -5118,17 +5140,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 .setTitle("다른 폰으로 보기·리모컨")
                 .setView(tidied(scroll(box, false)))
                 .setPositiveButton("닫기", null)
-                .setNegativeButton("연결 끊기", new DialogInterface.OnClickListener() {
+                .setNegativeButton("연결된 폰", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        if (auxOn) {
-                            // the side camera still needs this phone to listen
-                            Toast.makeText(MainActivity.this, "보조 카메라가 켜져 있어서 연결을 유지해요", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        remote.stop();
-                        ui.removeCallbacks(publish);
-                        updateChip();
+                        PairUi.showPaired(MainActivity.this);
                     }
                 })
                 .show();
@@ -5151,6 +5166,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** Second phone: find the camera phone on the same Wi-Fi (or take its address), ask the 4-digit number, open the remote. */
     private void askViewerAddress(final boolean asAux) {
+        askViewerAddress(asAux, false);
+    }
+
+    /** 1.4.18: auto = the app was just opened on a phone used as a remote or side camera: connect to the last phone by itself. */
+    private void askViewerAddress(final boolean asAux, boolean auto) {
         String saved = prefs.getString("viewerAddr", "");
         String savedHost = saved, savedCode = "";
         int slash = saved.indexOf('/');
@@ -5173,7 +5193,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         codeIn.setHintTextColor(Ui.SUB);
         codeIn.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         codeIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
-        codeIn.setText(savedCode);
+        codeIn.setText(savedCode.matches("[0-9]{4}") ? savedCode : ""); // 1.4.18: a pairing key is not typed here
         final TextView status = Ui.text(this, "같은 와이파이에서 " + (asAux ? "판정 폰" : "카메라 폰") + "을 찾는 중이에요…", 13, Ui.YELLOW, false);
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(8), Ui.dp(22), Ui.dp(4));
@@ -5181,15 +5201,29 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         // 1.4.11: every camera phone on the Wi-Fi as a button; a tap fills the address (and the number, if known)
         final LinearLayout phones = Ui.vbox(this);
         box.addView(phones, Ui.lpTop(-1, -2, 2));
-        final String[] picked = {null, null}; // id, address of the phone picked from the list
         box.addView(Ui.text(this, asAux
-                ? "판정 폰에서 판정 옵션 > 보조 카메라를 '켬'으로 하면 위에 나와요. 처음 한 번만 판정 폰의 메뉴 > 다른 폰으로 보기·리모컨에 나오는 4자리 번호를 넣어요. "
+                ? "판정 폰에서 W2-Ballpark를 켜 두면 위에 나와요. 처음 한 번은 폰을 누르면 판정 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요. "
                 + "이 폰은 홈플레이트 왼쪽 옆, 무릎~허리 높이에 가로로 세워 주세요."
-                : "카메라 폰에서 메뉴 > 다른 폰으로 보기·리모컨을 열어 두면 위에 나와요. 처음 한 번만 거기 나오는 4자리 번호를 넣어요. "
-                + "목록에 안 나오면 거기 나오는 주소(숫자:8765)를 아래에 넣어 주세요.", 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
-        box.addView(codeIn, Ui.lpTop(-1, -2, 8));
-        box.addView(Ui.text(this, "카메라 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
-        box.addView(hostIn, Ui.lpTop(-1, -2, 2));
+                : "카메라 폰에서 W2-Ballpark를 켜 두면 위에 나와요. 처음 한 번은 폰을 누르면 카메라 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요.",
+                12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
+        // 1.4.18: the number and the address only when the list cannot help (an older app on the other phone)
+        final LinearLayout manual = Ui.vbox(this);
+        manual.addView(codeIn, Ui.lpTop(-1, -2, 4));
+        manual.addView(Ui.text(this, "카메라 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        manual.addView(hostIn, Ui.lpTop(-1, -2, 2));
+        manual.setVisibility(View.GONE);
+        final Button manualB = Ui.secondary(this, "번호로 직접 연결 (목록에 안 나올 때)", null);
+        manualB.setTextSize(12);
+        manualB.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                manual.setVisibility(View.VISIBLE);
+                manualB.setVisibility(View.GONE);
+                if (codeIn.getText().length() == 0) codeIn.requestFocus();
+            }
+        });
+        box.addView(manualB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        box.addView(manual, Ui.lpTop(-1, -2, 4));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle(asAux ? "보조 카메라: 판정 폰에 연결" : "다른 폰 화면 보기·리모컨")
                 .setView(tidied(scroll(box, false)))
@@ -5205,43 +5239,61 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                             h = h.substring(0, sl);
                         }
                         if (h.isEmpty() || c.isEmpty()) {
-                            Toast.makeText(MainActivity.this, "주소와 4자리 번호를 넣어 주세요", Toast.LENGTH_LONG).show();
+                            Toast.makeText(MainActivity.this, "위 목록에서 폰을 누르거나, 주소와 4자리 번호를 넣어 주세요", Toast.LENGTH_LONG).show();
                             return;
                         }
-                        String a = h + "/" + c;
-                        SharedPreferences.Editor e = prefs.edit().putString("viewerAddr", a);
-                        // 1.4.11: remember which phone this is and its number, for next time and for finding it again
-                        if (picked[0] != null && h.equals(picked[1])) {
-                            PhonePicker.saveCode(prefs, picked[0], c);
-                            e.putString("viewerId", picked[0]);
-                        } else e.remove("viewerId");
-                        e.apply();
-                        if (asAux) startAux(a);
-                        else openViewer("http://" + a);
+                        prefs.edit().remove("viewerId").apply();
+                        connectAsClient(asAux, h + "/" + c, null);
                     }
                 })
                 .setNegativeButton("취소", null)
                 .create();
         dlg.show();
-        if (codeIn.getText().length() == 0) codeIn.requestFocus();
+        PhonePicker.autoId = auto ? prefs.getString("viewerId", null) : null;
         PhonePicker.run(this, dlg, phones, status, asAux ? "판정 폰" : "카메라 폰", asAux ? "투구 판정" : null,
                 prefs.getString("viewerId", null), prefs, new PhonePicker.Pick() {
                     @Override
-                    public void picked(RemoteServer.Found f, String code) {
-                        picked[0] = f.id;
-                        picked[1] = f.addr;
-                        hostIn.setText(f.addr);
-                        if (code != null) {
-                            codeIn.setText(code);
-                            dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-                        } else {
-                            codeIn.setText("");
-                            codeIn.requestFocus();
-                            status.setText(f.name + "에 나오는 4자리 번호를 넣고 연결을 누르세요. 다음부터는 누르기만 하면 돼요.");
-                            status.setTextColor(Ui.YELLOW);
-                        }
+                    public void picked(RemoteServer.Found f, String key) {
+                        dlg.dismiss();
+                        connectAsClient(asAux, f.addr + "/" + key, f.id);
                     }
                 });
+    }
+
+    /** 1.4.18: this phone becomes the remote (or side camera) of host/key; remembered, so it reconnects when the app opens. */
+    private void connectAsClient(boolean asAux, String a, String id) {
+        SharedPreferences.Editor e = prefs.edit().putString("viewerAddr", a).putString("client_last", asAux ? "aux" : "view");
+        if (id != null) e.putString("viewerId", id);
+        e.apply();
+        if (asAux) startAux(a);
+        else openViewer("http://" + a);
+    }
+
+    /** 1.4.18: 연결 해제 on this phone (remote or side camera): the camera phone forgets it, and it stops reconnecting by itself. */
+    private void unpairAsClient() {
+        final String a = prefs.getString("viewerAddr", "");
+        final String id = prefs.getString("viewerId", null);
+        final String me = RemoteServer.phoneId(this);
+        int sl = a.indexOf('/');
+        if (sl > 0) {
+            final String url = "http://" + a.substring(0, sl) + "/bye/" + a.substring(sl + 1) + "?id=" + me;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    RemoteServer.getText(url, 1500);
+                }
+            }, "w2-bye").start();
+        }
+        PhonePicker.forget(prefs, id);
+        prefs.edit().remove("client_last").apply();
+        Toast.makeText(this, "연결을 해제했어요. 다시 연결하면 그 폰에서 '허용'을 한 번 더 눌러야 해요", Toast.LENGTH_LONG).show();
+        if (auxMode) {
+            stopAux();
+            showStart();
+        } else if (screen == SCR_VIEW) {
+            closeViewer();
+            showStart();
+        }
     }
 
     // ---------------------------------------------------------------- side camera (this phone is it)
@@ -5365,7 +5417,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 showStart();
             }
         });
-        board.addView(Ui.row(this, 6, zoneB, end), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        Button bye = Ui.secondary(this, "연결 해제", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                unpairAsClient();
+            }
+        });
+        board.addView(Ui.row(this, 6, zoneB, bye, end), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         Ui.tidy(board);
         refreshAuxPanel();
     }
@@ -5398,6 +5456,27 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @android.webkit.JavascriptInterface
             public void refind() {
                 refindCameraPhone();
+            }
+
+            /** 1.4.18: the page's 연결 해제 button */
+            @android.webkit.JavascriptInterface
+            public void unpair() {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                                .setTitle("연결을 해제할까요?")
+                                .setMessage("카메라 폰이 이 폰을 잊어요. 다시 연결하려면 카메라 폰에서 '허용'을 한 번 더 눌러야 해요. 잠깐 나가려면 뒤로 가기를 누르면 돼요.")
+                                .setPositiveButton("연결 해제", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        unpairAsClient();
+                                    }
+                                })
+                                .setNegativeButton("취소", null)
+                                .show();
+                    }
+                });
             }
         }, "W2App");
         viewer.loadUrl(url + (url.contains("?") ? "&" : "?") + "app=1");
@@ -5544,14 +5623,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
     }
 
-    /** 1.0.0: batting practice runs in its own screen; this phone's little server stops so that one can start. */
+    /** 1.0.0: batting practice runs in its own screen. */
     private void openBatting() {
         openBatting("setup");
     }
 
     /** 1.2.0: the home tiles open batting at the right screen: setup, side (start), qr or aux. */
     private void openBatting(String open) {
-        if (remote != null) remote.stop();
+        // 1.4.18: the server keeps running; the batting screen takes it over, so connected phones stay connected
         ui.removeCallbacks(publish);
         startActivity(new Intent(this, BatActivity.class).putExtra("open", open));
     }

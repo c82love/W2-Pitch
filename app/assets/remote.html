@@ -11,6 +11,8 @@
   html,body { margin:0; height:100%; background:var(--bg); color:var(--t); font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; }
   body { display:flex; flex-direction:column; padding:8px 10px 10px; gap:8px; overflow:hidden; }
   .top { display:flex; align-items:center; gap:8px; font-size:14px; flex:none; }
+  #byeb { height:34px; min-height:34px; padding:0 10px; font-size:12px; font-weight:600; border-radius:999px; flex:none; }
+  [hidden] { display:none !important; }
   .dot { width:12px; height:12px; border-radius:50%; background:var(--sub); flex:none; }
   .dot.on { background:var(--g); }
   .dot.wait { background:var(--y); animation:blink 0.8s infinite; }
@@ -101,7 +103,7 @@
 </style>
 </head>
 <body>
-<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div><button id="vbtn">카메라 화면 켜기</button></div>
+<div class="top"><div class="dot" id="dot"></div><div id="st">카메라 폰에 연결하는 중…</div><button id="vbtn">카메라 화면 켜기</button><button id="byeb" hidden>연결 해제</button></div>
 <div id="nav">
   <button data-n="home" data-m="처음 화면으로 가요">처음</button>
   <button data-n="zone" data-m="존 맞추기 화면으로 가요">존 맞추기</button>
@@ -272,7 +274,7 @@
         })
         .catch(function (e) {
           clearTimeout(tm);
-          if (e === 403) { if (btn) btn.classList.remove('wait'); toast('숫자 4자리가 맞지 않아요'); return; }
+          if (e === 403) { if (btn) btn.classList.remove('wait'); toast(inApp ? '연결이 해제됐어요. 메인 폰에 다시 연결해 주세요' : '숫자 4자리가 맞지 않아요'); return; }
           if (Date.now() - t0 < 10000) {
             if (n === 2) toast('다시 보내는 중…');
             setTimeout(once, 300);
@@ -704,10 +706,10 @@
     var t = setTimeout(function () { if (ctl) ctl.abort(); }, 2000);
     fetch('/s/' + code, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
-      .then(function (j) { S = j; fails = 0; lastOk = Date.now(); $('dot').className = 'dot on'; render(); })
+      .then(function (j) { if (j.pg && j.pg !== 'pitch') { location.reload(); return; } S = j; fails = 0; lastOk = Date.now(); $('dot').className = 'dot on'; render(); })
       .catch(function (e) {
         fails++;
-        if (e === 403) { conn('off', '숫자 4자리가 맞지 않아요'); return; }
+        if (e === 403) { conn('off', inApp ? '연결이 해제됐어요. 메인 폰에 다시 연결해 주세요' : '숫자 4자리가 맞지 않아요'); return; }
         var gone = lastOk ? Date.now() - lastOk : 99999;
         if (fails >= 2 && gone < 8000) conn('wait', '다시 연결하는 중…');
         else if (fails >= 2) conn('off', '카메라 폰 연결이 끊겼어요. 다시 찾는 중… (같은 와이파이, 카메라 폰 앱 켜짐)');
@@ -717,6 +719,8 @@
       .then(function () { clearTimeout(t); busy = false; });
   }
   window.addEventListener('resize', function () { fitAll(); draw(); edDraw(); });
+  // 1.4.18: inside the app, 연결 해제 (the main phone forgets this phone)
+  if (inApp && window.W2App && W2App.unpair) { var bb = document.getElementById('byeb'); bb.hidden = false; bb.onclick = function () { try { W2App.unpair(); } catch (x) {} }; }
   setInterval(poll, 400);
   setInterval(grab, 350);
   setVideo(video);

@@ -292,6 +292,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     protected void onResume() {
         super.onResume();
         Ui.holdScreen(this, true); // 1.4.11
+        PairUi.resumed(this); // 1.4.18: another phone's '허용' window shows here too
         resumed = true;
         applyOrientation();
         hideBars();
@@ -304,6 +305,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     @Override
     protected void onPause() {
         Ui.holdScreen(this, false); // 1.4.11
+        PairUi.paused(this);
         resumed = false;
         camera.stop();
         ui.removeCallbacks(tick);

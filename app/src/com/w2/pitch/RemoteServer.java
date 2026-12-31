@@ -53,7 +53,10 @@ final class RemoteServer {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final Context ctx;
-    private final Host host;
+    /** 1.4.18: the screen in front on this phone (pitching or batting); one server for the whole app, so a
+     *  remote or side camera phone stays connected when this phone moves between pitching and batting. */
+    private volatile Host host;
+    private volatile Object owner;
     final String code;
     volatile String state = "{\"ok\":false}";
     volatile long lastPoll;
@@ -68,6 +71,180 @@ final class RemoteServer {
         this.ctx = ctx.getApplicationContext();
         this.host = host;
         this.code = code;
+        loadPaired();
+    }
+
+    private static RemoteServer shared;
+
+    /** 1.4.18: the one server of this app (same port and number in pitching and batting). */
+    static synchronized RemoteServer shared(Context c) {
+        if (shared == null) {
+            android.content.SharedPreferences p = c.getSharedPreferences("w2pitch", Context.MODE_PRIVATE);
+            String rc = p.getString("remoteCode", null);
+            if (rc == null) {
+                rc = String.valueOf(1000 + new java.security.SecureRandom().nextInt(9000));
+                p.edit().putString("remoteCode", rc).apply();
+            }
+            shared = new RemoteServer(c, null, rc);
+        }
+        return shared;
+    }
+
+    /** 1.4.18: the screen now in front takes the server: its commands, its remote page and its name in the list. */
+    void attach(Object who, Host h, String role, String page, BatAux ba) {
+        owner = who;
+        host = h;
+        this.role = role;
+        batAux = ba;
+        if (!page.equals(pageAsset)) {
+            synchronized (this) {
+                pageAsset = page;
+                this.page = null;
+            }
+        }
+    }
+
+    /** true when this screen is the one the server works for now (only it may publish the score) */
+    boolean ownedBy(Object who) {
+        return owner == who;
+    }
+
+    // ---------------------------------------------------------------- 1.4.18: pairing by 허용 (no number)
+
+    /** Shown on the camera phone, on whatever screen is in front, when another phone asks to connect. */
+    interface PairAsk {
+        void ask(String id, String name, String kind);
+    }
+
+    static volatile PairAsk pairAsk;
+
+    /** paired phones: id -> {key, name} (the key is used in place of the 4-digit number) */
+    private final java.util.LinkedHashMap<String, String[]> paired = new java.util.LinkedHashMap<String, String[]>();
+    private final java.util.HashMap<String, Long> asking = new java.util.HashMap<String, Long>();
+    private final java.util.HashMap<String, Long> refused = new java.util.HashMap<String, Long>();
+
+    private void loadPaired() {
+        android.content.SharedPreferences p = ctx.getSharedPreferences("w2pitch", Context.MODE_PRIVATE);
+        synchronized (paired) {
+            paired.clear();
+            for (String line : p.getString("pairedPhones", "").split("\n")) {
+                String[] f = line.split("\t", 3);
+                if (f.length == 3 && f[1].matches("[0-9a-z]{8,16}")) paired.put(f[0], new String[]{f[1], f[2]});
+            }
+        }
+    }
+
+    private void savePaired() {
+        StringBuilder sb = new StringBuilder();
+        synchronized (paired) {
+            for (java.util.Map.Entry<String, String[]> e : paired.entrySet()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(e.getKey()).append('\t').append(e.getValue()[0]).append('\t').append(e.getValue()[1]);
+            }
+        }
+        ctx.getSharedPreferences("w2pitch", Context.MODE_PRIVATE).edit().putString("pairedPhones", sb.toString()).apply();
+    }
+
+    /** UI: the camera phone's 허용 or 거절. */
+    void answer(String id, String name, boolean yes) {
+        synchronized (paired) {
+            asking.remove(id);
+            if (yes) {
+                if (!paired.containsKey(id)) {
+                    String key = Long.toString(new java.security.SecureRandom().nextLong() & 0xFFFFFFFFFFFL, 36);
+                    while (key.length() < 8) key = "0" + key;
+                    paired.put(id, new String[]{key, name});
+                }
+                refused.remove(id);
+            } else refused.put(id, System.currentTimeMillis());
+        }
+        if (yes) savePaired();
+    }
+
+    /** UI: the phones that may connect without asking, as {id, name}. */
+    java.util.List<String[]> pairedList() {
+        java.util.List<String[]> out = new java.util.ArrayList<String[]>();
+        synchronized (paired) {
+            for (java.util.Map.Entry<String, String[]> e : paired.entrySet()) out.add(new String[]{e.getKey(), e.getValue()[1]});
+        }
+        return out;
+    }
+
+    /** UI or the other phone itself: forget a paired phone; it has to ask again (its key stops working at once). */
+    void unpair(String id) {
+        synchronized (paired) {
+            paired.remove(id);
+        }
+        savePaired();
+    }
+
+    /** the 4-digit number (browser, QR) or a paired phone's key */
+    private boolean okKey(String k) {
+        if (k == null) return false;
+        if (k.equals(code)) return true;
+        synchronized (paired) {
+            for (String[] v : paired.values()) if (v[0].equals(k)) return true;
+        }
+        return false;
+    }
+
+    private String pairReply(String id, String name, String kind) {
+        if (id == null || !id.matches("[0-9a-zA-Z.:]{1,40}")) return "no";
+        if (name == null || name.isEmpty()) name = "다른 폰";
+        boolean ask = false;
+        synchronized (paired) {
+            String[] v = paired.get(id);
+            if (v != null) return "ok " + v[0];
+            Long r = refused.get(id);
+            if (r != null && System.currentTimeMillis() - r < 30000) return "no";
+            Long a = asking.get(id);
+            if (a == null || System.currentTimeMillis() - a > 70000) {
+                asking.put(id, System.currentTimeMillis());
+                ask = true;
+            }
+        }
+        PairAsk pa = pairAsk;
+        if (ask && pa != null) pa.ask(id, name, kind == null ? "" : kind);
+        return pa != null && PairUi.inFront() ? "wait" : "away";
+    }
+
+    /** Other phone: one GET that returns the answer's text, or null. */
+    static String getText(String url, int timeoutMs) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setUseCaches(false);
+            if (c.getResponseCode() != 200) return null;
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[256];
+            int n;
+            while ((n = in.read(buf)) > 0 && b.size() < 4096) b.write(buf, 0, n);
+            in.close();
+            return new String(b.toByteArray(), UTF8).trim();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    static String enc(String s) {
+        try {
+            return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static String dec(String s) {
+        try {
+            return s == null ? null : java.net.URLDecoder.decode(s, "UTF-8");
+        } catch (Exception e) {
+            return s;
+        }
     }
 
     /** When the side camera phone last said something. */
@@ -100,7 +277,7 @@ final class RemoteServer {
             String k = e < 0 ? kv : kv.substring(0, e);
             if (k.equals(name)) {
                 String v = e < 0 ? "" : kv.substring(e + 1);
-                return v.length() > 40 ? v.substring(0, 40) : v;
+                return v.length() > 160 ? v.substring(0, 160) : v;
             }
         }
         return null;
@@ -431,18 +608,20 @@ final class RemoteServer {
             String[] seg = path.split("/");
             // seg[0] is "" because the path starts with "/"
             OutputStream out = c.getOutputStream();
-            if (seg.length >= 2 && seg[1].equals(code)) {
+            if (seg.length >= 2 && okKey(seg[1])) {
                 send(out, 200, "text/html; charset=utf-8", page());
-            } else if (seg.length >= 3 && seg[1].equals("s") && seg[2].equals(code)) {
+            } else if (seg.length >= 3 && seg[1].equals("s") && okKey(seg[2])) {
                 lastPoll = System.currentTimeMillis();
-                send(out, 200, "application/json; charset=utf-8", state.getBytes(UTF8));
-            } else if (seg.length >= 3 && seg[1].equals("v") && seg[2].equals(code)) {
+                String st = state;
+                if (st.endsWith("}")) st = st.substring(0, st.length() - 1) + ",\"pg\":\"" + ("bat_remote.html".equals(pageAsset) ? "bat" : "pitch") + "\"}";
+                send(out, 200, "application/json; charset=utf-8", st.getBytes(UTF8));
+            } else if (seg.length >= 3 && seg[1].equals("v") && okKey(seg[2])) {
                 lastFrameAsk = System.currentTimeMillis();
                 if ("1".equals(param(query, "big"))) lastBigAsk = lastFrameAsk;
                 byte[] f = frame;
                 if (f == null) send(out, 404, "text/plain; charset=utf-8", "아직 없어요".getBytes(UTF8));
                 else send(out, 200, "image/jpeg", f);
-            } else if (seg.length >= 4 && seg[1].equals("c") && seg[2].equals(code)) {
+            } else if (seg.length >= 4 && seg[1].equals("c") && okKey(seg[2])) {
                 // 0.8.4: every command word is passed on (0.8.2-0.8.3 let only a few through, so
                 // 판정 시작/멈춤 and 볼 넣기 always came back as "연결을 확인해 주세요").
                 // The other phone sends each press with its own id and sends it again until it hears
@@ -450,12 +629,13 @@ final class RemoteServer {
                 String a = seg[3];
                 if (a.matches("[a-z0-9_]{1,24}")) {
                     String id = param(query, "id");
-                    if (id == null || firstTime(id)) host.onRemoteCommand(a);
+                    Host hh = host;
+                    if (hh != null && (id == null || firstTime(id))) hh.onRemoteCommand(a);
                     send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
                 } else {
                     send(out, 404, "text/plain; charset=utf-8", "?".getBytes(UTF8));
                 }
-            } else if (seg.length >= 3 && seg[1].equals("x") && seg[2].equals(code)) {
+            } else if (seg.length >= 3 && seg[1].equals("x") && okKey(seg[2])) {
                 // the side camera phone: "hello" now and then, and one line per pitch it saw
                 String id = param(query, "id");
                 if (id == null || firstTime(id)) {
@@ -467,10 +647,21 @@ final class RemoteServer {
                     } catch (NumberFormatException ignored) {
                     }
                     lastAux = System.currentTimeMillis();
-                    host.onAuxEvent(hello, ny, "1".equals(param(query, "b")), "1".equals(param(query, "in")));
+                    Host hh = host;
+                    if (hh != null) hh.onAuxEvent(hello, ny, "1".equals(param(query, "b")), "1".equals(param(query, "in")));
                 }
                 send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
-            } else if (seg.length >= 3 && seg[1].equals("y") && seg[2].equals(code) && batAux != null) {
+            } else if (seg.length >= 2 && seg[1].equals("p")) {
+                // 1.4.18: another phone asks to pair; the answer is its key once 허용 is pressed here
+                String n = dec(param(query, "name"));
+                if (n != null && n.length() > 24) n = n.substring(0, 24);
+                send(out, 200, "text/plain; charset=utf-8", pairReply(param(query, "id"), n, dec(param(query, "kind"))).getBytes(UTF8));
+            } else if (seg.length >= 3 && seg[1].equals("bye") && okKey(seg[2])) {
+                // 1.4.18: the other phone pressed 연결 해제
+                String id = param(query, "id");
+                if (id != null) unpair(id);
+                send(out, 200, "text/plain; charset=utf-8", "ok".getBytes(UTF8));
+            } else if (seg.length >= 3 && seg[1].equals("y") && okKey(seg[2]) && batAux != null) {
                 // 1.0.0 batting: the side camera phone's swing report
                 String id = param(query, "id");
                 if (id == null || firstTime(id)) {

@@ -261,24 +261,16 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         });
 
-        String rc = prefs.getString("remoteCode", null);
-        if (rc == null) {
-            rc = String.valueOf(1000 + new java.security.SecureRandom().nextInt(9000));
-            prefs.edit().putString("remoteCode", rc).apply();
-        }
-        remote = new RemoteServer(this, this, rc);
-        remote.role = "타격"; // 1.4.11: shown in the other phone's list
-        remote.pageAsset = "bat_remote.html";
-        remote.batAux = this;
-        remote.start();
-        ui.post(publish);
+        // 1.4.18: the app's one server (the same as in pitching): connected phones stay connected,
+        // and the remote's screen changes to batting by itself
+        remote = RemoteServer.shared(this);
 
         String open = getIntent().getStringExtra("open");
         openedFor = open;
         showSetup();
         if ("side".equals(open)) showSide();
         else if ("qr".equals(open)) showRemoteQr();
-        else if ("aux".equals(open)) askAuxTarget();
+        else if ("aux".equals(open)) askAuxTarget(getIntent().getBooleanExtra("auto", false));
         Shot.run(this, this::runShot);
     }
 
@@ -338,11 +330,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         hideBars();
         if (needsCamera()) startCamera();
         updateGuideSensor();
+        PairUi.resumed(this);
+        if (screen != S_AUX && !askingAux) restartServer();
     }
 
     @Override
     protected void onPause() {
         Ui.holdScreen(this, false); // 1.4.11
+        PairUi.paused(this);
         resumed = false;
         if (voice != null && voice.recording()) {
             voice.stopRecord(false);
@@ -360,7 +355,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         ui.removeCallbacksAndMessages(null);
         if (pose != null) pose.close();
         if (voice != null) voice.release();
-        remote.stop();
+        // 1.4.18: the server is not stopped: the pitching screen under this one takes it back
         releasePlayer();
         super.onDestroy();
     }
@@ -706,12 +701,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     // ---------------------------------------------------------------- SETUP
 
+    /** 1.4.18: this screen takes the app's server (role, remote page, help camera) and keeps it listening */
     private void restartServer() {
-        if (!remote.running()) {
-            remote.start();
-            ui.removeCallbacks(publish);
-            ui.post(publish);
-        }
+        if (!resumed && Shot.name(this) == null) return;
+        remote.attach(this, this, "타격", "bat_remote.html", this);
+        if (!remote.running()) remote.start();
+        ui.removeCallbacks(publish);
+        ui.post(publish);
     }
 
     private int setTab;
@@ -806,7 +802,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     save();
                     showSetup();
                     if (i != 0 && !remote.auxConnected()) {
-                        toast("다른 폰의 W2-Ballpark 홈에서 타격 연습 탭 > 보조 카메라를 누르고 번호 " + remote.code + "를 넣어 주세요");
+                        toast("다른 폰의 W2-Ballpark 홈에서 타격 연습 탭 > 보조 카메라를 누르고 이 폰을 고르세요. 이 폰에 '허용' 창이 떠요");
                     }
                 }
             })));
@@ -1029,7 +1025,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "난이도", "쉬움(기본)은 맞는 범위가 넓어요. 공이 온 때와 0.18초 안, 높이 22cm 안이면 맞아요. 보통은 0.11초, 14cm예요. 계산 방법은 같고 범위만 달라요.",
                 "배트 높이 막대", "준비할 때 배트를 가로로 들고 있으면, 그 높이가 TV의 스트라이크 존 위에 하늘색 막대로 보여요. 옆 카메라 화면에도 같은 자리에 보여요. 어디로 휘두를지 미리 맞춰 볼 때 써요. 배트가 기울어 있거나 안 보이면 막대가 사라져요.",
                 "공 도착 표시", "공이 던져지면 존 둘레에 노란 테두리가 생겨 점점 좁아지고, 공이 플레이트에 온 순간 존과 딱 겹쳐요. 화면 아래 막대도 초록 칸까지 차요. 초록일 때 휘두르면 시간이 맞아요. TV 지연만큼 늦게 보여도 공과 같이 늦어서 그대로 맞춰 치면 돼요.",
-                "타자 그림", "옆 카메라 맞추기와 스윙 연습 화면에서 타자가 설 자리를 보여 주는 반투명 사람 그림이에요. 자동은 타자 가슴이 보이는 자리면 옆모습, 등이 보이면 뒷모습을 써요. 단순 그림은 예전 그림이에요.",
+                "타자 그림", "옆 카메라 맞추기와 스윙 연습 화면에서 타자가 설 자리를 보여 주는 반투명 사람 그림이에요. 자동은 카메라가 타자 등을 보는 자리면 뒷모습 그림, 가슴을 보는 자리면 단순 그림을 써요(두 사진 그림은 모두 등 쪽 모습이라서요). 옆모습·뒷모습을 고르면 어느 화면에서나 그 그림을 써요. 단순 그림은 예전 그림이에요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
                 "구종 고르기", "섞기, 정한 순서, 리모컨으로 고르기.",
@@ -1109,6 +1105,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     }
 
     private void showRemoteQr() {
+        remote.attach(this, this, "타격", "bat_remote.html", this);
+        if (!remote.running()) remote.start();
         String addr = remote.address();
         LinearLayout box = Ui.vbox(this);
         box.setPadding(Ui.dp(22), Ui.dp(16), Ui.dp(22), Ui.dp(8));
@@ -1128,13 +1126,20 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             t.setGravity(Gravity.CENTER);
             t.setTextIsSelectable(true);
             box.addView(t, Ui.lpTop(-2, -2, 8));
-            box.addView(Ui.text(this, "타격 전용 리모컨이에요 (투구 리모컨과 따로예요). 다른 폰 카메라로 QR을 찍거나, 다른 폰 W2-Ballpark 홈의 '리모컨 연결 > 이 폰을 리모컨으로'를 누르고 번호 "
-                    + remote.code + "를 넣어 주세요. 같은 와이파이여야 해요.", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+            box.addView(Ui.text(this, "다른 폰 W2-Ballpark 홈의 '리모컨 연결 > 이 폰을 리모컨으로'에서 이 폰을 누르면 이 폰에 '허용' 창이 떠요. 처음 한 번만 '허용'을 누르면 돼요. "
+                    + "투구로 바꿔도 연결은 그대로고 리모컨 화면도 따라 바뀌어요. 앱이 없는 폰은 카메라로 QR을 찍으면 인터넷 창에서 열려요(번호 " + remote.code + "). 같은 와이파이여야 해요.",
+                    12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
         }
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("타격 리모컨")
-                .setView(box)
+                .setView(Ui.scrollWrap(box))
                 .setPositiveButton("닫기", null)
+                .setNegativeButton("연결된 폰", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        openedFor = null; // stay here with the list open
+                        PairUi.showPaired(BatActivity.this);
+                    }
+                })
                 .setOnDismissListener(new DialogInterface.OnDismissListener() {
                     public void onDismiss(DialogInterface d) {
                         if ("qr".equals(openedFor)) {
@@ -4079,6 +4084,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     private final Runnable publish = new Runnable() {
         public void run() {
+            if (!remote.ownedBy(BatActivity.this)) return;
             StringBuilder sb = new StringBuilder("{\"ok\":true");
             sb.append(",\"run\":").append(running);
             sb.append(",\"done\":").append(done);
@@ -4122,8 +4128,16 @@ public class BatActivity extends Activity implements CameraController.Listener, 
 
     // ---------------------------------------------------------------- AUX: this phone is the help camera
 
+    private boolean askingAux;
+
     private void askAuxTarget() {
+        askAuxTarget(false);
+    }
+
+    /** 1.4.18: auto = the app was just opened on a phone used as the help camera: connect to the last batting phone by itself. */
+    private void askAuxTarget(boolean auto) {
         // this phone is not the batting phone now: its own server must not answer the search
+        askingAux = true;
         remote.stop();
         ui.removeCallbacks(publish);
         final EditText codeIn = new EditText(this);
@@ -4143,7 +4157,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         int sl = saved.indexOf('/');
         if (sl > 0) {
             hostIn.setText(saved.substring(0, sl));
-            codeIn.setText(saved.substring(sl + 1));
+            String c0 = saved.substring(sl + 1);
+            if (c0.matches("[0-9]{4}")) codeIn.setText(c0); // 1.4.18: a pairing key is not typed here
         }
         final TextView status = Ui.text(this, "같은 와이파이에서 타격 폰을 찾는 중이에요…", 13, Ui.YELLOW, false);
         LinearLayout box = Ui.vbox(this);
@@ -4152,12 +4167,25 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         // 1.4.11: every batting phone on the Wi-Fi as a button; a tap connects (the number is remembered)
         final LinearLayout phones = Ui.vbox(this);
         box.addView(phones, Ui.lpTop(-1, -2, 2));
-        final String[] picked = {null, null};
-        box.addView(Ui.text(this, "타격 폰(타자 옆 폰)의 타격 연습 설정에서 보조 카메라를 '포수 자리'나 '바닥'으로 하면 위에 나와요. 처음 한 번만 '타격 리모컨'에 나오는 4자리 번호를 넣어요. 이 폰은 공 결과만 보내고 영상은 안 보내요.",
+        box.addView(Ui.text(this, "타격 폰(타자 옆 폰)의 타격 연습 설정에서 보조 카메라를 '포수'나 '바닥'으로 하면 위에 나와요. 처음 한 번은 폰을 누르면 타격 폰에 '허용' 창이 떠요. 거기서 '허용'을 누르면 다음부터는 누르기만 하면 돼요. 이 폰은 공 결과만 보내고 영상은 안 보내요.",
                 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 6));
-        box.addView(codeIn, Ui.lpTop(-1, -2, 8));
-        box.addView(Ui.text(this, "타격 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
-        box.addView(hostIn, Ui.lpTop(-1, -2, 2));
+        // 1.4.18: the number and the address only when the list cannot help (an older app on the other phone)
+        final LinearLayout manual = Ui.vbox(this);
+        manual.addView(codeIn, Ui.lpTop(-1, -2, 4));
+        manual.addView(Ui.text(this, "타격 폰 주소", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 8));
+        manual.addView(hostIn, Ui.lpTop(-1, -2, 2));
+        manual.setVisibility(View.GONE);
+        final Button manualB = Ui.secondary(this, "번호로 직접 연결 (목록에 안 나올 때)", null);
+        manualB.setTextSize(12);
+        manualB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                manual.setVisibility(View.VISIBLE);
+                manualB.setVisibility(View.GONE);
+                if (codeIn.getText().length() == 0) codeIn.requestFocus();
+            }
+        });
+        box.addView(manualB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        box.addView(manual, Ui.lpTop(-1, -2, 4));
         final AlertDialog dlg = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("이 폰은 보조 카메라")
                 .setView(Ui.scrollWrap(box))
@@ -4170,23 +4198,19 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                             if (c.isEmpty()) c = h.substring(s + 1);
                             h = h.substring(0, s);
                         }
-                        if (h.isEmpty() || !c.matches("[0-9]{4}")) {
-                            toast("주소와 4자리 번호를 넣어 주세요");
+                        if (h.isEmpty() || !c.matches("[0-9a-z]{4,16}")) {
+                            toast("위 목록에서 폰을 누르거나, 주소와 4자리 번호를 넣어 주세요");
                             return;
                         }
-                        auxTarget = h + "/" + c;
-                        prefs.edit().putString("bat_auxAddr", auxTarget).apply();
-                        if (picked[0] != null && h.equals(picked[1])) {
-                            PhonePicker.saveCode(prefs, picked[0], c);
-                            prefs.edit().putString("bat_auxId", picked[0]).apply();
-                        }
-                        showAux();
+                        prefs.edit().remove("bat_auxId").apply();
+                        connectAux(h + "/" + c, null);
                     }
                 })
                 .setNegativeButton("취소", null)
                 .create();
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface d) {
+                askingAux = false;
                 if (screen != S_AUX && "aux".equals(openedFor)) {
                     openedFor = null;
                     finish();
@@ -4196,22 +4220,42 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             }
         });
         dlg.show();
+        PhonePicker.autoId = auto ? prefs.getString("bat_auxId", null) : null;
         PhonePicker.run(this, dlg, phones, status, "타격 폰", "타격", prefs.getString("bat_auxId", null), prefs, new PhonePicker.Pick() {
-            public void picked(RemoteServer.Found f, String code) {
-                picked[0] = f.id;
-                picked[1] = f.addr;
-                hostIn.setText(f.addr);
-                if (code != null) {
-                    codeIn.setText(code);
-                    dlg.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-                } else {
-                    codeIn.setText("");
-                    codeIn.requestFocus();
-                    status.setText(f.name + "의 '타격 리모컨'에 나오는 4자리 번호를 넣고 연결을 누르세요. 다음부터는 누르기만 하면 돼요.");
-                    status.setTextColor(Ui.YELLOW);
-                }
+            public void picked(RemoteServer.Found f, String key) {
+                connectAux(f.addr + "/" + key, f.id);
+                dlg.dismiss();
             }
         });
+    }
+
+    /** 1.4.18: this phone becomes the help camera of host/key; remembered, so it reconnects when the app opens. */
+    private void connectAux(String a, String id) {
+        auxTarget = a;
+        SharedPreferences.Editor e = prefs.edit().putString("bat_auxAddr", a).putString("client_last", "bataux");
+        if (id != null) e.putString("bat_auxId", id);
+        e.apply();
+        showAux();
+    }
+
+    /** 1.4.18: 연결 해제 on the help camera: the batting phone forgets it, and it stops reconnecting by itself. */
+    private void unpairAux() {
+        String a = auxTarget != null ? auxTarget : prefs.getString("bat_auxAddr", "");
+        int sl = a.indexOf('/');
+        if (sl > 0) {
+            final String url = "http://" + a.substring(0, sl) + "/bye/" + a.substring(sl + 1) + "?id=" + RemoteServer.phoneId(this);
+            new Thread(new Runnable() {
+                public void run() {
+                    RemoteServer.getText(url, 1500);
+                }
+            }, "w2-bye").start();
+        }
+        PhonePicker.forget(prefs, prefs.getString("bat_auxId", null));
+        prefs.edit().remove("client_last").apply();
+        toast("연결을 해제했어요. 다시 연결하면 타격 폰에서 '허용'을 한 번 더 눌러야 해요");
+        auxTarget = null;
+        if ("aux".equals(openedFor)) finish();
+        else showSetup();
     }
 
     private TextView auxStatus;
@@ -4269,7 +4313,12 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 showAux();
             }
         }));
-        Button[] bs = {colorB, placeB, swapB, flipB, endB};
+        Button byeB = Ui.secondary(this, "연결 해제", click(new Runnable() {
+            public void run() {
+                unpairAux();
+            }
+        }));
+        Button[] bs = {colorB, placeB, swapB, flipB, byeB, endB};
         for (Button b : bs) {
             b.setTextSize(12);
             Ui.fit(b);
@@ -4277,11 +4326,13 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (land) {
             bar.addView(Ui.row(this, 6, colorB, placeB), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
             bar.addView(Ui.row(this, 6, swapB, flipB), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
-            bar.addView(endB, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            bar.addView(Ui.row(this, 6, byeB, endB), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         } else {
-            LinearLayout r1 = new LinearLayout(this);
-            for (int i = 0; i < bs.length; i++) r1.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 4));
+            // 1.4.18: two rows of three (연결 해제 added)
+            LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this);
+            for (int i = 0; i < bs.length; i++) (i < 3 ? r1 : r2).addView(bs[i], Ui.weight(1, i % 3 == 0 ? 0 : 4));
             bar.addView(r1, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            bar.addView(r2, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         }
         View topSpace = new View(this); // no top bar here: the picture starts at the top
         f.addView(topSpace, new FrameLayout.LayoutParams(-1, 0, Gravity.TOP));
