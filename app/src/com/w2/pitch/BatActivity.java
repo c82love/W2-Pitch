@@ -182,6 +182,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        BatterFigure.init(this, prefs);
         History.init(this, prefs);
         poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
@@ -835,6 +836,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                     showSetup();
                 }
             })));
+            // 1.4.16: which see-through batter the side camera guide shows
+            cells.add(Ui.cell(this, "타자 그림", segB(BatterFigure.NAMES, BatterFigure.style, new Pick() {
+                public void pick(int i) {
+                    BatterFigure.style = i;
+                    prefs.edit().putInt(BatterFigure.PREF, i).apply();
+                    showSetup();
+                }
+            })));
             cells.add(Ui.cell(this, "TV 지연", Ui.cellButton(this, tvLagMs < 0 ? "재기 · 아직 안 잼" : "다시 재기 · " + tvLagMs + "ms", click(new Runnable() {
                 public void run() {
                     showSide();
@@ -1020,6 +1029,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "난이도", "쉬움(기본)은 맞는 범위가 넓어요. 공이 온 때와 0.18초 안, 높이 22cm 안이면 맞아요. 보통은 0.11초, 14cm예요. 계산 방법은 같고 범위만 달라요.",
                 "배트 높이 막대", "준비할 때 배트를 가로로 들고 있으면, 그 높이가 TV의 스트라이크 존 위에 하늘색 막대로 보여요. 옆 카메라 화면에도 같은 자리에 보여요. 어디로 휘두를지 미리 맞춰 볼 때 써요. 배트가 기울어 있거나 안 보이면 막대가 사라져요.",
                 "공 도착 표시", "공이 던져지면 존 둘레에 노란 테두리가 생겨 점점 좁아지고, 공이 플레이트에 온 순간 존과 딱 겹쳐요. 화면 아래 막대도 초록 칸까지 차요. 초록일 때 휘두르면 시간이 맞아요. TV 지연만큼 늦게 보여도 공과 같이 늦어서 그대로 맞춰 치면 돼요.",
+                "타자 그림", "옆 카메라 맞추기와 스윙 연습 화면에서 타자가 설 자리를 보여 주는 반투명 사람 그림이에요. 자동은 타자 가슴이 보이는 자리면 옆모습, 등이 보이면 뒷모습을 써요. 단순 그림은 예전 그림이에요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
                 "구종 고르기", "섞기, 정한 순서, 리모컨으로 고르기.",
