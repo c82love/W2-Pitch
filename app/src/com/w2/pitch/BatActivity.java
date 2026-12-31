@@ -1025,7 +1025,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "난이도", "쉬움(기본)은 맞는 범위가 넓어요. 공이 온 때와 0.18초 안, 높이 22cm 안이면 맞아요. 보통은 0.11초, 14cm예요. 계산 방법은 같고 범위만 달라요.",
                 "배트 높이 막대", "준비할 때 배트를 가로로 들고 있으면, 그 높이가 TV의 스트라이크 존 위에 하늘색 막대로 보여요. 옆 카메라 화면에도 같은 자리에 보여요. 어디로 휘두를지 미리 맞춰 볼 때 써요. 배트가 기울어 있거나 안 보이면 막대가 사라져요.",
                 "공 도착 표시", "공이 던져지면 존 둘레에 노란 테두리가 생겨 점점 좁아지고, 공이 플레이트에 온 순간 존과 딱 겹쳐요. 화면 아래 막대도 초록 칸까지 차요. 초록일 때 휘두르면 시간이 맞아요. TV 지연만큼 늦게 보여도 공과 같이 늦어서 그대로 맞춰 치면 돼요.",
-                "타자 그림", "옆 카메라 맞추기와 스윙 연습 화면에서 타자가 설 자리를 보여 주는 반투명 사람 그림이에요. 자동은 카메라가 타자 등을 보는 자리면 뒷모습 그림, 가슴을 보는 자리면 단순 그림을 써요(두 사진 그림은 모두 등 쪽 모습이라서요). 옆모습·뒷모습을 고르면 어느 화면에서나 그 그림을 써요. 단순 그림은 예전 그림이에요.",
+                "타자 그림", "카메라 맞추기와 스윙 연습 화면에서 타자가 설 자리를 보여 주는 반투명 사람 그림이에요. 자동은 화면마다 알맞은 그림을 우타·좌타에 맞춰 골라요: 옆 카메라에 가슴이 보이면 앞모습, 등이 보이면 뒷모습, 보조 카메라(포수 자리·바닥)는 옆모습, 스윙 연습은 대각선 모습이에요. 앞·뒤·옆·대각을 고르면 어느 화면에서나 그 모습을 써요. 단순은 예전 그림이에요.",
                 "TV 지연", "TV가 폰보다 늦게 보이는 시간을 재서 판정에서 빼요.",
                 "#고급", "",
                 "구종 고르기", "섞기, 정한 순서, 리모컨으로 고르기.",
@@ -2675,12 +2675,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             gt.setTextAlign(Paint.Align.LEFT);
         }
         if (screen == S_AUX) {
-            if (auxKind == 1) {
-                // a rough batter beyond the inside line, feet near the bottom
+            if (auxKind == 1 || auxKind == 2) {
+                // a rough batter beyond the inside line, feet near the bottom. 1.4.19: from the catcher's spot and
+                // from the floor the camera looks along the pitch line, so he is seen from the side, chest and face
+                // toward the plate (also on the floor, which had no person before)
                 float span = Math.abs(auxOut - auxIn) * w;
                 float bxp = x0 + (auxIn - (auxOut - auxIn) * 0.8f) * w;
                 float H = Math.min(h * 0.9f, span * 3.7f);
-                drawBatter(c, bxp, y0 + h * 0.95f, H, auxOut > auxIn ? 1 : -1, true, "타자 (대략)");
+                drawBatter(c, bxp, y0 + h * 0.95f, H, auxOut > auxIn ? -1 : 1, BatterFigure.VIEW_SIDE, "타자 (대략)");
             }
             return;
         }
@@ -2691,7 +2693,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         float H = zh / 0.44f;
         float bcx = px + dir * 0.5f * zh;
         float floorY = y0 + zBot * h + 0.28f * H;
-        drawBatter(c, bcx, floorY, H, dir, sideSeesChest(), null);
+        drawBatter(c, bcx, floorY, H, dir, sideSeesChest() ? BatterFigure.VIEW_FRONT : BatterFigure.VIEW_BACK, null);
         // 1.2.2: the batter's eyes go to the TV, not to this phone
         {
             float ex = bcx - dir * 0.08f * H, ey = floorY - 0.92f * H;
@@ -2737,8 +2739,8 @@ public class BatActivity extends Activity implements CameraController.Listener, 
      * batter should look. dir points to the catcher side, where the hands and bat go; front = the
      * camera sees the chest (false = the back).
      */
-    private void drawBatter(Canvas c, float cx, float floorY, float H, int dir, boolean front, String label) {
-        BatterFigure.draw(c, cx, floorY, H, dir, front, 130);
+    private void drawBatter(Canvas c, float cx, float floorY, float H, int dir, int view, String label) {
+        BatterFigure.draw(c, cx, floorY, H, dir, view, rhb, 130);
         if (label == null) return;
         float top = floorY - H * 1.0f;
         gt.setColor(0xDDE0E6EE);
