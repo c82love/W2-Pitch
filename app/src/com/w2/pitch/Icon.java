@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable;
 
 /** 1.2.0: small line icons for the home tiles and round buttons (drawn on a 24x24 grid, like the mockup). */
 final class Icon extends Drawable {
-    static final int HOME = 0, ROT = 1, STATS = 2, REMOTE = 3, TV = 4, AUX = 5, SET = 6, BALL = 7, BAT = 8, PLAY = 9, INFO = 10;
+    static final int HOME = 0, ROT = 1, STATS = 2, REMOTE = 3, TV = 4, AUX = 5, SET = 6, BALL = 7, BAT = 8, PLAY = 9, INFO = 10, SHARE = 11;
 
     private final int kind;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -115,6 +115,15 @@ final class Icon extends Drawable {
                 c.drawLine(12, 11, 12, 16.5f, p);
                 p.setStyle(Paint.Style.FILL);
                 c.drawCircle(12, 7.8f, 1.2f, p);
+                break;
+            case SHARE:
+                // 1.4.20: three dots joined, the usual Android share sign
+                c.drawLine(7, 12, 17, 6, p);
+                c.drawLine(7, 12, 17, 18, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(6, 12, 2.6f, p);
+                c.drawCircle(18, 5.5f, 2.6f, p);
+                c.drawCircle(18, 18.5f, 2.6f, p);
                 break;
             default:
                 break;
