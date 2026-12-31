@@ -1478,7 +1478,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "카메라 위치", "투수 뒤는 투수 뒤 삼각대에서 포수 쪽을, 바닥은 투수와 포수 사이 바닥의 작은 삼각대에서 포수 쪽을 봐요. 존은 자리마다 따로 기억해요.",
                 "카메라 위치 '포수 뒤 (머리 위)'", OVER_SAFETY,
                 "투수 던지는 손", "존 화면의 자리 그림에서 투수 모습만 바꿔요. 판정에는 아무 영향이 없어요.",
-                "자리 그림 (존 화면 '플레이트')", "존 화면에서 '플레이트'를 켜면 홈플레이트와 함께 사람 그림이 반투명으로 나와요. 투수 뒤·바닥은 포수 앞모습, 포수 뒤는 포수 뒷모습(던지는 손 쪽 어깨 너머)과 먼 투수, 옆 보조 카메라는 투수 쪽을 보는 포수 옆모습이에요. 실제 사람이 그림과 비슷하게 겹치면 폰 자리가 맞은 거예요. 오른쪽 '숙임' 막대는 폰이 숙여진 정도이고 초록 칸 안이면 좋아요 (포수 뒤는 5~10° 아래). 판정 계산은 그대로예요.",
+                "그림자 가이드", "존 화면에 사람 그림이 반투명으로 나와요. 존 설정의 '그림자 가이드'에서 켜고 끌 수 있어요. 투수 뒤·바닥은 포수 앞모습, 포수 뒤는 포수 뒷모습(던지는 손 쪽 어깨 너머)과 먼 투수, 옆 보조 카메라는 투수 쪽을 보는 포수 옆모습이에요. 실제 사람이 그림과 비슷하게 겹치면 폰 자리가 맞은 거예요. 오른쪽 '숙임' 막대는 폰이 숙여진 정도이고 초록 칸 안이면 좋아요 (포수 뒤는 5~10° 아래). 판정 계산은 그대로예요.",
                 "판정 강도", "엄격은 헛판정이 적고 가끔 놓쳐요. 관대는 반대예요.",
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
                 "판정 외치기", "켜면 판정이 나올 때마다 '스트라이크', '볼'을 소리로 말해요. 소리는 음성 탭에서 바꿔요.",
@@ -2930,6 +2930,29 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         });
         gp.setContentDescription("플레이트 간격 늘리기");
         p.addView(Ui.row(this, 6, gm, plateGapText, gp), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        // 1.4.23: the people drawn to place the phone by, on or off
+        p.addView(Ui.text(this, "그림자 가이드 (폰 자리 맞추기용 사람 그림)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
+        final Button figOn = Ui.choice(this, "켬", false, null), figOff = Ui.choice(this, "끔", false, null);
+        final Runnable figUi = new Runnable() {
+            @Override
+            public void run() {
+                boolean on = prefs.getBoolean("fig_show", true);
+                Ui.setChoice(figOn, on);
+                Ui.setChoice(figOff, !on);
+            }
+        };
+        View.OnClickListener figL = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.edit().putBoolean("fig_show", v == figOn).apply();
+                figUi.run();
+                applyPlateGuide();
+            }
+        };
+        figOn.setOnClickListener(figL);
+        figOff.setOnClickListener(figL);
+        figUi.run();
+        p.addView(Ui.row(this, 6, figOn, figOff), Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         Button resetB = Ui.secondary(this, "처음 위치로", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2958,7 +2981,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         boolean on = prefs.getBoolean("plate_show", true);
         platePill.setBackground(Ui.ripple(on ? Ui.round(Ui.SEL_BG, Ui.SEL, 999, 2) : Ui.round(0xCC0E1116, Ui.BORDER, 999, 1)));
         platePill.setTextColor(on ? Ui.SEL_TEXT : Ui.SUB);
-        platePill.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트와 사람 그림, 지금 " + (on ? "켬" : "끔"));
+        platePill.setContentDescription("플레이트 보이기, 폰 자리 맞추기용 홈플레이트 그림, 지금 " + (on ? "켬" : "끔"));
     }
 
     /** the zone screen's home plate drawing: on or off, and for which camera spot */
@@ -2968,7 +2991,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         overlay.plateCam = show && !auxMode ? camIndex() : -1;
         overlay.plateGapM = plateGapCm() / 100f;
         // 1.4.22: the people drawn with the plate, to place the phone by
-        overlay.figCam = show ? (auxMode ? 3 : camIndex()) : -1;
+        overlay.figCam = prefs.getBoolean("fig_show", true) ? (auxMode ? 3 : camIndex()) : -1;
         overlay.figRightHand = prefs.getBoolean("pitch_hand_r", true);
         overlay.figPitcherLeft = prefs.getInt("entry_side", 2) != 3;
         overlay.figPitchM = pitchDist;

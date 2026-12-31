@@ -363,7 +363,6 @@ final class OverlayView extends View {
             if (figCam == 2) FieldFigure.draw(c, figRightHand ? FieldFigure.PITCHER_RIGHT : FieldFigure.PITCHER_LEFT, w * 0.5f, h * 0.43f, h * 0.23f);
             else {
                 FieldFigure.draw(c, FieldFigure.CATCHER_FRONT, w * 0.5f, h * 0.66f, h * 0.22f);
-                if (figCam == 0) pitcherBack(c, w * 0.5f, h * 0.98f, h * 0.55f);
             }
             return;
         }
@@ -383,21 +382,9 @@ final class OverlayView extends View {
             float fh = 1.1f * pxPerM * k;
             if (fh > h * 0.8f) fh = h * 0.8f;
             FieldFigure.draw(c, FieldFigure.CATCHER_FRONT, cx, foot, fh);
-            // behind the pitcher: his back in front, beside the line to the plate (the floor phone is past him)
-            if (figCam != 0) return;
-            float dp = Math.max(1.5f, dZone - Math.max(1f, figPitchM) - 0.3f), kp = dZone / dp;
-            pitcherBack(c, cx - 0.35f * pxPerM * kp, horizon + camH * pxPerM * kp, 1.6f * pxPerM * kp);
         }
     }
 
-    /** the pitcher from behind, if its picture is there yet (kept to the picture's bottom) */
-    private void pitcherBack(Canvas c, float cx, float foot, float fh) {
-        int k = figRightHand ? FieldFigure.PITCHER_BACK_RIGHT : FieldFigure.PITCHER_BACK_LEFT;
-        if (!FieldFigure.has(k)) return;
-        float maxFoot = getHeight() * 1.0f;
-        if (foot > maxFoot) foot = maxFoot;
-        FieldFigure.draw(c, k, cx, foot, Math.min(fh, getHeight() * 0.7f));
-    }
 
     /** the phone's tilt on a short bar at the right edge, with the good range in green */
     private void drawTilt(Canvas c) {
