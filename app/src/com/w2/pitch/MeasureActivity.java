@@ -144,6 +144,7 @@ public class MeasureActivity extends Activity implements GLSurfaceView.Renderer 
     protected void onResume() {
         super.onResume();
         Ui.holdScreen(this, true); // 1.4.11
+        PairUi.resumed(this); // 1.4.18: another phone's '허용' window shows here too
         if (session == null) {
             try {
                 ArCoreApk.InstallStatus st = ArCoreApk.getInstance().requestInstall(this, !installAsked);
@@ -174,6 +175,7 @@ public class MeasureActivity extends Activity implements GLSurfaceView.Renderer 
     @Override
     protected void onPause() {
         Ui.holdScreen(this, false); // 1.4.11
+        PairUi.paused(this);
         super.onPause();
         gl.onPause();
         if (session != null) session.pause();

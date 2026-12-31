@@ -47,7 +47,9 @@ final class BatterFigure {
         fill.setColor(alpha / 2 << 24);
         c.drawOval(Math.min(X(-0.30f), X(0.28f)), Y(-0.022f), Math.max(X(-0.30f), X(0.28f)), Y(0.022f), fill);
         // 1.4.16: the user's own batter pictures (uniform folds kept), when chosen and loaded
-        int pic = style == STYLE_AUTO ? (front ? 0 : 1) : style == STYLE_SIDE ? 0 : style == STYLE_BACK ? 1 : -1;
+        // 1.4.18: both pictures show the batter's back, so where the camera sees the chest (front) the plain
+        // figure is used; the back picture only where the camera really sees the back
+        int pic = style == STYLE_AUTO ? (front ? -1 : 1) : style == STYLE_SIDE ? 0 : style == STYLE_BACK ? 1 : -1;
         if (pic >= 0 && pics[pic] != null) {
             picture(c, pic, alpha);
             return;
