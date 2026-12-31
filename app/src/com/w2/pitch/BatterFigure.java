@@ -70,7 +70,8 @@ final class BatterFigure {
     static final String[] NAMES = {"자동", "옆모습", "뒷모습", "단순 그림"};
     static int style = STYLE_AUTO;
     private static final String[] FILES = {"batter/side.png", "batter/back.png"};
-    /** per picture: middle of the feet (x), top of the head (y), bottom of the feet (y), in picture pixels; both face +x (toward the pitcher) */
+    /** per picture: middle of the feet (x), top of the head (y), bottom of the feet (y), in picture pixels; 1.4.17: both are drawn
+     *  like the drawn figure for dir +1 (hands at the back shoulder on the right = catcher side, face toward the pitcher on the left) */
     private static final float[][] META = {{213.1f, 151.4f, 851.4f}, {183.2f, 88.7f, 788.7f}};
     private static final Bitmap[] pics = new Bitmap[2];
     private static final Paint picPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -95,9 +96,10 @@ final class BatterFigure {
         float[] m = META[k];
         float s = h / (m[2] - m[1]);
         mx.reset();
-        // the drawn figure faces -x for dir +1, the pictures face +x: mirror them then
+        // 1.4.17: the pictures already face the way the drawn figure does for dir +1; mirror them only for dir -1
+        // (1.4.16 had this the wrong way round, so the batter faced away from the pitcher)
         mx.postTranslate(-m[0], -m[2]);
-        mx.postScale(dir > 0 ? -s : s, s);
+        mx.postScale(dir > 0 ? s : -s, s);
         mx.postTranslate(cx, fy);
         picPaint.setAlpha(alpha);
         c.drawBitmap(b, mx, picPaint);
