@@ -179,6 +179,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
+        History.init(this, prefs); // 1.4.14: keep each day's records for 지난 기록
         game = Game.load(prefs);
         game.save(prefs);
         cam = prefs.getString("cam", "pitcher");
@@ -662,6 +663,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             @Override
             public void onClick(View v) {
                 statsTab = homeMode;
+                statsDay = null; // 1.4.14: the tile always opens today
                 showStats();
             }
         }));
@@ -1608,6 +1610,101 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     // ---------------------------------------------------------------- stats screen
 
     private int statsTab;
+    /** 1.4.14: the day shown in 기록 (yyyyMMdd), null = today */
+    private String statsDay;
+
+    private static String todayKey() {
+        return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+    }
+
+    private boolean pastDay() {
+        return statsDay != null && !statsDay.equals(todayKey());
+    }
+
+    private static Date dayDate(String day) {
+        try {
+            return new SimpleDateFormat("yyyyMMdd", Locale.US).parse(day);
+        } catch (Exception e) {
+            return new Date();
+        }
+    }
+
+    /** "M월 d일" of the day shown */
+    private String statsDayText() {
+        return new SimpleDateFormat("M월 d일", Locale.KOREA).format(pastDay() ? dayDate(statsDay) : new Date());
+    }
+
+    /** 1.4.14: days with records (today always first), newest first */
+    private List<String> recordDays() {
+        List<String> out = new ArrayList<String>();
+        String t = todayKey();
+        out.add(t);
+        for (String d : History.days()) if (d.compareTo(t) < 0) out.add(d);
+        return out;
+    }
+
+    /** 1.4.14: ◀ day ▶ under the tabs; tapping the day lists every day that has records */
+    private View dayPicker() {
+        final List<String> days = recordDays();
+        final String cur = pastDay() ? statsDay : todayKey();
+        int at = Math.max(0, days.indexOf(cur));
+        final String older = at + 1 < days.size() ? days.get(at + 1) : null;
+        final String newer = at > 0 ? days.get(at - 1) : null;
+        Button prev = Ui.secondary(this, "◀ 전날", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (older != null) {
+                    statsDay = older;
+                    showStats();
+                }
+            }
+        });
+        prev.setEnabled(older != null);
+        prev.setAlpha(older != null ? 1f : 0.4f);
+        Button next = Ui.secondary(this, "다음 날 ▶", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (newer != null) {
+                    statsDay = newer.equals(todayKey()) ? null : newer;
+                    showStats();
+                }
+            }
+        });
+        next.setEnabled(newer != null);
+        next.setAlpha(newer != null ? 1f : 0.4f);
+        Button pick = Ui.secondary(this, (pastDay() ? "" : "오늘 · ") + new SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(dayDate(cur)) + " ▾",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String[] names = new String[days.size()];
+                        for (int i = 0; i < days.size(); i++) {
+                            names[i] = (i == 0 ? "오늘 · " : "") + new SimpleDateFormat("yyyy년 M월 d일 (E)", Locale.KOREA).format(dayDate(days.get(i)));
+                        }
+                        new AlertDialog.Builder(MainActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                                .setTitle("기록을 볼 날")
+                                .setItems(names, new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        statsDay = w == 0 ? null : days.get(w);
+                                        showStats();
+                                    }
+                                })
+                                .setNegativeButton("닫기", null)
+                                .show();
+                    }
+                });
+        pick.setSingleLine(true);
+        pick.setTextColor(pastDay() ? Ui.YELLOW : Ui.TEXT);
+        LinearLayout row = new LinearLayout(this);
+        row.addView(prev, new LinearLayout.LayoutParams(0, Ui.dp(44), 1));
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, Ui.dp(44), 1.4f);
+        mp.leftMargin = Ui.dp(8);
+        row.addView(pick, mp);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, Ui.dp(44), 1);
+        np.leftMargin = Ui.dp(8);
+        row.addView(next, np);
+        return row;
+    }
 
     /** 오늘 기록 top: home button, title and the 투구 | 타격 tabs. */
     private View statsHead(boolean land, String sub) {
@@ -1620,7 +1717,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 showStart();
             }
         }), new LinearLayout.LayoutParams(Ui.dp(48), Ui.dp(48)));
-        TextView t = Ui.text(this, "오늘 기록", 20, Ui.TEXT, true);
+        TextView t = Ui.text(this, pastDay() ? "지난 기록" : "오늘 기록", 20, Ui.TEXT, true);
         t.setSingleLine(true);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(land ? -2 : 0, -2, land ? 0 : 1);
         tp.leftMargin = Ui.dp(10);
@@ -1637,6 +1734,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         box.addView(header);
         if (!land) box.addView(tabs, Ui.lpTop(-1, -2, 8));
+        box.addView(dayPicker(), Ui.lpTop(-1, -2, 8));
         if (sub != null) box.addView(Ui.text(this, sub, 12, Ui.SUB2, false), Ui.lpTop(-1, -2, 8));
         return box;
     }
@@ -1654,8 +1752,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             return;
         }
 
+        // 1.4.14: an earlier day is read from its own file and only shown (no delete, no 이어서 던지기)
+        final boolean past = pastDay();
+        final Game game = past ? Game.parse(statsDay, History.read("pitch", statsDay)) : this.game;
         int total = 0, strikes = 0, k = 0, bb = 0;
         int games = game.gameCount();
+        int played = 0;
         Game.Tally curT = null;
         // 1.3.3: one line per game, each with its own 지우기
         LinearLayout gameRows = Ui.vbox(this);
@@ -1663,6 +1765,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             List<Game.Pitch> ps = game.ofGame(g);
             if (ps.isEmpty()) continue;
             Game.Tally t = Game.tally(ps);
+            played++;
             total += t.total;
             strikes += t.strikes;
             k += t.k;
@@ -1671,9 +1774,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             appendChip(results, g + "경기 · 공 " + t.total + "개", Ui.SUB2);
             for (String e : t.events) appendChip(results, e, "삼진".equals(e) ? Ui.RED : Ui.GREEN);
             if (t.total > t.curStart) appendChip(results, "진행 중 " + t.b + "볼 " + t.s + "스트", Ui.SUB);
-            if (g == game.gameNo) curT = t;
+            if (g == game.gameNo && !past) curT = t;
             final int gg = g;
-            gameRows.addView(recordRow(results, () -> confirmDelete(gg + "경기 기록을 지울까요?",
+            gameRows.addView(recordRow(results, past ? null : () -> confirmDelete(gg + "경기 기록을 지울까요?",
                     gg + "경기에 던진 공 " + t.total + "개가 지워지고 되돌릴 수 없어요.", () -> {
                         game.removeGame(gg);
                         game.save(prefs);
@@ -1681,8 +1784,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     })), Ui.lpTop(-1, -2, 6));
         }
 
-        String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date());
-        if (games > 0) sub += " · " + Math.max(1, countGames()) + "경기";
+        String sub = statsDayText();
+        if (games > 0) sub += " · " + Math.max(1, played) + "경기";
         if (curT != null) sub += " · 지금 " + curT.inning + "회";
         View header = statsHead(land, sub);
 
@@ -1722,7 +1825,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         }
         cards.addView(Ui.text(this, "타석 결과", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         if (gameRows.getChildCount() == 0) {
-            cards.addView(Ui.text(this, "아직 던진 공이 없어요", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+            cards.addView(Ui.text(this, past ? "이날은 던진 공 기록이 없어요" : "아직 던진 공이 없어요", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         } else {
             cards.addView(gameRows, Ui.lpTop(-1, -2, 0));
         }
@@ -1769,6 +1872,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             }
         });
         clear.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
+        if (past) {
+            buttons.setVisibility(View.GONE);
+            clear.setVisibility(View.GONE);
+        }
 
         LinearLayout body = Ui.vbox(this);
         body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
@@ -1792,12 +1899,6 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         setScreen(pageScroll(body));
     }
 
-    private int countGames() {
-        int n = 0;
-        for (int g = 1; g <= game.gameCount(); g++) if (!game.ofGame(g).isEmpty()) n++;
-        return n;
-    }
-
     /** 1.3.3: one record line with its own 지우기 button on the right */
     private View recordRow(CharSequence text, final Runnable onDelete) {
         LinearLayout r = new LinearLayout(this);
@@ -1807,6 +1908,10 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         TextView t = Ui.text(this, "", 13, Ui.TEXT, false);
         t.setText(text);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        if (onDelete == null) {
+            r.setPadding(Ui.dp(12), Ui.dp(8), Ui.dp(12), Ui.dp(8));
+            return r; // 1.4.14: earlier days are only shown
+        }
         Button d = Ui.secondary(this, "지우기", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1839,10 +1944,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** 1.3.3: today's TV batting sessions (kept when a session ends with its summary) */
     private void showBatStats(boolean land) {
-        final List<BatLog.Session> list = BatLog.load(prefs);
+        final boolean past = pastDay();
+        final List<BatLog.Session> list = past ? BatLog.parse(History.read("bat", statsDay)) : BatLog.load(prefs);
         LinearLayout body = Ui.vbox(this);
         body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
-        String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + " · TV 타격 연습 " + list.size() + "번";
+        String sub = statsDayText() + " · TV 타격 연습 " + list.size() + "번";
         body.addView(statsHead(land, sub));
         int thrown = 0, hits = 0, early = 0, late = 0, miss = 0;
         for (BatLog.Session x : list) {
@@ -1856,7 +1962,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 statCard("빠름·늦음", early + "·" + late, Ui.YELLOW), statCard("헛스윙", String.valueOf(miss), Ui.RED)), Ui.lpTop(-1, -2, 12));
         body.addView(Ui.text(this, "연습별 기록", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         if (list.isEmpty()) {
-            body.addView(Ui.text(this, "오늘은 아직 TV 타격 기록이 없어요. 연습을 끝내고 정리 화면이 나오면 여기에 모여요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+            body.addView(Ui.text(this, past ? "이날은 TV 타격 기록이 없어요." : "오늘은 아직 TV 타격 기록이 없어요. 연습을 끝내고 정리 화면이 나오면 여기에 모여요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         }
         for (int i = list.size() - 1; i >= 0; i--) {
             final BatLog.Session x = list.get(i);
@@ -1864,7 +1970,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             String when = new SimpleDateFormat("a h:mm", Locale.KOREA).format(new Date(x.when));
             String line = (i + 1) + "번째 · " + when + " · 공 " + x.thrown + "개\n정타 " + x.hits + " · 빠름 " + x.early + " · 늦음 " + x.late
                     + " · 헛스윙 " + x.misses + (x.mode == 1 ? "\n" + x.pas + "타석 · 안타 " + x.abHits + " · 볼넷 " + x.walks + " · 삼진 " + x.ks : "");
-            body.addView(recordRow(line, () -> confirmDelete((idx + 1) + "번째 타격 기록을 지울까요?", when + "에 한 연습 기록이 지워지고 되돌릴 수 없어요.", () -> {
+            body.addView(recordRow(line, past ? null : () -> confirmDelete((idx + 1) + "번째 타격 기록을 지울까요?", when + "에 한 연습 기록이 지워지고 되돌릴 수 없어요.", () -> {
                 List<BatLog.Session> l = BatLog.load(prefs);
                 if (idx < l.size()) l.remove(idx);
                 BatLog.save(prefs, l);
@@ -1877,7 +1983,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 openBatting("setup");
             }
         }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
-        if (!list.isEmpty()) {
+        if (!list.isEmpty() && !past) {
             body.addView(Ui.outline(this, "오늘 타격 기록 모두 지우기", Ui.RED, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1892,12 +1998,20 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     }
 
     private File swingToday() {
-        return new File(new File(getFilesDir(), "swing"), "day-" + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".txt");
+        return swingFile(todayKey());
+    }
+
+    private File swingFile(String day) {
+        return new File(new File(getFilesDir(), "swing"), "day-" + day + ".txt");
     }
 
     private List<String> swingLines() {
+        return swingLines(todayKey());
+    }
+
+    private List<String> swingLines(String day) {
         List<String> out = new ArrayList<String>();
-        File f = swingToday();
+        File f = swingFile(day);
         if (!f.exists()) return out;
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"))) {
             String l;
@@ -1923,10 +2037,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** 1.3.3: today's swings from swing practice (body points only, this phone only) */
     private void showSwingStats(boolean land) {
-        final List<String> lines = swingLines();
+        final boolean past = pastDay();
+        final List<String> lines = past ? swingLines(statsDay) : swingLines();
         LinearLayout body = Ui.vbox(this);
         body.setPadding(Ui.dp(14), Ui.dp(12), Ui.dp(14), Ui.dp(12));
-        String sub = new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + " · 스윙 " + lines.size() + "번";
+        String sub = statsDayText() + " · 스윙 " + lines.size() + "번";
         body.addView(statsHead(land, sub));
         int okHead = 0, okHip = 0, okPath = 0, n = 0;
         List<String[]> rows = new ArrayList<String[]>();
@@ -1949,13 +2064,13 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 statCard("엉덩이 먼저", String.valueOf(okHip), Ui.GREEN), statCard("평평하게", String.valueOf(okPath), Ui.YELLOW)), Ui.lpTop(-1, -2, 12));
         body.addView(Ui.text(this, "스윙별 기록 (느린 다시보기는 스윙 연습 > 오늘 스윙 보기)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 12));
         if (lines.isEmpty()) {
-            body.addView(Ui.text(this, "오늘은 아직 스윙 연습 기록이 없어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
+            body.addView(Ui.text(this, past ? "이날은 스윙 연습 기록이 없어요." : "오늘은 아직 스윙 연습 기록이 없어요.", 13, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         }
         for (int i = rows.size() - 1; i >= 0; i--) {
             String[] r = rows.get(i);
             if (r == null) continue;
             final int idx = i;
-            body.addView(recordRow((i + 1) + "번째 스윙 · " + r[0] + "\n" + r[1], () -> confirmDelete((idx + 1) + "번째 스윙을 지울까요?",
+            body.addView(recordRow((i + 1) + "번째 스윙 · " + r[0] + "\n" + r[1], past ? null : () -> confirmDelete((idx + 1) + "번째 스윙을 지울까요?",
                     "이 스윙 기록(뼈대)이 지워지고 되돌릴 수 없어요. 최고 스윙으로 따로 저장한 것은 남아요.", () -> {
                         List<String> l = swingLines();
                         if (idx < l.size()) l.remove(idx);
@@ -1969,7 +2084,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 startActivity(new Intent(MainActivity.this, SwingActivity.class));
             }
         }), Ui.lpTop(-1, Ui.dp(Ui.H), 16));
-        if (!lines.isEmpty()) {
+        if (!lines.isEmpty() && !past) {
             body.addView(Ui.outline(this, "오늘 스윙 기록 모두 지우기", Ui.RED, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {

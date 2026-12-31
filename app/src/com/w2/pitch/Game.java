@@ -193,14 +193,21 @@ final class Game {
             if (!Float.isNaN(p.kmh)) sb.append(",v").append(Math.round(p.kmh * 10f) / 10f);
         }
         prefs.edit().putString("day", day).putInt("gameNo", gameNo).putString("pitches", sb.toString()).apply();
+        History.write("pitch", day, sb.toString()); // 1.4.14: the day's own file, for 지난 기록
     }
 
     static Game load(SharedPreferences prefs) {
-        Game g = new Game();
-        g.day = prefs.getString("day", "");
+        Game g = parse(prefs.getString("day", ""), prefs.getString("pitches", ""));
         g.gameNo = prefs.getInt("gameNo", 1);
-        String s = prefs.getString("pitches", "");
-        if (s.length() > 0) {
+        g.rollDay();
+        return g;
+    }
+
+    /** 1.4.14: one day's pitches from their saved text (also for earlier days in 기록). */
+    static Game parse(String day, String s) {
+        Game g = new Game();
+        g.day = day;
+        if (s != null && s.length() > 0) {
             for (String part : s.split(";")) {
                 String[] f = part.split(",");
                 if (f.length < 4) continue;
@@ -221,7 +228,9 @@ final class Game {
                 }
             }
         }
-        g.rollDay();
+        int top = 1;
+        for (Pitch p : g.all) top = Math.max(top, p.game);
+        g.gameNo = top;
         return g;
     }
 }
