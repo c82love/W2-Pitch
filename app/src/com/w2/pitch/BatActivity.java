@@ -182,6 +182,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        History.init(this, prefs);
         poseWanted = PoseHelper.wanted(this);
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         loadPrefs();

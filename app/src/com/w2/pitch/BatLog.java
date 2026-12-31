@@ -63,8 +63,13 @@ final class BatLog {
     static List<Session> load(SharedPreferences p) {
         List<Session> out = new ArrayList<Session>();
         if (!today().equals(p.getString("bat_log_day", ""))) return out;
-        String s = p.getString("bat_log", "");
-        if (s.length() == 0) return out;
+        return parse(p.getString("bat_log", ""));
+    }
+
+    /** 1.4.14: sessions from their saved text (also for earlier days in 기록). */
+    static List<Session> parse(String s) {
+        List<Session> out = new ArrayList<Session>();
+        if (s == null || s.length() == 0) return out;
         for (String l : s.split(";")) {
             Session x = Session.parse(l);
             if (x != null) out.add(x);
@@ -79,6 +84,7 @@ final class BatLog {
             b.append(s.line());
         }
         p.edit().putString("bat_log_day", today()).putString("bat_log", b.toString()).apply();
+        History.write("bat", today(), b.toString()); // 1.4.14
     }
 
     static void add(SharedPreferences p, Session s) {
