@@ -1945,6 +1945,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         sideInfo = Ui.text(this, "", 13, Ui.YELLOW, true);
         sideInfo.setMaxLines(2);
         sideInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        // 1.4.13: no extra space above/below the lines, so a 2-line warning is not cut at the bottom (S25+ portrait)
+        sideInfo.setLineSpacing(0, 1f);
+        sideInfo.setIncludeFontPadding(false);
         addGuideText(null, land);
 
         // 1.3.1: the words and buttons sit beside the picture (strip on the right lying down,

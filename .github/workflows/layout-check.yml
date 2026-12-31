@@ -15,6 +15,16 @@ jobs:
   screens:
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    # 1.4.13: S25+ 크기(1080x2340)와 A7 크기(1080x1920)를 세로·가로 따로 동시에 돌려요.
+    # (전에는 화면 크기 바꾸기가 먹지 않아 늘 1080x1920으로 돌았고, 한 번에 다 돌다 중간에 멈추곤 했어요.)
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ['1080x2340', '1080x1920']
+        orient: ['2', '1']
+    env:
+      W2SIZE: ${{ matrix.size }}
+      W2ORIENT: ${{ matrix.orient }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,7 +59,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -skin ${{ matrix.size }}
           script: bash tools/layout-shots.sh
 
       - name: Problems found
@@ -60,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: w2-pitch-screens
+          name: w2-pitch-screens-${{ matrix.size }}-${{ matrix.orient }}
           path: shots/
           retention-days: 1
           if-no-files-found: ignore

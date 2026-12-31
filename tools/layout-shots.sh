@@ -10,6 +10,9 @@ SIZE=${W2SIZE:-1080x2340}
 DENS=${W2DENS:-450}
 adb shell wm size $SIZE
 adb shell wm density $DENS
+sleep 2
+# 1.4.13: show which size really took effect
+echo "화면 크기: $(adb shell wm size | tr '\r\n' '  ') / $(adb shell wm density | tr '\r\n' '  ')"
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put secure immersive_mode_confirmations confirmed
 sleep 3
@@ -20,7 +23,7 @@ bat:setup_basic bat:setup_adv bat:setup_voice bat:setup_help bat:qr bat:pitcher 
 swing:place swing:cam swing:replay swing:compare swing:compare_over swing:compare_ref swing:list swing:ref swing:ref_done swing:help"
 
 : > shots/summary.txt
-for O in 2 1; do
+for O in ${W2ORIENT:-2 1}; do
   [ "$O" = 2 ] && ON="세로" || ON="가로"
   for S in $SHOTS; do
     N="$O-${S//:/_}"
