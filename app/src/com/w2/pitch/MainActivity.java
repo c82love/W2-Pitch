@@ -1659,6 +1659,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }
         });
+        prev.setMinWidth(0);
+        prev.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
         prev.setEnabled(older != null);
         prev.setAlpha(older != null ? 1f : 0.4f);
         Button next = Ui.secondary(this, "다음 날 ▶", new View.OnClickListener() {
@@ -1670,9 +1672,11 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
             }
         });
+        next.setMinWidth(0);
+        next.setPadding(Ui.dp(4), 0, Ui.dp(4), 0);
         next.setEnabled(newer != null);
         next.setAlpha(newer != null ? 1f : 0.4f);
-        Button pick = Ui.secondary(this, (pastDay() ? "" : "오늘 · ") + new SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(dayDate(cur)) + " ▾",
+        Button pick = Ui.secondary(this, new SimpleDateFormat("M월 d일 (E)", Locale.KOREA).format(dayDate(cur)) + " ▾",
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -1694,6 +1698,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     }
                 });
         pick.setSingleLine(true);
+        pick.setMinWidth(0);
+        pick.setPadding(Ui.dp(4), 0, Ui.dp(4), 0); // 1.4.15: the whole date fits on a narrow phone
         pick.setTextColor(pastDay() ? Ui.YELLOW : Ui.TEXT);
         LinearLayout row = new LinearLayout(this);
         row.addView(prev, new LinearLayout.LayoutParams(0, Ui.dp(44), 1));
