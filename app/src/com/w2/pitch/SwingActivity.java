@@ -812,6 +812,11 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void caught(SwingMath.Swing s, String msg) {
         s.when = System.currentTimeMillis();
         lastSwingNano = System.nanoTime();
+        // 1.4.29: kept for the replay: the zone, where the bat went lowest and the target row (before it moves on)
+        s.zt = zoneT;
+        s.zb = zoneB;
+        s.hitQ = s.contact >= 0 && s.contact < s.n() ? hitHeight(s, s.contact) : Float.NaN;
+        s.teeRow = drill == DRILL_TEE ? teeRow : -1;
         s.drill = drillResult(s);
         if (s.drill != null) msg = s.drill;
         attachVideo(s);
@@ -1950,7 +1955,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
         left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
-        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때 · 흰 상자: 존(노란 칸: 목표) · 굵은 선: 배트가 가장 낮게 지나간 높이(초록 맞음, 주황 안 맞음)", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
         // 1.4.24: standing up, the picture is as big as it can be with the results still under it on one screen;
         // from '보기' down it scrolls
@@ -3301,7 +3306,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "#놀이 (자유 스윙 · 티 배팅 · 리듬 타격)", "",
                 "스트라이크 존", "플레이트 위에 내 몸에 맞춘 존이 보여요. 위쪽은 어깨와 엉덩이의 가운데, 아래쪽은 무릎이에요. 멀리 서면 화면 속 몸이 작아지니 존도 높이와 폭이 같이 작아져요. 손을 멈추고 서 있을 때만 천천히 따라 움직여요.",
                 "배트 높이 막대", "배트를 가로로 들고 있으면 그 높이에 하늘색 막대가 떠요. 배트 끝과 손이 비슷한 높이일 때만 보여요. 배트 색을 아직 안 잡았으면 손 높이로 보여요.",
-                "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 노랗게 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 한 번 치면 다른 칸으로 바뀌어요.",
+                "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 노랗게 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 다시보기에는 존과 목표 칸이 같이 그려지고, 배트가 가장 낮게 지나간 높이가 굵은 선으로 보여요(맞으면 초록, 안 맞으면 주황). 그래서 헛스윙이 존보다 위였는지 아래였는지 바로 알 수 있어요. 한 번 치면 다른 칸으로 바뀌어요.",
                 "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 노란 칸까지 맞히면 '딱 맞았어요'예요. 보통은 노란 칸을 지나야 맞아요. 어려움은 노란 칸 안을 지나야 맞아요. 쉬움은 존 위아래로 조금, 보통은 노란 칸 위아래로 조금 넉넉하게 봐요. 쉬움에서는 보통 세기로 휘둘러도 스윙으로 세요. 배트 높이는 공을 맞히는 순간쯤 배트가 가장 낮게 내려온 곳으로 봐요.",
                 "리듬 타격", "타자 자리에 서서 기다리면 '삐, 삐, 삐익' 소리가 나요. '삐익'이 시작되는 때에 맞춰 공을 친다는 느낌으로 휘둘러요. 다시보기에 몇 초 빨랐는지, 늦었는지 나와요. 0.05초 안이면 딱 맞은 거예요. 폰 소리가 늦게 나는 만큼 조금 늦게 나올 수 있어요.",
                 "#결과 보는 법", "",
@@ -3404,6 +3409,51 @@ public class SwingActivity extends Activity implements CameraController.Listener
             String phase = now < m.t[m.start] ? "준비" : now < m.t[m.contact] - 0.02f ? "스윙" : Math.abs(rel) <= 0.04f ? "맞는 순간" : "마무리";
             p.setColor(Math.abs(rel) <= 0.04f ? Ui.YELLOW : Ui.SUB2);
             c.drawText(phase, W - Ui.dp(8), Ui.dp(20), p);
+        }
+
+        /**
+         * 1.4.29: the zone in three rows (the target row yellow in tee batting) and a thick line where the bat went
+         * lowest around contact, the same height the result is worked out from: green when it was a hit, orange
+         * when not, so a miss shows at once whether the bat went above or below. Ld = one torso length in point units.
+         */
+        private void zoneShapes(Canvas c, SwingMath.Swing s, ToScreen mp, float Ld) {
+            if (Float.isNaN(s.zt) || Float.isNaN(s.zb) || s.zb <= s.zt || Ld <= 0) return;
+            int kk = Math.max(0, Math.min(s.n() - 1, s.contact));
+            float[] hm = SwingMath.hipMid(s, kk);
+            if (Float.isNaN(hm[0])) hm = SwingMath.hipMid(s, Math.max(0, s.start));
+            if (Float.isNaN(hm[0])) return;
+            float ax = mp.x(hm[0] - 1.2f * Ld), bx = mp.x(hm[0] + 1.2f * Ld);
+            float x0 = Math.min(ax, bx), x1 = Math.max(ax, bx);
+            float y0 = mp.y(s.zt), y1 = mp.y(s.zb), ch = (y1 - y0) / 3;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x18FFFFFF);
+            c.drawRect(x0, y0, x1, y1, p);
+            if (s.teeRow >= 0 && s.teeRow <= 2) {
+                float ry = y0 + (2 - s.teeRow) * ch;
+                p.setColor(0x55FFC93C);
+                c.drawRect(x0, ry, x1, ry + ch, p);
+            }
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Ui.dp(1));
+            p.setColor(0x88FFFFFF);
+            for (int i = 1; i < 3; i++) c.drawLine(x0, y0 + i * ch, x1, y0 + i * ch, p);
+            p.setStrokeWidth(Ui.dp(2));
+            p.setColor(0xCCFFFFFF);
+            c.drawRect(x0, y0, x1, y1, p);
+            if (Float.isNaN(s.hitQ)) return;
+            float h = (s.zb - s.hitQ) / (s.zb - s.zt);
+            boolean hit = s.drill != null ? s.drill.contains("맞았어요!") : h >= 0 && h <= 1;
+            int col = hit ? Ui.GREEN : 0xFFFF8A3D;
+            float by = mp.y(s.hitQ), ext = 0.15f * (x1 - x0);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(Ui.dp(7));
+            p.setColor(0x99000000);
+            c.drawLine(x0 - ext, by, x1 + ext, by, p);
+            p.setStrokeWidth(Ui.dp(4));
+            p.setColor(col);
+            c.drawLine(x0 - ext, by, x1 + ext, by, p);
+            String where = h < 0 ? "존보다 아래" : h > 1 ? "존보다 위" : ROW[Math.min(2, (int) (h * 3))];
+            label(c, "배트가 지나간 높이 · " + where, (x0 + x1) / 2, by - Ui.dp(8), col);
         }
 
         private SwingMath.Result gres(SwingMath.Swing s) {
@@ -3583,6 +3633,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 c.drawRect(X - r, Y - r * 1.15f, X + r, Y + r * 1.15f, p);
                 p.setPathEffect(null);
             }
+            if (guides && !second) zoneShapes(c, s, mp, k > 0 ? unit / k : 0);
             if (guides && !second) guideShapes(c, s, ts, mp, k > 0 ? unit / k : 0, unit);
             // paths up to now, smoothed: bat tip and hands
             trail(c, s, true, 0, ts, mp, trail, second, Ui.dp(trail != 0 ? 3.5f : 3));

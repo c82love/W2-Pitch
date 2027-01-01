@@ -53,6 +53,9 @@ final class SwingMath {
         android.graphics.Bitmap[] vid;
         /** 1.4.9: what tee batting or rhythm batting said about this swing (memory only) */
         String drill;
+        /** 1.4.29: the zone (top, bottom), the bat's measured height and the tee target row when it was judged (memory only; -1 = no target) */
+        float zt = Float.NaN, zb = Float.NaN, hitQ = Float.NaN;
+        int teeRow = -1;
         float vidAspect = Float.NaN;
 
         int n() {
