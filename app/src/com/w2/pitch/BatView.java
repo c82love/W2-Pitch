@@ -232,7 +232,15 @@ final class BatView extends View implements PitcherFigure.Projector {
         }
         boolean tall = H < fullH;
         if (tall) {
-            c.drawColor(0xFF000000);
+            if (videoPitcher) {
+                // 1.4.26: the video plays under this view inside the band: black only above and below it,
+                // or the whole video is covered (the AI video showed as a black screen on an upright phone)
+                p.setShader(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF000000);
+                c.drawRect(0, 0, W, stageTop, p);
+                c.drawRect(0, stageTop + H, W, fullH, p);
+            } else c.drawColor(0xFF000000);
             c.save();
             c.translate(0, stageTop);
             c.clipRect(0, 0, W, H);
