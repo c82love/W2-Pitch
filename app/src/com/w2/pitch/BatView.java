@@ -514,13 +514,13 @@ final class BatView extends View implements PitcherFigure.Projector {
 
     /**
      * 1.4.8: when the ball gets to the plate. A frame closes in on the zone and meets it the moment the ball
-     * arrives, and a bar at the bottom fills up to a green mark; inside the green, a swing is in time.
+     * arrives (1.4.28: the bar at the bottom was taken out).
      * s is the share of the flight gone (below 0 before the release). On the TV this is late by the same TV
      * delay as the ball, so it matches what the batter sees.
      */
     private void drawArrive(Canvas c, float s) {
         float fl = Math.max(0.2f, pitch.flight);
-        float w = hitWin / fl, g = goodWin / fl;
+        float w = hitWin / fl;
         boolean now = s >= 1f - w && s <= 1f + w;
         project(-BatPitch.ZW, BatPitch.ZT, 0, o);
         project(BatPitch.ZW, BatPitch.ZB, 0, o2);
@@ -541,24 +541,7 @@ final class BatView extends View implements PitcherFigure.Projector {
             tp.setColor(0xFF3DDC84);
             c.drawText("지금!", zx, zy - hh - Math.max(10f, H * 0.03f), tp);
         }
-        // the bar: start of the flight on the left, the arrival at the green mark
-        float bw = Math.min(W * 0.6f, H * 1.1f), bh = Math.max(6f, H * 0.016f);
-        float x0 = W / 2f - bw / 2f, y0 = H - bh * 3.2f, span = 1.3f;
-        p.setColor(0x88000000);
-        c.drawRoundRect(new RectF(x0 - bh, y0 - bh, x0 + bw + bh, y0 + bh * 2), bh, bh, p);
-        p.setColor(0xFF2A313B);
-        c.drawRoundRect(new RectF(x0, y0, x0 + bw, y0 + bh), bh / 2, bh / 2, p);
-        p.setColor(0x993DDC84);
-        c.drawRect(x0 + bw * Math.max(0f, 1f - w) / span, y0, x0 + bw * Math.min(span, 1f + w) / span, y0 + bh, p);
-        p.setColor(0xFF3DDC84);
-        c.drawRect(x0 + bw * (1f - g) / span, y0 - bh * 0.4f, x0 + bw * (1f + g) / span, y0 + bh * 1.4f, p);
-        if (s >= 0) {
-            float m = x0 + bw * Math.min(span, s) / span;
-            p.setColor(now ? 0xFF3DDC84 : 0xFFFFC93C);
-            c.drawRect(x0, y0, m, y0 + bh, p);
-            p.setColor(0xFFFFFFFF);
-            c.drawCircle(m, y0 + bh / 2f, bh * 0.95f, p);
-        }
+        // 1.4.28: the bar at the bottom is gone (the user asked); the closing frame and '지금!' stay
     }
 
     /** where the pitched ball is on screen at flight share ss (x, y, radius); also leaves the 3D point in ball[] */
