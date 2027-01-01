@@ -44,6 +44,7 @@ final class SwingMath {
         int start = -1, contact = -1, end = -1;
         int autoStart = -1, autoContact = -1;
         boolean rhb = true;      // the batter in the recording
+        boolean side;            // 1.4.30: filmed from the side (chest seen), false = 45° front diagonal
         boolean ref;             // a reference video
         boolean best;
         long when;               // System.currentTimeMillis
@@ -358,6 +359,7 @@ final class SwingMath {
     static Swing copyMeta(Swing s) {
         Swing o = new Swing();
         o.rhb = s.rhb;
+        o.side = s.side;
         o.ref = s.ref;
         o.best = s.best;
         o.when = s.when;
@@ -690,7 +692,7 @@ final class SwingMath {
 
     static String toLine(Swing s) {
         StringBuilder b = new StringBuilder();
-        b.append(s.when).append(';').append(s.rhb ? 1 : 0).append(';').append(s.ref ? 1 : 0).append(';').append(s.best ? 1 : 0)
+        b.append(s.when).append(';').append(s.side ? "s" : "").append(s.rhb ? 1 : 0).append(';').append(s.ref ? 1 : 0).append(';').append(s.best ? 1 : 0)
                 .append(';').append(s.start).append(';').append(s.contact).append(';').append(s.end)
                 .append(';').append(s.autoStart).append(';').append(s.autoContact).append(';').append(s.fps).append(';');
         for (int f = 0; f < s.n(); f++) {
@@ -712,7 +714,8 @@ final class SwingMath {
             String[] h = line.split(";", 11);
             Swing s = new Swing();
             s.when = Long.parseLong(h[0]);
-            s.rhb = "1".equals(h[1]);
+            s.rhb = h[1].endsWith("1");
+            s.side = h[1].startsWith("s"); // 1.4.30 (older lines have no mark: 45°)
             s.ref = "1".equals(h[2]);
             s.best = "1".equals(h[3]);
             s.start = Integer.parseInt(h[4]);

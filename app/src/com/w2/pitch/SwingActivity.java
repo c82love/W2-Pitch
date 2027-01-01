@@ -120,6 +120,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private static final String[] TEE_LV = {"쉬움", "보통", "어려움"};
     private Button[] teeLvBs;
     private LinearLayout teeLvRow;
+    /** 1.4.30: the phone's angle: false = front diagonal (45°, pitcher side), true = side (across the plate, chest seen) */
+    private boolean sideView;
+    private Button[] viewBs;
     private int drill = DRILL_FREE;
     /** tee batting: the height to hit, 0 low, 1 middle, 2 high */
     private int teeRow = 1;
@@ -168,6 +171,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         rhb = prefs.getBoolean("bat_rhb", true);
         drill = Math.max(0, Math.min(2, prefs.getInt("sw_drill", DRILL_FREE)));
         teeLv = Math.max(0, Math.min(2, prefs.getInt("sw_teeLv", 0)));
+        sideView = prefs.getBoolean("sw_side", false);
         plateOn = prefs.getBoolean("plate_show", true);
         wholeBat = prefs.getBoolean("bat_whole", true);
         speedIdx = prefs.getInt("sw_speed", 1);
@@ -793,6 +797,15 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (live != null) live.invalidate();
     }
 
+    /** 1.4.30: 45° or side; only the drawing and the swing's mark change, judging stays the same */
+    private void setSide(boolean side) {
+        sideView = side;
+        prefs.edit().putBoolean("sw_side", side).apply();
+        if (viewBs != null) for (int i = 0; i < viewBs.length; i++) Ui.setChoice(viewBs[i], (i == 1) == side);
+        if (live != null) live.invalidate();
+        toast(side ? "측면: 폰을 홈플레이트 건너편, 타자 가슴 쪽에 두세요" : "45°: 폰을 타자 앞쪽 대각선, 투수 쪽에 두세요");
+    }
+
     private void setTeeLv(int lv) {
         teeLv = lv;
         prefs.edit().putInt("sw_teeLv", lv).apply();
@@ -811,6 +824,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     /** a swing to show: found by itself, or the last seconds asked for with '방금 것 보기' */
     private void caught(SwingMath.Swing s, String msg) {
         s.when = System.currentTimeMillis();
+        s.side = sideView; // 1.4.30: which angle it was filmed from
         lastSwingNano = System.nanoTime();
         // 1.4.29: kept for the replay: the zone, where the bat went lowest and the target row (before it moves on)
         s.zt = zoneT;
@@ -1245,13 +1259,22 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private View placeScreen() {
         LinearLayout left = Ui.vbox(this);
         left.addView(new PlaceView(), new LinearLayout.LayoutParams(-1, 0, 1));
-        left.addView(hint("폰은 타자 앞쪽 대각선, 투수 쪽으로 45도 방향 약 3m, 가슴 높이에 가로로 세워요. "
-                + "TV 타격 연습 자리(홈플레이트 건너편 정면)와는 달라요. TV는 없어도 되고, 공 없이 빈 스윙으로 해요."
+        left.addView(hint((sideView
+                ? "측면: 폰은 홈플레이트 건너편, 타자 가슴 쪽 정면으로 약 3m, 가슴 높이에 가로로 세워요. TV 타격 연습 자리와 같아요. "
+                : "폰은 타자 앞쪽 대각선, 투수 쪽으로 45도 방향 약 3m, 가슴 높이에 가로로 세워요. "
+                + "TV 타격 연습 자리(홈플레이트 건너편 정면)와는 달라요. ")
+                + "TV는 없어도 되고, 공 없이 빈 스윙으로 해요."
                 + (swFront ? " 앞 카메라는 폰 화면이 나를 보게 세워요. 내 모습이 거울처럼 보여요." : "")), Ui.lpTop(-1, -2, 6));
         LinearLayout right = Ui.vbox(this);
         LinearLayout cHand = chips("타자", new String[]{"우타", "좌타"}, rhb ? 0 : 1, i -> {
             rhb = i == 0;
             save();
+            show(S_PLACE);
+        });
+        // 1.4.30: the phone's angle
+        LinearLayout cView = chips("폰 각도", new String[]{"45° 대각선", "측면 (가슴 쪽)"}, sideView ? 1 : 0, i -> {
+            sideView = i == 1;
+            prefs.edit().putBoolean("sw_side", sideView).apply();
             show(S_PLACE);
         });
         LinearLayout cSlow = chips("느린 다시보기", new String[]{"0.25배", "0.5배", "1배"}, speedIdx, i -> {
@@ -1289,12 +1312,13 @@ public class SwingActivity extends Activity implements CameraController.Listener
         });
         if (land()) {
             // lying down: two to a row so the column fits without scrolling
-            right.addView(Ui.row(this, 8, cHand, cEngine));
+            right.addView(Ui.row(this, 8, cHand, cView));
             right.addView(Ui.row(this, 8, cCam, cFps), Ui.lpTop(-1, -2, 8));
-            right.addView(cSlow, Ui.lpTop(-1, -2, 8));
+            right.addView(Ui.row(this, 8, cSlow, cEngine), Ui.lpTop(-1, -2, 8));
             right.addView(Ui.row(this, 8, cBat, cPlate), Ui.lpTop(-1, -2, 8));
         } else {
             right.addView(cHand);
+            right.addView(cView, Ui.lpTop(-1, -2, 8));
             right.addView(cCam, Ui.lpTop(-1, -2, 8));
             right.addView(cFps, Ui.lpTop(-1, -2, 8));
             right.addView(cSlow, Ui.lpTop(-1, -2, 8));
@@ -1312,7 +1336,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
         PlaceView() {
             super(SwingActivity.this);
-            setContentDescription("위에서 본 배치도: 스윙 연습 폰은 타자 앞쪽 대각선, 투수 쪽으로 45도, 약 3미터");
+            setContentDescription(sideView ? "위에서 본 배치도: 스윙 연습 폰은 홈플레이트 건너편, 타자 가슴 쪽 정면, 약 3미터"
+                    : "위에서 본 배치도: 스윙 연습 폰은 타자 앞쪽 대각선, 투수 쪽으로 45도, 약 3미터");
         }
 
         @Override
@@ -1358,6 +1383,35 @@ public class SwingActivity extends Activity implements CameraController.Listener
             p.setColor(Ui.TEXT);
             p.setTextAlign(Paint.Align.CENTER);
             c.drawText("타자 (" + (rhb ? "우타" : "좌타") + ")", cx - t * 34, by - 14, p);
+            if (sideView) {
+                // 1.4.30: side: straight across the plate, at the chest (the TV batting spot)
+                float phx = cx, phy = 172;
+                p.setColor(0x1A6FB3FF);
+                Path cone = new Path();
+                cone.moveTo(phx, phy);
+                cone.lineTo(cx - 44, by - 26);
+                cone.lineTo(cx + 44, by - 26);
+                cone.close();
+                c.drawPath(cone, p);
+                p.setColor(0xFF6FB3FF);
+                p.setStyle(Paint.Style.STROKE);
+                p.setPathEffect(new DashPathEffect(new float[]{4, 4}, 0));
+                c.drawLine(cx, by + 10, phx, phy - 8, p);
+                p.setPathEffect(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Ui.TEXT);
+                p.setTextSize(11);
+                p.setTextAlign(Paint.Align.LEFT);
+                c.drawText("약 3m · 측면", cx + 8, by + 90, p);
+                p.setColor(0xFF6FB3FF);
+                c.drawRoundRect(new RectF(phx - 16, phy - 6, phx + 16, phy + 6), 3, 3, p);
+                p.setColor(Ui.TEXT);
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setTextSize(10);
+                c.drawText("스윙 연습 폰 (TV 타격 연습 자리와 같아요)", phx, phy + 22, p);
+                c.restore();
+                return;
+            }
             // TV batting phone spot stays
             p.setColor(0xFF6B7685);
             p.setStyle(Paint.Style.STROKE);
@@ -1456,6 +1510,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
         teeLvRow.setVisibility(drill == DRILL_TEE ? View.VISIBLE : View.GONE);
         menu.addView(teeLvRow, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        // 1.4.30: the phone's angle, on one full row
+        LinearLayout vr = new LinearLayout(this);
+        String[] vn = {"각도 45° (대각선)", "각도 측면 (가슴 쪽)"};
+        viewBs = new Button[2];
+        for (int i = 0; i < 2; i++) {
+            final boolean sd = i == 1;
+            viewBs[i] = Ui.choice(this, vn[i], sideView == sd, v -> setSide(sd));
+            viewBs[i].setTextSize(land ? 12 : 13);
+            vr.addView(viewBs[i], Ui.weight(1, i == 0 ? 0 : 6));
+        }
+        menu.addView(vr, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         TextView how = Ui.text(this, "회색 사람 그림 근처에 서서 준비 자세로 잠깐 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 안 뜨면 '방금 휘두른 것 보기'를 눌러요. "
                 + "배트를 가로로 들고 있으면 존 위에 하늘색 배트 막대가 떠요. 오늘 한 스윙 " + today.size() + "번.",
                 12, Ui.TEXT, false);
@@ -1621,6 +1686,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private final class Guide {
         float cx, floorY, pxPerM, horizonY;
         int dir;
+        // 1.4.30: the camera's direction: 45° front diagonal, or side (straight across the plate at the chest)
+        final float vc = sideView ? 1f : VIEW_C, vs = sideView ? 0f : VIEW_S;
 
         Guide(float ox, float oy, float w, float h) {
             // 1.4.27: feet near the bottom of the picture, so a phone on a low stand needs no tilting down
@@ -1633,8 +1700,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
 
         float[] at(float u, float w, float v) {
-            float lat = dir * (u * VIEW_C + w * VIEW_S);
-            float k = VIEW_D / (VIEW_D + u * VIEW_S - w * VIEW_C);
+            float lat = dir * (u * vc + w * vs);
+            float k = VIEW_D / (VIEW_D + u * vs - w * vc);
             return new float[]{cx + lat * pxPerM * k, horizonY + (VIEW_CAM_H - v) * pxPerM * k};
         }
 
@@ -1687,8 +1754,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
             // the far (catcher side) half smaller, chest toward the plate.
             int sv = c.save();
             // 1.4.19: 원님's diagonal picture is already drawn from this angle, so it is not turned again
-            if (BatterFigure.viewFor(BatterFigure.VIEW_DIAG) != BatterFigure.VIEW_DIAG) c.concat(g.turn());
-            BatterFigure.draw(c, g.cx, g.floorY, VIEW_KID_H * g.pxPerM, g.dir, BatterFigure.VIEW_DIAG, rhb, 130);
+            // 1.4.30: from the side the chest faces the phone, so the front picture (as in TV batting), not turned
+            int fv = sideView ? BatterFigure.VIEW_FRONT : BatterFigure.VIEW_DIAG;
+            if (!sideView && BatterFigure.viewFor(fv) != fv) c.concat(g.turn());
+            BatterFigure.draw(c, g.cx, g.floorY, VIEW_KID_H * g.pxPerM, g.dir, fv, rhb, 130);
             c.restoreToCount(sv);
             // (drawn after the person: the plate is nearer the phone than his feet)
             // home plate on the floor beside the batter's feet, as it looks from the front diagonal
@@ -2168,6 +2237,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private static final int OWN_COLOR = 0xFF6FB3FF;
 
     private View compareScreen() {
+        if (sideView) compareRef = false; // 1.4.30: the reference videos are filmed at 45°, so no comparing from the side
         SwingMath.Swing main = compareRef ? ref : best;
         SwingMath.Swing other = compareOther();
         String title = compareRef ? "기준 영상과 비교" : "최고 스윙과 비교";
@@ -2245,6 +2315,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         diff.setBackground(Ui.round(Ui.PANEL, Ui.LINE, 12, 1));
         diff.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(8));
         right.addView(diff);
+        // 1.4.30: two swings filmed from different angles do not line up
+        if (main != null && other != null && main.side != other.side)
+            right.addView(Ui.text(this, "두 스윙을 찍은 각도가 달라요 (" + (main.side ? "측면" : "45°") + " · " + (other.side ? "측면" : "45°")
+                    + "). 같은 각도끼리 비교해야 잘 맞아요.", 12, Ui.YELLOW, false), Ui.lpTop(-1, -2, 6));
         LinearLayout opts = panel();
         opts.addView(chips("맞추기", new String[]{"시작·맞는 순간", "맞는 순간만"}, syncContactOnly ? 1 : 0, i -> {
             syncContactOnly = i == 1;
@@ -2273,7 +2347,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             overlayMode = !overlayMode;
             show(S_COMPARE);
         }), Ui.weight(1, 0));
-        r.addView(Ui.secondary(this, compareRef ? "⭐ 최고 스윙과 비교" : "🎬 기준 영상과 비교", v -> {
+        if (!sideView) r.addView(Ui.secondary(this, compareRef ? "⭐ 최고 스윙과 비교" : "🎬 기준 영상과 비교", v -> {
             compareRef = !compareRef;
             show(S_COMPARE);
         }), Ui.weight(1, 6));
@@ -2413,7 +2487,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
         Button refB = Ui.secondary(this, "🎬 기준 영상 · " + (ref != null ? "넣어 둔 영상과 비교할 수 있어요" : "내가 만든 영상이나 직접 찍은 스윙을 넣어요"), v -> show(S_REF));
         refB.setTextSize(12);
-        list.addView(refB, Ui.lpTop(-1, Ui.dp(52), 10));
+        // 1.4.30: the reference videos are filmed at 45°; from the side they are not offered
+        if (!sideView) list.addView(refB, Ui.lpTop(-1, Ui.dp(52), 10));
         ScrollView sv = new ScrollView(this);
         sv.addView(list);
         Ui.keepScroll(sv, "sw" + screen + "list" + (land() ? "L" : "P"));
@@ -3318,7 +3393,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "#준비와 기록", "",
                 "플레이트 보이기", "카메라 화면에 홈플레이트 모양을 겹쳐 그려요. 진짜 플레이트가 그 모양에 겹치게 폰을 옮기면 매번 같은 자리, 같은 각도로 찍을 수 있어요.",
                 "최고 스윙", "마음에 드는 스윙에 ⭐를 누르면 저장돼요. 비교 화면에서 방금 스윙과 나란히, 또는 겹쳐서 볼 수 있어요.",
-                "폰 자리", "타자 앞쪽 대각선(투수 쪽으로 45도, 약 3m)이에요. TV 타격 연습은 지금처럼 홈플레이트 건너편 정면이에요.",
+                "폰 자리", "45°는 타자 앞쪽 대각선(투수 쪽으로 45도, 약 3m)이에요. 측면은 홈플레이트 건너편 정면(약 3m)으로, TV 타격 연습 자리와 같아요.",
+                "각도 45° · 측면", "메뉴나 '폰 놓기'에서 골라요. 45°는 타자 앞쪽 대각선, 투수 쪽이에요. 측면은 홈플레이트 건너편에서 타자 가슴을 정면으로 봐요(TV 타격 연습 자리와 같아요). 측면에서는 사람 그림과 플레이트 모양이 그 자리에 맞게 바뀌고, 기준 영상은 45°로 찍은 거라 쓰지 않아요. 판정 계산은 둘 다 같아요. 측면에서는 공을 앞에서 맞혔는지 늦게 맞혔는지(앞뒤 깊이)는 잘 안 보이고, 배트가 몸에 가려 안 보일 때가 있어요.",
                 "기록", "스윙은 영상이 아니라 뼈대로 이 폰에만 저장돼요. 오늘 것과 최고 스윙만 남아요.",
                 "#기준 영상", "",
                 "좋은 기준 영상", "스윙 연습 폰 자리와 같은 각도(타자 앞쪽 대각선, 투수 쪽)에서 찍은 영상이 좋아요. 머리부터 발, 배트 끝까지 다 보이게, 카메라는 고정하고 확대 없이, 스윙 한 번이 들어 있으면 돼요.",
