@@ -501,13 +501,18 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (batterOn && ph != null && ph.handsAt != 0 && System.nanoTime() - ph.handsAt < 300_000_000L) {
             cp = ph.handP;
             cq = ph.handQ;
-            r = 0.85f * kidH;
+            r = 0.6f * kidH; // 1.4.31: about a bat's length from the hands (was 0.85), so the floor is not searched
+            float[] hb = unorient(cp, cq);
+            tracker.handU = hb[0];
+            tracker.handV = hb[1];
+            tracker.handAt = ph.handsAt;
         } else {
             cp = (A[0] + A[1]) / 2;
             cq = (A[2] + A[3]) / 2;
             r = 0.95f * kidH;
         }
         float[] b = unorient(cp, cq);
+        tracker.moveOnly = true; // 1.4.31: still colour (a yellow floor) is not the bat unless it is in the hands
         tracker.nearU = b[0];
         tracker.nearV = b[1];
         tracker.nearR = r / longSide;
@@ -773,7 +778,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     }
 
     private String drillLine(int d, int row) {
-        if (d == DRILL_TEE) return "티 배팅 · " + TEE_LV[teeLv] + " · 목표: " + ROW[row] + (teeLv == 0 ? " (존 안이면 맞아요, 노란 칸이면 딱!)" : teeLv == 2 ? " (노란 칸 안으로 쳐요)" : " (노란 칸 높이로 쳐요)");
+        if (d == DRILL_TEE) return "티 배팅 · " + TEE_LV[teeLv] + " · 목표: " + ROW[row] + (teeLv == 0 ? " (존 안이면 맞아요, 빨간 칸이면 딱!)" : teeLv == 2 ? " (빨간 칸 안으로 쳐요)" : " (빨간 칸 높이로 쳐요)");
         if (d == DRILL_RHYTHM) return "리듬 타격 · 삐, 삐, 삐익! '삐익'에 맞춰 쳐요";
         return "";
     }
@@ -1740,6 +1745,19 @@ public class SwingActivity extends Activity implements CameraController.Listener
             p.setStrokeCap(Paint.Cap.ROUND);
         }
 
+        private float[] lastRaw, sm;
+
+        /** 1.4.31: the live stick figure eased toward each new frame (half way), so it does not shake */
+        private float[] smoothLive(float[] raw) {
+            if (raw == null) return null;
+            if (raw == lastRaw) return sm;
+            lastRaw = raw;
+            if (sm == null || sm.length != raw.length) sm = raw.clone();
+            else for (int i = 0; i < raw.length; i++)
+                sm[i] = Float.isNaN(raw[i]) ? Float.NaN : Float.isNaN(sm[i]) ? raw[i] : 0.5f * sm[i] + 0.5f * raw[i];
+            return sm;
+        }
+
         @Override
         protected void onDraw(Canvas c) {
             if (screen != S_CAM || camera.dispW <= 0) return;
@@ -1803,12 +1821,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
             drawZoneAndBar(c, g, ox, oy, w, h, fr);
             // live stick figure
-            float[] b = liveBody;
+            float[] b = smoothLive(liveBody);
             if (b != null) {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Ui.dp(fr ? 6 : 3)); // 1.4.3: thicker with the front camera (seen from afar)
+                p.setStrokeWidth(Ui.dp(fr ? 8 : 5)); // 1.4.3: thicker with the front camera (seen from afar); 1.4.31 thicker
                 p.setColor(batterOn ? Ui.GREEN : 0x99A0AAB8); // grey: seen, but not the batter
-                for (int[] bn : SwingMath.BONES) {
+                for (int[] bn : SwingMath.DRAW_BONES) { // 1.4.31: shoulders, elbows, wrists, hips only
                     float x1 = b[bn[0] * 2], y1 = b[bn[0] * 2 + 1], x2 = b[bn[1] * 2], y2 = b[bn[1] * 2 + 1];
                     if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
                     c.drawLine(ox + x1 * w, oy + y1 * h, ox + x2 * w, oy + y2 * h, p);
@@ -1846,7 +1864,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (drill == DRILL_TEE) {
                 // 1.4.27: three rows (위 · 중간 · 아래), the whole row lit
                 float ry = y0 + (2 - teeRow) * ch;
-                p.setColor(0x66FFC93C);
+                p.setColor(0x66FF3B3B); // 1.4.31: see-through red, easier to see over a yellow bat
                 c.drawRect(minX, ry, maxX, ry + ch, p);
             }
             p.setStyle(Paint.Style.STROKE);
@@ -2024,7 +2042,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
         left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
-        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때 · 흰 상자: 존(노란 칸: 목표) · 굵은 선: 배트가 가장 낮게 지나간 높이(초록 맞음, 주황 안 맞음)", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때 · 흰 상자: 존(빨간 칸: 목표) · 굵은 선: 배트가 가장 낮게 지나간 높이(초록 맞음, 하늘색 안 맞음)", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
         // 1.4.24: standing up, the picture is as big as it can be with the results still under it on one screen;
         // from '보기' down it scrolls
@@ -3381,8 +3399,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "#놀이 (자유 스윙 · 티 배팅 · 리듬 타격)", "",
                 "스트라이크 존", "플레이트 위에 내 몸에 맞춘 존이 보여요. 위쪽은 어깨와 엉덩이의 가운데, 아래쪽은 무릎이에요. 멀리 서면 화면 속 몸이 작아지니 존도 높이와 폭이 같이 작아져요. 손을 멈추고 서 있을 때만 천천히 따라 움직여요.",
                 "배트 높이 막대", "배트를 가로로 들고 있으면 그 높이에 하늘색 막대가 떠요. 배트 끝과 손이 비슷한 높이일 때만 보여요. 배트 색을 아직 안 잡았으면 손 높이로 보여요.",
-                "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 노랗게 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 다시보기에는 존과 목표 칸이 같이 그려지고, 배트가 가장 낮게 지나간 높이가 굵은 선으로 보여요(맞으면 초록, 안 맞으면 주황). 그래서 헛스윙이 존보다 위였는지 아래였는지 바로 알 수 있어요. 한 번 치면 다른 칸으로 바뀌어요.",
-                "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 노란 칸까지 맞히면 '딱 맞았어요'예요. 보통은 노란 칸을 지나야 맞아요. 어려움은 노란 칸 안을 지나야 맞아요. 쉬움은 존 위아래로 조금, 보통은 노란 칸 위아래로 조금 넉넉하게 봐요. 쉬움에서는 보통 세기로 휘둘러도 스윙으로 세요. 배트 높이는 공을 맞히는 순간쯤 배트가 가장 낮게 내려온 곳으로 봐요.",
+                "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 반투명 빨간색으로 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 다시보기에는 존과 목표 칸이 같이 그려지고, 배트가 가장 낮게 지나간 높이가 굵은 선으로 보여요(맞으면 초록, 안 맞으면 하늘색). 그래서 헛스윙이 존보다 위였는지 아래였는지 바로 알 수 있어요. 한 번 치면 다른 칸으로 바뀌어요.",
+                "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 빨간 칸까지 맞히면 '딱 맞았어요'예요. 보통은 빨간 칸을 지나야 맞아요. 어려움은 빨간 칸 안을 지나야 맞아요. 쉬움은 존 위아래로 조금, 보통은 빨간 칸 위아래로 조금 넉넉하게 봐요. 쉬움에서는 보통 세기로 휘둘러도 스윙으로 세요. 배트 높이는 공을 맞히는 순간쯤 배트가 가장 낮게 내려온 곳으로 봐요.",
                 "리듬 타격", "타자 자리에 서서 기다리면 '삐, 삐, 삐익' 소리가 나요. '삐익'이 시작되는 때에 맞춰 공을 친다는 느낌으로 휘둘러요. 다시보기에 몇 초 빨랐는지, 늦었는지 나와요. 0.05초 안이면 딱 맞은 거예요. 폰 소리가 늦게 나는 만큼 조금 늦게 나올 수 있어요.",
                 "#결과 보는 법", "",
                 "머리 움직임", "준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.",
@@ -3391,6 +3409,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "값의 정확도", "대략적인 값이에요. 카메라 한 대로 한쪽 각도에서 보는 거라, 카메라 쪽으로 움직인 건 잘 안 보여요. cm는 보통 몸통 길이로 어림한 값이에요. 같은 자리에 폰을 두고 찍은 내 스윙끼리 비교할 때 가장 쓸모 있어요.",
                 "시작 · 맞는 순간 자동 찾기", "손목 뼈대가 가장 빨리 움직이는 때를 맞는 순간으로 잡고, 거기서 거꾸로 가며 손이 멈춰 있던 마지막 때를 스윙 시작으로 잡아요. 비교할 때는 두 스윙의 시작과 맞는 순간을 맞춰 같이 재생해요. 틀리게 잡혔으면 －/＋로 한 장면씩 옮길 수 있어요.",
                 "#준비와 기록", "",
+                "배트 색과 바닥", "움직이는 배트 색만 배트로 봐요. 바닥처럼 1.5초 넘게 가만히 있는 같은 색은 빼요. 손에 든 배트는 가만히 있어도 그대로 봐요. 배트는 손에서 배트 길이쯤 안쪽에서만 찾아요.",
+                "뼈대 그림", "어깨 · 팔꿈치 · 손목 · 엉덩이만 굵게 그리고, 앞뒤 장면과 부드럽게 이어요. 배트가 어깨나 머리 뒤로 가서 애매하면 배트 선은 잠깐 숨기고 손만 보여요.",
                 "플레이트 보이기", "카메라 화면에 홈플레이트 모양을 겹쳐 그려요. 진짜 플레이트가 그 모양에 겹치게 폰을 옮기면 매번 같은 자리, 같은 각도로 찍을 수 있어요.",
                 "최고 스윙", "마음에 드는 스윙에 ⭐를 누르면 저장돼요. 비교 화면에서 방금 스윙과 나란히, 또는 겹쳐서 볼 수 있어요.",
                 "폰 자리", "45°는 타자 앞쪽 대각선(투수 쪽으로 45도, 약 3m)이에요. 측면은 홈플레이트 건너편 정면(약 3m)으로, TV 타격 연습 자리와 같아요.",
@@ -3506,7 +3526,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             c.drawRect(x0, y0, x1, y1, p);
             if (s.teeRow >= 0 && s.teeRow <= 2) {
                 float ry = y0 + (2 - s.teeRow) * ch;
-                p.setColor(0x55FFC93C);
+                p.setColor(0x55FF3B3B);
                 c.drawRect(x0, ry, x1, ry + ch, p);
             }
             p.setStyle(Paint.Style.STROKE);
@@ -3519,7 +3539,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (Float.isNaN(s.hitQ)) return;
             float h = (s.zb - s.hitQ) / (s.zb - s.zt);
             boolean hit = s.drill != null ? s.drill.contains("맞았어요!") : h >= 0 && h <= 1;
-            int col = hit ? Ui.GREEN : 0xFFFF8A3D;
+            int col = hit ? Ui.GREEN : 0xFF5AC8FA; // 1.4.31: a miss in sky blue (orange looked like the red target row)
             float by = mp.y(s.hitQ), ext = 0.15f * (x1 - x0);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(Ui.dp(7));
@@ -3692,11 +3712,48 @@ public class SwingActivity extends Activity implements CameraController.Listener
          * One swing at time ts. A point (x, y) goes to (ox ± (x - fx) * k, oy + (y - fy) * k); unit = one torso length on
          * the screen (sizes of the head and the head box).
          */
+        private SwingMath.Swing tOf;
+        private float tLen = Float.NaN;
+
+        /** 1.4.31: the swing's torso length (start to contact), kept for the swing shown */
+        private float torsoOf(SwingMath.Swing s) {
+            if (tOf != s) {
+                tOf = s;
+                tLen = SwingMath.torso(s, Math.max(0, s.start), Math.max(Math.max(0, s.start) + 1, Math.min(s.n(), s.contact + 1)));
+            }
+            return tLen;
+        }
+
+        private int nearestFrame(SwingMath.Swing s, float ts) {
+            int best = 0;
+            for (int f = 1; f < s.n(); f++) if (Math.abs(s.t[f] - ts) < Math.abs(s.t[best] - ts)) best = f;
+            return best;
+        }
+
+        private float smooth3(float a, float b, float c) {
+            if (Float.isNaN(b)) return b;
+            float sm = 2 * b, w = 2;
+            if (!Float.isNaN(a)) { sm += a; w++; }
+            if (!Float.isNaN(c)) { sm += c; w++; }
+            return sm / w;
+        }
+
         private void drawOne(Canvas c, SwingMath.Swing s, int color, int trail, float ts, float fx, float fy, float ox, float oy,
                              float k, float unit, boolean mirror, boolean second) {
             ToScreen mp = new ToScreen(fx, fy, ox, oy, k, mirror);
             float[] tip = new float[2];
             float[] now = SwingMath.at(s, ts, tip);
+            // 1.4.31: smoothed over the frames either side (1-2-1), so the lines do not shake
+            float L = torsoOf(s);
+            int fN = nearestFrame(s, ts);
+            float dt = s.n() > 1 ? Math.max(0.005f, (s.t[s.n() - 1] - s.t[0]) / (s.n() - 1)) : 0;
+            if (dt > 0) {
+                float[] ta = new float[2], tb = new float[2];
+                float[] a = SwingMath.at(s, ts - dt, ta), b2 = SwingMath.at(s, ts + dt, tb);
+                for (int q = 0; q < now.length; q++) now[q] = smooth3(a[q], now[q], b2[q]);
+                for (int q = 0; q < 2; q++) tip[q] = smooth3(ta[q], tip[q], tb[q]);
+            }
+            boolean batOk = SwingMath.batSure(s, fN, L);
             // head box at the start
             float hx0 = SwingMath.x(s, s.start, SwingMath.NOSE), hy0 = SwingMath.y(s, s.start, SwingMath.NOSE);
             if (!second && !Float.isNaN(hx0)) {
@@ -3716,9 +3773,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
             trail(c, s, false, Math.max(0, s.start), ts, mp, trail, second, Ui.dp(trail != 0 ? 2.5f : 1.5f));
             // body
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Ui.dp(4));
+            p.setStrokeWidth(Ui.dp(6)); // 1.4.31: thicker and simpler
             p.setColor(color);
-            for (int[] b : SwingMath.BONES) {
+            for (int[] b : SwingMath.DRAW_BONES) {
                 float x1 = now[b[0] * 2], y1 = now[b[0] * 2 + 1], x2 = now[b[1] * 2], y2 = now[b[1] * 2 + 1];
                 if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
                 c.drawLine(mp.x(x1), mp.y(y1), mp.x(x2), mp.y(y2), p);
@@ -3738,17 +3795,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 sh[1] = (now[SwingMath.LSH * 2 + 1] + now[SwingMath.RSH * 2 + 1]) / 2;
             }
             if (!Float.isNaN(nx)) {
+                // 1.4.31: the head stays as one circle (head movement is judged from it), no neck line
                 p.setStrokeWidth(Ui.dp(3));
                 p.setColor(color);
-                float HX = mp.x(nx), HY = mp.y(ny);
-                if (!Float.isNaN(sh[0])) c.drawLine(mp.x(sh[0]), mp.y(sh[1]), HX, HY + 0.15f * unit, p);
-                c.drawCircle(HX, HY, 0.22f * unit, p);
+                c.drawCircle(mp.x(nx), mp.y(ny), 0.22f * unit, p);
             }
             // bat from the hands to the tip
             float hx = (Float.isNaN(now[SwingMath.LWR * 2]) || Float.isNaN(now[SwingMath.RWR * 2])) ? Float.NaN
                     : (now[SwingMath.LWR * 2] + now[SwingMath.RWR * 2]) / 2;
             float hy = Float.isNaN(hx) ? Float.NaN : (now[SwingMath.LWR * 2 + 1] + now[SwingMath.RWR * 2 + 1]) / 2;
-            if (!Float.isNaN(tip[0]) && !Float.isNaN(hx)) {
+            // 1.4.31: only when the bat is sure; behind the shoulders or unclear only the hands show
+            if (batOk && !Float.isNaN(tip[0]) && !Float.isNaN(hx)) {
                 p.setStrokeWidth(Ui.dp(6));
                 p.setColor(0xFFC98B4A);
                 c.drawLine(mp.x(hx), mp.y(hy), mp.x(tip[0]), mp.y(tip[1]), p);
@@ -3759,7 +3816,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             // joints
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
-            for (int j = 1; j < SwingMath.JOINTS; j++) {
+            for (int j = SwingMath.LSH; j <= SwingMath.RHIP; j++) { // 1.4.31: shoulders, elbows, wrists, hips only
                 if (Float.isNaN(now[j * 2])) continue;
                 c.drawCircle(mp.x(now[j * 2]), mp.y(now[j * 2 + 1]), Ui.dp(3.5f), p);
             }
@@ -3775,6 +3832,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             while (last + 1 < n && s.t[last + 1] <= ts) last++;
             if (last <= from) return;
             int m = last - from + 1;
+            float tL = tip ? torsoOf(s) : Float.NaN;
             boolean extra = last + 1 < n && s.t[last + 1] > s.t[last];
             float[] rx = new float[m + 1], ry = new float[m + 1];
             int[] fi = new int[m + 1];
@@ -3782,6 +3840,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 int f = from + i;
                 rx[i] = tip ? s.tip[f][0] : SwingMath.handX(s, f);
                 ry[i] = tip ? s.tip[f][1] : SwingMath.handY(s, f);
+                if (tip && !SwingMath.batSure(s, f, tL)) rx[i] = ry[i] = Float.NaN; // 1.4.31: no jumps to lost spots
                 fi[i] = f;
             }
             int cnt = m;
