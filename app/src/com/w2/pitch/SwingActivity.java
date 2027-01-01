@@ -114,7 +114,12 @@ public class SwingActivity extends Activity implements CameraController.Listener
 
     // 1.4.9: the strike zone beside the batter, the bat held level on it, and two games
     private static final int DRILL_FREE = 0, DRILL_TEE = 1, DRILL_RHYTHM = 2;
-    private static final String[] ROW = {"낮은 칸", "가운데 칸", "높은 칸"};
+    private static final String[] ROW = {"아래 칸", "중간 칸", "위 칸"};
+    /** 1.4.27: tee batting level: 0 easy (through the zone), 1 normal (the yellow row), 2 hard (the row's middle) */
+    private int teeLv = 0;
+    private static final String[] TEE_LV = {"쉬움", "보통", "어려움"};
+    private Button[] teeLvBs;
+    private LinearLayout teeLvRow;
     private int drill = DRILL_FREE;
     /** tee batting: the height to hit, 0 low, 1 middle, 2 high */
     private int teeRow = 1;
@@ -162,6 +167,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         rhb = prefs.getBoolean("bat_rhb", true);
         drill = Math.max(0, Math.min(2, prefs.getInt("sw_drill", DRILL_FREE)));
+        teeLv = Math.max(0, Math.min(2, prefs.getInt("sw_teeLv", 0)));
         plateOn = prefs.getBoolean("plate_show", true);
         wholeBat = prefs.getBoolean("bat_whole", true);
         speedIdx = prefs.getInt("sw_speed", 1);
@@ -214,7 +220,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             fakeVid(shown);
             fakeRefs();
         }
-        if (n.equals("replay")) shown.drill = "티 배팅 · 목표 높은 칸 · 가운데 칸을 지나갔어요. 조금 더 높게!";
+        if (n.equals("replay")) shown.drill = "티 배팅 · 보통 · 목표 위 칸 · 중간 칸을 지나갔어요. 조금 더 높게!";
         if (n.equals("compare_ref_empty")) {
             today.clear();
             best = null;
@@ -666,8 +672,24 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float h = (zoneB - q) / zh;
             int row = h < 0 ? -1 : h < 1 / 3f ? 0 : h < 2 / 3f ? 1 : h <= 1 ? 2 : 3;
             String got = row < 0 ? "존보다 낮은 곳" : row > 2 ? "존보다 높은 곳" : ROW[row];
-            String r = row == teeRow ? "티 배팅 · 목표 " + want + " · 딱 맞았어요!"
-                    : "티 배팅 · 목표 " + want + " · " + got + "을 지나갔어요. " + (row < teeRow ? "조금 더 높게!" : "조금 더 낮게!");
+            String lv = TEE_LV[teeLv];
+            String head = "티 배팅 · " + lv + " · 목표 " + want + " · ";
+            String higher = row < teeRow ? "조금 더 높게!" : "조금 더 낮게!";
+            String r;
+            if (teeLv == 0) {
+                // 1.4.27 easy: through the zone is a hit; the yellow row is the bonus
+                if (row == teeRow) r = head + "딱 맞았어요! 목표 칸까지";
+                else if (row >= 0 && row <= 2) r = head + "맞았어요! " + got + "을 지나갔어요";
+                else r = head + got + "을 지나갔어요. " + higher;
+            } else if (teeLv == 2) {
+                // hard: the middle half of the yellow row
+                float mid = (teeRow + 0.5f) / 3f;
+                if (row == teeRow && Math.abs(h - mid) <= 1 / 12f) r = head + "딱 맞았어요!";
+                else if (row == teeRow) r = head + "칸 안이지만 가운데에서 조금 벗어났어요. " + (h < mid ? "조금 더 높게!" : "조금 더 낮게!");
+                else r = head + got + "을 지나갔어요. " + higher;
+            } else {
+                r = row == teeRow ? head + "딱 맞았어요!" : head + got + "을 지나갔어요. " + higher;
+            }
             int next = (teeRow + 1 + (int) (Math.random() * 2)) % 3; // a different height next time
             teeRow = next;
             return r;
@@ -723,8 +745,8 @@ public class SwingActivity extends Activity implements CameraController.Listener
         }
     }
 
-    private static String drillLine(int d, int row) {
-        if (d == DRILL_TEE) return "티 배팅 · 목표: " + ROW[row] + " (노란 칸 높이로 쳐요)";
+    private String drillLine(int d, int row) {
+        if (d == DRILL_TEE) return "티 배팅 · " + TEE_LV[teeLv] + " · 목표: " + ROW[row] + (teeLv == 0 ? " (존 안이면 맞아요, 노란 칸이면 딱!)" : teeLv == 2 ? " (노란 칸 한가운데로 쳐요)" : " (노란 칸 높이로 쳐요)");
         if (d == DRILL_RHYTHM) return "리듬 타격 · 삐, 삐, 삐익! '삐익'에 맞춰 쳐요";
         return "";
     }
@@ -735,6 +757,15 @@ public class SwingActivity extends Activity implements CameraController.Listener
         stopBeats();
         beatNano = 0;
         if (drillBs != null) for (int i = 0; i < drillBs.length; i++) Ui.setChoice(drillBs[i], i == d);
+        if (teeLvRow != null) teeLvRow.setVisibility(d == DRILL_TEE ? View.VISIBLE : View.GONE);
+        showDrillLine();
+        if (live != null) live.invalidate();
+    }
+
+    private void setTeeLv(int lv) {
+        teeLv = lv;
+        prefs.edit().putInt("sw_teeLv", lv).apply();
+        if (teeLvBs != null) for (int i = 0; i < teeLvBs.length; i++) Ui.setChoice(teeLvBs[i], i == lv);
         showDrillLine();
         if (live != null) live.invalidate();
     }
@@ -1365,6 +1396,17 @@ public class SwingActivity extends Activity implements CameraController.Listener
             dr.addView(drillBs[i], Ui.weight(1, i == 0 ? 0 : 6));
         }
         bar.addView(dr, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        // 1.4.27: tee batting level, on one full row, only while tee batting is picked
+        teeLvRow = new LinearLayout(this);
+        teeLvBs = new Button[TEE_LV.length];
+        for (int i = 0; i < TEE_LV.length; i++) {
+            final int lv = i;
+            teeLvBs[i] = Ui.choice(this, "티 " + TEE_LV[i], teeLv == i, v -> setTeeLv(lv));
+            teeLvBs[i].setTextSize(land ? 12 : 13);
+            teeLvRow.addView(teeLvBs[i], Ui.weight(1, i == 0 ? 0 : 6));
+        }
+        teeLvRow.setVisibility(drill == DRILL_TEE ? View.VISIBLE : View.GONE);
+        bar.addView(teeLvRow, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         drillTv = Ui.text(this, "", land ? 12 : swFront ? 16 : 14, Ui.YELLOW, true);
         drillTv.setMaxLines(2);
         bar.addView(drillTv, Ui.lpTop(-1, -2, 6));
@@ -1496,9 +1538,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
         int dir;
 
         Guide(float ox, float oy, float w, float h) {
-            float H = 0.64f * h;
+            // 1.4.27: feet near the bottom of the picture, so a phone on a low stand needs no tilting down
+            float H = 0.68f * h;
             cx = ox + w / 2;
-            floorY = oy + 0.74f * h;
+            floorY = oy + 0.88f * h;
             pxPerM = H / VIEW_KID_H;
             horizonY = floorY - VIEW_CAM_H * pxPerM;
             dir = rhb ? -1 : 1; // toward the catcher on the picture
@@ -1635,22 +1678,31 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 minX = Math.min(minX, q[0]);
                 maxX = Math.max(maxX, q[0]);
             }
-            float y0 = oy + zt * h, y1 = oy + zb * h, cw = (maxX - minX) / 3, ch = (y1 - y0) / 3;
+            float y0 = oy + zt * h, y1 = oy + zb * h, ch = (y1 - y0) / 3;
+            // 1.4.27: the width follows the batter too: the guide person's zone is 0.32 of his height; a batter
+            // standing farther (a smaller zone) gets a narrower box, so it keeps its shape
+            float gz = 0.32f * VIEW_KID_H * g.pxPerM;
+            float k = gz > 0 ? Math.max(0.5f, Math.min(1.6f, (y1 - y0) / gz)) : 1f;
+            float pcx = (minX + maxX) / 2, half = (maxX - minX) / 2 * k;
+            minX = pcx - half;
+            maxX = pcx + half;
             p.setStyle(Paint.Style.FILL);
             p.setColor(0x18FFFFFF);
             c.drawRect(minX, y0, maxX, y1, p);
             if (drill == DRILL_TEE) {
+                // 1.4.27: three rows (위 · 중간 · 아래), the whole row lit
                 float ry = y0 + (2 - teeRow) * ch;
                 p.setColor(0x66FFC93C);
-                c.drawRect(minX + cw, ry, minX + 2 * cw, ry + ch, p);
+                c.drawRect(minX, ry, maxX, ry + ch, p);
+                if (teeLv == 2) {
+                    p.setColor(0x55FFFFFF);
+                    c.drawRect(minX, ry + ch / 4, maxX, ry + 3 * ch / 4, p);
+                }
             }
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Ui.dp(1));
             p.setColor(0x88FFFFFF);
-            for (int i = 1; i < 3; i++) {
-                c.drawLine(minX + i * cw, y0, minX + i * cw, y1, p);
-                c.drawLine(minX, y0 + i * ch, maxX, y0 + i * ch, p);
-            }
+            for (int i = 1; i < 3; i++) c.drawLine(minX, y0 + i * ch, maxX, y0 + i * ch, p);
             p.setStrokeWidth(Ui.dp(2));
             p.setColor(0xDDFFFFFF);
             c.drawRect(minX, y0, maxX, y1, p);
@@ -1659,7 +1711,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float by = oy + bar * h, ext = 0.25f * (maxX - minX);
             float hh = (zb - bar) / (zb - zt);
             boolean in = hh >= 0 && hh <= 1;
-            boolean onTarget = drill == DRILL_TEE && in && Math.min(2, (int) (hh * 3)) == teeRow;
+            boolean onTarget = drill == DRILL_TEE && in && (teeLv == 0 || Math.min(2, (int) (hh * 3)) == teeRow);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(Ui.dp(fr ? 12 : 8));
             p.setColor(0x99000000);
@@ -1672,7 +1724,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             p.setShadowLayer(Ui.dp(2), 0, 0, 0xFF000000);
             p.setTextAlign(Paint.Align.CENTER);
             String lab = !in ? (hh < 0 ? "배트 · 존보다 낮아요" : "배트 · 존보다 높아요")
-                    : onTarget ? "배트 · 목표 높이!" : "배트 · " + ROW[Math.min(2, (int) (hh * 3))];
+                    : onTarget ? (Math.min(2, (int) (hh * 3)) == teeRow ? "배트 · 목표 높이!" : "배트 · 존 안!") : "배트 · " + ROW[Math.min(2, (int) (hh * 3))];
             mtext(c, lab, (minX + maxX) / 2, by - Ui.dp(fr ? 12 : 8), p);
             p.setTextAlign(Paint.Align.LEFT);
             p.clearShadowLayer();
@@ -1832,7 +1884,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         LinearLayout resTo = tall ? res : right;
         if (s.drill != null) {
             LinearLayout dp0 = panel();
-            TextView dt = Ui.text(this, s.drill, 15, s.drill.contains("딱 맞았어요") ? Ui.GREEN : Ui.YELLOW, true);
+            TextView dt = Ui.text(this, s.drill, 15, s.drill.contains("맞았어요!") ? Ui.GREEN : Ui.YELLOW, true);
             dp0.addView(dt);
             resTo.addView(dp0, Ui.lpTop(-1, -2, tall ? 6 : 0));
             resTo.addView(metrics(s, true), Ui.lpTop(-1, -2, 6));
@@ -3170,9 +3222,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "카메라 (앞/뒤)", "앞 카메라는 폰 화면이 나를 보게 세우고, 내 모습을 거울처럼 보면서 연습해요. 뼈대와 글씨가 크게 나오고, 스윙하면 느린 다시보기가 두 번 나온 뒤 카메라로 돌아가요(화면을 누르면 멈춰요). 우타·좌타 계산은 뒤 카메라와 같아요.",
                 "카메라 속도", "보통 30이 기본이에요. 폰이 넉넉하면 60으로 올려요. TV 타격 연습과 같은 설정이에요.",
                 "#놀이 (자유 스윙 · 티 배팅 · 리듬 타격)", "",
-                "스트라이크 존", "플레이트 위에 내 몸에 맞춘 존이 보여요. 위쪽은 어깨와 엉덩이의 가운데, 아래쪽은 무릎이에요. 손을 멈추고 서 있을 때만 천천히 따라 움직여요.",
+                "스트라이크 존", "플레이트 위에 내 몸에 맞춘 존이 보여요. 위쪽은 어깨와 엉덩이의 가운데, 아래쪽은 무릎이에요. 멀리 서면 화면 속 몸이 작아지니 존도 높이와 폭이 같이 작아져요. 손을 멈추고 서 있을 때만 천천히 따라 움직여요.",
                 "배트 높이 막대", "배트를 가로로 들고 있으면 그 높이에 하늘색 막대가 떠요. 배트 끝과 손이 비슷한 높이일 때만 보여요. 배트 색을 아직 안 잡았으면 손 높이로 보여요.",
-                "티 배팅", "존에 노란 칸이 하나 켜져요. 그 높이로 쳐 보세요. 맞는 순간의 배트 높이가 그 칸이었는지 다시보기에 나와요. 한 번 치면 다른 높이로 바뀌어요.",
+                "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 노랗게 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 한 번 치면 다른 칸으로 바뀌어요.",
+                "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 노란 칸까지 맞히면 '딱 맞았어요'예요. 보통은 노란 칸을 지나야 맞아요. 어려움은 노란 칸 가운데(흰 띠)를 지나야 맞아요.",
                 "리듬 타격", "타자 자리에 서서 기다리면 '삐, 삐, 삐익' 소리가 나요. '삐익'이 시작되는 때에 맞춰 공을 친다는 느낌으로 휘둘러요. 다시보기에 몇 초 빨랐는지, 늦었는지 나와요. 0.05초 안이면 딱 맞은 거예요. 폰 소리가 늦게 나는 만큼 조금 늦게 나올 수 있어요.",
                 "#결과 보는 법", "",
                 "머리 움직임", "준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.",
