@@ -453,6 +453,14 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.removeCallbacks(publish);
         ui.removeCallbacksAndMessages(null); // 1.4.4: every repeating refresh (screen, aux status, recording) stops with the app, as in batting and swing practice
         if (viewer != null) viewer.destroy();
+        final StillPose sp = stillPose;
+        stillPose = null;
+        if (sp != null) new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sp.close();
+            }
+        }, "w2-still-close").start();
         if (tts != null) tts.shutdown();
         if (voice != null) voice.release();
         if (tone != null) tone.release();
@@ -1484,6 +1492,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 "투구 시작", "버튼+4초는 리모컨·볼륨 버튼·화면의 투구 시작을 누른 뒤 4초만 공을 봐요.",
                 "판정 외치기", "켜면 판정이 나올 때마다 '스트라이크', '볼'을 소리로 말해요. 소리는 음성 탭에서 바꿔요.",
                 "보조 카메라", "옆에 세운 다른 폰이 본 공 높이를 판정에 써요. 이름 옆에 등록됨 · 연결됨/끊김이 나오고, 옆 폰에서 이 폰을 고르면 이 폰에 '허용' 창이 떠요. '등록 화면'에서 '연결된 폰'을 누르면 허용한 폰을 보고 연결 해제할 수 있어요.",
+                "보조 카메라 판정면 2개", "옆 폰은 홈플레이트 앞끝(주황 띠)과 뒤끝(파란 띠) 두 곳에서 공 높이를 재요. 두 곳 모두 존 높이 안이어야 스트라이크예요. 좌우는 지금처럼 이 폰이 봐요. 30fps에서는 공이 플레이트 위에서 잘 안 찍혀서, 앞뒤로 찍힌 공을 잇는 선으로 두 곳의 높이를 구해요. 두 곳을 다 못 구하면 예전처럼 플레이트 가운데 한 곳으로 판정해요. 옆 폰은 플레이트를 정면 옆에서(직각으로) 봐야 하고, 화면이 수평이어야 해요. 옆 폰이 60fps를 쓸 수 있으면 더 정확해요.",
+                "보조 카메라 존 높이", "옆 폰의 존 화면에 타자 자리 그림(타자 가슴이 폰 쪽)이 나와요. 타자가 그 자리에 서면 존 위는 가슴·엉덩이 가운데, 아래는 무릎에 맞춰요. 존을 손으로 맞추면 그대로 두고, '타자 몸으로 존 높이 다시 맞추기'로 다시 켤 수 있어요.",
                 "공 색 · 무시할 색", "누르면 카메라 화면이 잠깐 떠요. 화면에서 공이나 글러브를 누르면 돌아와요.",
                 "미트 높이", "포수 미트로 잰 높이로 높고 낮음을 판정해요. 맞추기는 판정 화면에서 해요.",
                 "속도 표시", "켜면 판정 화면 점수판 옆에 방금 공의 속도가 나와요. 재미로 보는 대략의 값이에요 (보통 ±5km/h쯤 틀려요). 고급 탭 '카메라 속도'가 120fps일 때만 재고, 처리한 장수가 1초에 100장보다 적었던 공은 '—'로 둬요. 판정에는 아무 영향이 없어요.",
@@ -2217,6 +2227,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (mode == SCR_ZONE && sampleMode >= 0) setSampling(true, sampleMode == 1);
         ui.removeCallbacks(autoZoneRun);
         if (mode == SCR_ZONE && autoZone && sampleMode < 0) ui.postDelayed(autoZoneRun, 1500);
+        // 1.4.32: the side camera's zone height from the batter's body
+        ui.removeCallbacks(auxBodyRun);
+        if (mode == SCR_ZONE && auxMode && sampleMode < 0) ui.postDelayed(auxBodyRun, 1500);
         if (mode == SCR_LIVE) remindGloveHeight();
         if (mode == SCR_LIVE) playBall();
     }
@@ -2824,7 +2837,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         detector.buttonMode = live && buttonMode && !auxMode;
         zoneHint.setText(sampleMode == 1 ? "글러브를 존 근처에 들고 화면에서 글러브를 눌러 주세요. 최대 4개까지 넣어요."
                 : sampleMode == 0 ? "공을 존 근처에 들고 화면에서 공을 눌러 주세요."
-                : auxMode ? "옆에서 본 존: 가로는 홈플레이트 앞끝~뒤끝, 세로는 무릎~가슴 높이"
+                : auxMode ? "옆에서 본 존: 가로는 홈플레이트 앞끝(주황)~뒤끝(파랑), 세로는 무릎~가슴·엉덩이 가운데. 폰은 플레이트를 직각으로 옆에서"
                 : "두 손가락으로 확대 · 사각형을 끌어 홈플레이트 위로 · 노란 점으로 크기");
         zoneDone.setText(sampleMode >= 0 ? "취소하고 설정으로" : auxMode ? "보조 카메라 시작" : "연습 시작");
         overlay.mode = live ? OverlayView.MODE_LIVE : OverlayView.MODE_ZONE;
@@ -2898,6 +2911,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         LinearLayout p = Ui.vbox(this);
         p.setPadding(Ui.dp(14), Ui.dp(10), Ui.dp(14), Ui.dp(8));
         p.addView(Ui.text(this, "팁: 확대는 2배쯤이 좋아요. 존 위로 화면의 절반쯤 여유를 두면 머리 위로 오는 높은 공도 찍혀요.", 11, Ui.SUB2, false));
+        if (auxMode) p.addView(buildAuxBodyBox(), Ui.lpTop(-1, -2, 10));
         autoZoneBox = Ui.vbox(this);
         autoZoneStatus = Ui.text(this, "", 11, Ui.SUB, false);
         autoZoneBox.addView(Ui.secondary(this, "포수 보고 존 자동", new View.OnClickListener() {
@@ -2995,6 +3009,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         overlay.figCam = prefs.getBoolean("fig_show", true) ? (auxMode ? 3 : camIndex()) : -1;
         overlay.figRightHand = prefs.getBoolean("pitch_hand_r", true);
         overlay.figPitcherLeft = prefs.getInt("entry_side", 2) != 3;
+        overlay.figBatterRhb = prefs.getBoolean("bat_rhb", true);
+        overlay.sidePlanes = auxMode;
         overlay.figPitchM = pitchDist;
         overlay.invalidate();
     }
@@ -3139,7 +3155,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     private void updateAutoZoneUi() {
         if (autoZoneBox == null) return;
-        autoZoneBox.setVisibility(autoZone ? View.VISIBLE : View.GONE);
+        autoZoneBox.setVisibility(autoZone && !auxMode ? View.VISIBLE : View.GONE);
         autoZoneStatus.setText(autoZoneMsg);
         autoZoneStatus.setVisibility(autoZoneMsg.length() > 0 ? View.VISIBLE : View.GONE);
     }
@@ -3162,7 +3178,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
     /** Takes one camera picture, looks for the catcher's face off the camera thread, then draws the zone from it. */
     private void runAutoZone() {
-        if (autoBusy || camera == null || !camera.mapReady()) return;
+        if (auxMode || autoBusy || auxBodyBusy || camera == null || !camera.mapReady()) return;
         autoBusy = true;
         autoZoneMsg = "포수를 찾는 중…";
         updateAutoZoneUi();
@@ -3231,6 +3247,160 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         float[] k = {(r.left - fx) / (f.eyes * sx), (r.top - fy) / (f.eyes * sy), (r.right - fx) / (f.eyes * sx), (r.bottom - fy) / (f.eyes * sy)};
         for (float v : k) if (Float.isNaN(v) || Math.abs(v) > 30) return;
         prefs.edit().putString("autoK_" + cam, k[0] + "," + k[1] + "," + k[2] + "," + k[3]).apply();
+    }
+
+    // ---------------------------------------------------------------- 1.4.32: side camera zone height from the batter's body
+
+    private static final long AUX_BODY_MS = 2500;
+    private StillPose stillPose;
+    private boolean auxBodyBusy, auxBodyManual;
+    private String auxBodyMsg = "";
+    private TextView auxBodyStatus;
+    private Button auxRhbB, auxLhbB;
+
+    private View buildAuxBodyBox() {
+        LinearLayout b = Ui.vbox(this);
+        b.addView(Ui.text(this, "타자", 12, Ui.SUB, false));
+        boolean rhb = prefs.getBoolean("bat_rhb", true);
+        auxRhbB = Ui.choice(this, "우타", rhb, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setAuxRhb(true);
+            }
+        });
+        auxLhbB = Ui.choice(this, "좌타", !rhb, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setAuxRhb(false);
+            }
+        });
+        b.addView(Ui.row(this, 6, auxRhbB, auxLhbB), Ui.lpTop(-1, -2, 6));
+        b.addView(Ui.secondary(this, "타자 몸으로 존 높이 다시 맞추기", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                auxBodyManual = false;
+                auxBodyMsg = "타자를 찾는 중…";
+                updateAuxBodyUi();
+                ui.removeCallbacks(auxBodyRun);
+                ui.post(auxBodyRun);
+            }
+        }), Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+        auxBodyStatus = Ui.text(this, "", 11, Ui.SUB, false);
+        b.addView(auxBodyStatus, Ui.lpTop(-1, -2, 4));
+        b.addView(Ui.text(this, "타자가 그림 자리에 서면 존 위는 가슴·엉덩이 가운데, 아래는 무릎에 맞춰요. 존 가로(플레이트 앞끝~뒤끝)는 그대로예요.", 11, Ui.SUB2, false), Ui.lpTop(-1, -2, 4));
+        updateAuxBodyUi();
+        return b;
+    }
+
+    private void setAuxRhb(boolean rhb) {
+        prefs.edit().putBoolean("bat_rhb", rhb).apply();
+        if (auxRhbB != null) {
+            Ui.setChoice(auxRhbB, rhb);
+            Ui.setChoice(auxLhbB, !rhb);
+        }
+        applyPlateGuide();
+    }
+
+    private void updateAuxBodyUi() {
+        if (auxBodyStatus == null) return;
+        auxBodyStatus.setText(auxBodyMsg);
+        auxBodyStatus.setVisibility(auxBodyMsg.length() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    /** every few seconds on the side camera's zone screen: one still picture, the person in the batter's place */
+    private final Runnable auxBodyRun = new Runnable() {
+        @Override
+        public void run() {
+            if (!auxMode || screen != SCR_ZONE || sampleMode >= 0 || calStep != 0) return;
+            ui.postDelayed(this, AUX_BODY_MS);
+            if (auxBodyManual || auxBodyBusy || autoBusy || camera == null || !camera.mapReady()) return;
+            if (zoneOnView() == null) {
+                auxBodyMsg = "먼저 존 가로를 홈플레이트 앞끝~뒤끝에 맞춰 주세요.";
+                updateAuxBodyUi();
+                return;
+            }
+            auxBodyBusy = true;
+            final int rot = camera.rot;
+            detector.snap = new BallDetector.Snap() {
+                @Override
+                public void onSnap(final byte[] y, final int w, final int h) {
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (stillPose == null) stillPose = new StillPose(MainActivity.this);
+                            final List<float[]> people = stillPose.find(y, w, h, rot);
+                            ui.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    auxBodyBusy = false;
+                                    applyAuxBody(people);
+                                }
+                            });
+                        }
+                    }, "w2-aux-body").start();
+                }
+            };
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (auxBodyBusy && detector.snap != null) {
+                        detector.snap = null;
+                        auxBodyBusy = false;
+                    }
+                }
+            }, 4000);
+        }
+    };
+
+    private static boolean ptSeen(float[] p, int k) {
+        return !Float.isNaN(p[k * 3]) && p[k * 3 + 2] >= 0.5f;
+    }
+
+    /** the middle height of the points seen (upright 0..1), NaN when none */
+    private static float midY(float[] p, int a, int b) {
+        boolean sa = ptSeen(p, a), sb = ptSeen(p, b);
+        if (sa && sb) return (p[a * 3 + 1] + p[b * 3 + 1]) / 2;
+        return sa ? p[a * 3 + 1] : sb ? p[b * 3 + 1] : Float.NaN;
+    }
+
+    private void applyAuxBody(List<float[]> people) {
+        if (!auxMode || screen != SCR_ZONE || auxBodyManual || camera == null || !camera.mapReady()) return;
+        RectF z = zoneOnView();
+        if (z == null) return;
+        float best = Float.MAX_VALUE, top = Float.NaN, bot = Float.NaN;
+        for (float[] p : people) {
+            float sy = midY(p, 11, 12), hy = midY(p, 23, 24), ky = midY(p, 25, 26);
+            if (Float.isNaN(sy) || Float.isNaN(hy) || Float.isNaN(ky) || !(sy < hy && hy < ky)) continue;
+            if (ky - hy < 0.04f) continue; // knees well below the hips: standing, not sitting
+            float hx = Float.NaN;
+            if (ptSeen(p, 23) && ptSeen(p, 24)) hx = (p[23 * 3] + p[24 * 3]) / 2;
+            else if (ptSeen(p, 23)) hx = p[23 * 3];
+            else if (ptSeen(p, 24)) hx = p[24 * 3];
+            if (Float.isNaN(hx)) continue;
+            float vx = camera.offX + hx * camera.dispW;
+            // the batter stands across the plate: his hips over the plate, give or take a plate and a half
+            float d = Math.abs(vx - z.centerX());
+            if (d > z.width() * 2f || d >= best) continue;
+            best = d;
+            top = camera.offY + (sy + hy) / 2 * camera.dispH;
+            bot = camera.offY + ky * camera.dispH;
+        }
+        if (Float.isNaN(top)) {
+            auxBodyMsg = "타자 자리에 선 사람을 못 찾았어요. 타자가 서면 높이를 맞춰요. 손으로 맞춰도 돼요.";
+            updateAuxBodyUi();
+            return;
+        }
+        // steady: half the way each time, and nothing for a change of under 2%
+        float nt = z.top + (top - z.top) * 0.5f, nb = z.bottom + (bot - z.bottom) * 0.5f;
+        if (nb - nt < Ui.dp(10)) return;
+        if (Math.abs(nt - z.top) + Math.abs(nb - z.bottom) > z.height() * 0.02f) {
+            autoPlacing = true;
+            overlay.clampAndSet(new RectF(z.left, nt, z.right, nb), true);
+            autoPlacing = false;
+        }
+        auxBodyMsg = "타자 몸으로 존 높이를 맞췄어요 (가슴·엉덩이 가운데 ~ 무릎).";
+        updateAuxBodyUi();
+        overlay.invalidate();
     }
 
     // ---------------------------------------------------------------- judging options (0.8.0)
@@ -5451,12 +5621,30 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     };
 
     /** Side camera: send the height where the ball crossed the plate (0 top .. 1 bottom of the box). */
-    private void sendAuxPitch(float ny, boolean bounce) {
-        boolean in = ny >= -0.06f && ny <= 1.06f;
+    /** the ball counts if any part of it touches the zone (the same allowance as before) */
+    private static boolean inHeight(float ny) {
+        return ny >= -0.06f && ny <= 1.06f;
+    }
+
+    private static String heightWord(float ny) {
+        return inHeight(ny) ? "안" : ny < 0 ? "높음" : "낮음";
+    }
+
+    /**
+     * 1.4.32 (원님's rule): the side camera looks at the plate's front edge and back edge; a strike only when the
+     * ball is within the zone's height at both. When the path could not be drawn through both edges, the old way
+     * (the height where it crosses the middle of the plate) is used.
+     */
+    private void sendAuxPitch(float ny, float nf, float nb, boolean bounce) {
+        boolean two = !Float.isNaN(nf) && !Float.isNaN(nb);
+        boolean in = two ? inHeight(nf) && inHeight(nb) : inHeight(ny);
         auxSeen++;
-        auxLast = bounce ? "원바운드" : in ? "높이 안" : ny < 0 ? "높음" : "낮음";
+        auxLast = bounce ? "원바운드"
+                : two ? "앞 " + heightWord(nf) + " · 뒤 " + heightWord(nb) + (in ? " → 높이 안" : " → 높이 밖")
+                : (in ? "높이 안" : ny < 0 ? "높음" : "낮음") + " (가운데 한 곳만 봄)";
         refreshAuxPanel();
-        final String url = auxUrl(String.format(Locale.US, "&ny=%.3f&b=%d&in=%d", ny, bounce ? 1 : 0, in ? 1 : 0));
+        String extra = two ? String.format(Locale.US, "&nf=%.3f&nb=%.3f", nf, nb) : "";
+        final String url = auxUrl(String.format(Locale.US, "&ny=%.3f&b=%d&in=%d", ny, bounce ? 1 : 0, in ? 1 : 0) + extra);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -5621,6 +5809,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         final boolean est = detector.lastEstimated; // same thread, set just before this call
         final boolean bounce = detector.lastBounce;
         final float kmh = flightKmh(); // 1.4.0, same thread, timed just before this call
+        final float[] planes = detector.lastPlanes; // 1.4.32, side camera: front and back edge of the plate
         ui.post(new Runnable() {
             @Override
             public void run() {
@@ -5638,7 +5827,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                 }
                 overlay.showTrack(tv);
                 if (auxMode) {
-                    sendAuxPitch(ny, bounce);
+                    float nf = Float.NaN, nb = Float.NaN;
+                    if (planes != null) {
+                        PointF pf = camera.toView(planes[0], planes[1]);
+                        PointF pb = camera.toView(planes[2], planes[3]);
+                        nf = (pf.y - z.top) / z.height();
+                        nb = (pb.y - z.top) / z.height();
+                        overlay.showPlanes(pf.x, pf.y, inHeight(nf), pb.x, pb.y, inHeight(nb));
+                    }
+                    sendAuxPitch(ny, nf, nb, bounce);
                     return;
                 }
                 // the side camera already called this pitch on its own: count it once
@@ -5789,6 +5986,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private TextView guideText;
     private SensorManager sensors;
     private float tiltDeg = Float.NaN;
+    /** 1.4.32: the phone's lean to the left or right (degrees, as the screen shows), NaN when lying flat */
+    private float rollDeg = Float.NaN;
     private long guideAt;
     private boolean guideListening;
 
@@ -5801,6 +6000,16 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             // the back camera looks along the phone's -z: gravity along +z means it looks down
             float t = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, gz / g))));
             tiltDeg = Float.isNaN(tiltDeg) ? t : tiltDeg * 0.7f + t * 0.3f;
+            // 1.4.32: the lean to the side, as the screen is turned (the picture's up and down must stay upright)
+            float sx, sy;
+            switch (getWindowManager().getDefaultDisplay().getRotation()) {
+                case android.view.Surface.ROTATION_90: sx = -gy; sy = gx; break;
+                case android.view.Surface.ROTATION_180: sx = -gx; sy = -gy; break;
+                case android.view.Surface.ROTATION_270: sx = gy; sy = -gx; break;
+                default: sx = gx; sy = gy; break;
+            }
+            float r = Math.abs(gz / g) > 0.9f ? Float.NaN : (float) Math.toDegrees(Math.atan2(sx, sy));
+            rollDeg = Float.isNaN(r) || Float.isNaN(rollDeg) ? r : rollDeg * 0.7f + r * 0.3f;
             long now = SystemClock.uptimeMillis();
             if (now - guideAt > 200) {
                 guideAt = now;
@@ -5836,6 +6045,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (guideListening && sensors != null) sensors.unregisterListener(tiltListener);
         guideListening = false;
         tiltDeg = Float.NaN;
+        rollDeg = Float.NaN;
         if (overlay != null) {
             overlay.tiltNow = Float.NaN;
             overlay.guideY = Float.NaN;
@@ -5871,8 +6081,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         boolean ok = false;
         int t = Float.isNaN(tiltDeg) ? 0 : Math.round(tiltDeg);
         float vw = overlay.getWidth() > 0 ? overlay.getWidth() : 1;
+        int roll = Float.isNaN(rollDeg) ? 0 : Math.round(rollDeg);
         if (Math.abs(t) > 4) {
             msg = t > 0 ? "폰이 아래로 " + t + "° 숙여졌어요. 똑바로 세워 주세요" : "폰이 위로 " + (-t) + "° 젖혀졌어요. 똑바로 세워 주세요";
+        } else if (auxMode && Math.abs(roll) > 3) {
+            // 1.4.32: the two height planes stand upright only when the picture is level
+            msg = "폰이 옆으로 " + Math.abs(roll) + "° 기울었어요. 화면이 수평이 되게 맞춰 주세요";
         } else if (z == null) {
             msg = "존을 먼저 그려 주세요";
         } else if (auxMode && z.width() / vw > 0.25f) {
@@ -5887,7 +6101,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
             else if (d > 0.4f) msg = "존 가운데가 점선보다 아래예요. 폰을 조금 내려 주세요";
             else {
                 ok = true;
-                msg = auxMode ? "보조 카메라 자리 좋아요" : "폰 높이 좋아요. 높이 판정이 가장 정확한 자리예요";
+                msg = auxMode ? "보조 카메라 자리 좋아요. 폰이 홈플레이트를 정면 옆에서 보는지(앞끝·뒤끝 띠가 플레이트 양 끝에) 봐 주세요"
+                        : "폰 높이 좋아요. 높이 판정이 가장 정확한 자리예요";
             }
         }
         if (!auxMode && !ok) msg += " (투수 몸에 가리면 투수 옆으로 조금 비켜서)";
@@ -6375,6 +6590,12 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         if (done) {
             saveZone();
             learnAutoZone(r);
+            // 1.4.32: a zone fixed by hand on the side camera stays as it is (the body no longer moves it)
+            if (auxMode && !autoPlacing && !auxBodyManual) {
+                auxBodyManual = true;
+                auxBodyMsg = "손으로 맞춘 존을 써요. 타자 몸으로 다시 맞추려면 아래 버튼을 눌러 주세요.";
+                updateAuxBodyUi();
+            }
         }
     }
 

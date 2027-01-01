@@ -91,6 +91,8 @@ final class OverlayView extends View {
     boolean figRightHand = true;
     /** side camera: the pitcher is on the left of the picture */
     boolean figPitcherLeft = true;
+    /** 1.4.32 side camera: the batter bats right-handed */
+    boolean figBatterRhb = true;
     /** pitching distance (m), for the pitcher's size behind the catcher */
     float figPitchM = 4.5f;
     /** the phone's tilt down (degrees) and the good range, or NaN for no bar */
@@ -141,6 +143,23 @@ final class OverlayView extends View {
             }
         });
         scaler.setQuickScaleEnabled(false);
+    }
+
+    /** 1.4.32: the side camera's two judging planes (the plate's front and back edge) drawn on the zone */
+    boolean sidePlanes;
+    private float pfY = Float.NaN, pbY = Float.NaN;
+    private boolean pfIn, pbIn;
+    private long planesAt;
+
+    /** where the last ball crossed the front and back planes, and whether each was within the zone's height */
+    void showPlanes(float fx, float fy, boolean fin, float bx, float by, boolean bin) {
+        pfY = fy;
+        pbY = by;
+        pfIn = fin;
+        pbIn = bin;
+        planesAt = SystemClock.uptimeMillis();
+        invalidate();
+        postInvalidateDelayed(2600);
     }
 
     void showTrack(float[] track) {
@@ -338,6 +357,17 @@ final class OverlayView extends View {
         if (w < 10 || h < 10) return;
         if (figCam == 3) {
             int k = figPitcherLeft ? FieldFigure.CATCHER_SIDE_LEFT : FieldFigure.CATCHER_SIDE_RIGHT;
+            if (z != null && z.height() > Ui.dp(8)) {
+                // 1.4.32: the batter across the plate, chest to the phone, sized so his knees and the middle of
+                // his shoulders and hips meet the zone's bottom and top (where the zone comes from his body)
+                float bh = Math.min(z.height() / 0.32f, h * 0.92f);
+                float feet = z.bottom + 0.28f * bh;
+                BatterFigure.draw(c, z.centerX(), feet, bh, figPitcherLeft ? 1 : -1, BatterFigure.VIEW_FRONT, figBatterRhb, 110);
+                txt.setTextSize(Ui.dp(11));
+                txt.setTypeface(Typeface.DEFAULT_BOLD);
+                tagCentered(c, "타자 자리 · " + (figBatterRhb ? "우타" : "좌타") + " · 가슴이 폰 쪽",
+                        z.centerX(), Math.max(Ui.dp(14), feet - bh - Ui.dp(6)), 0xFFE0E6EE);
+            }
             if (z != null && z.width() > Ui.dp(8)) {
                 float pxPerM = z.width() / 0.432f;
                 float fh = Math.min(1.1f * pxPerM, h * 0.6f);
@@ -556,6 +586,60 @@ final class OverlayView extends View {
         tag(c, calLabel, Ui.dp(10), calLineY - Ui.dp(8), Ui.YELLOW);
     }
 
+    /**
+     * 1.4.32 (원님's sketch): the zone as a box over the plate, with the plate's front edge (pitcher side, orange)
+     * and back edge (blue) as two upright bands. The ball must be within the zone's height at both for a strike.
+     */
+    private void drawSidePlanes(Canvas c, RectF z, boolean zoneMode) {
+        float bw = Math.max(Ui.dp(6), z.width() * 0.09f);
+        float frontX = figPitcherLeft ? z.left : z.right, backX = figPitcherLeft ? z.right : z.left;
+        // the box's far side (across the plate, away from the phone): a little smaller and higher
+        float k = 0.86f, fcx = z.centerX(), fcy = z.centerY() - z.height() * 0.07f;
+        float l2 = fcx - z.width() * k / 2, r2 = fcx + z.width() * k / 2, t2 = fcy - z.height() * k / 2, b2 = fcy + z.height() * k / 2;
+        stroke.setStrokeWidth(Ui.dp(1.2f));
+        stroke.setColor(0x99FFFFFF);
+        c.drawRect(l2, t2, r2, b2, stroke);
+        c.drawLine(z.left, z.top, l2, t2, stroke);
+        c.drawLine(z.right, z.top, r2, t2, stroke);
+        c.drawLine(z.left, z.bottom, l2, b2, stroke);
+        c.drawLine(z.right, z.bottom, r2, b2, stroke);
+        fill.setColor(0x73FF9F43);
+        c.drawRect(frontX - bw / 2, z.top, frontX + bw / 2, z.bottom, fill);
+        fill.setColor(0x735AA9E6);
+        c.drawRect(backX - bw / 2, z.top, backX + bw / 2, z.bottom, fill);
+        if (zoneMode) {
+            txt.setTextSize(Ui.dp(11));
+            txt.setTypeface(Typeface.DEFAULT_BOLD);
+            float ly = Math.max(Ui.dp(14), z.top - Ui.dp(8));
+            tagCentered(c, "앞끝", frontX, ly, 0xFFFFB067);
+            tagCentered(c, "뒤끝", backX, ly, 0xFF8CC4F0);
+        }
+        if (SystemClock.uptimeMillis() - planesAt < 2500) {
+            float r = Math.max(Ui.dp(7), Math.min(Ui.dp(12), z.width() / 9f));
+            planeDot(c, frontX, pfY, pfIn, r);
+            planeDot(c, backX, pbY, pbIn, r);
+        }
+    }
+
+    private void planeDot(Canvas c, float x, float y, boolean in, float r) {
+        if (Float.isNaN(y)) return;
+        y = Math.max(r + Ui.dp(2), Math.min(getHeight() - r - Ui.dp(2), y));
+        fill.setColor(0xE6000000);
+        c.drawCircle(x, y, r + Ui.dp(2), fill);
+        fill.setColor(in ? 0xFF3DDC84 : 0xFFFF5A4F);
+        c.drawCircle(x, y, r, fill);
+    }
+
+    private void tagCentered(Canvas c, String s, float x, float y, int color) {
+        float tw = txt.measureText(s) + Ui.dp(10);
+        tmp.set(x - tw / 2, y - Ui.dp(13), x + tw / 2, y + Ui.dp(4));
+        fill.setColor(0xC70E1116);
+        c.drawRoundRect(tmp, Ui.dp(5), Ui.dp(5), fill);
+        txt.setColor(color);
+        txt.setTextAlign(Paint.Align.CENTER);
+        c.drawText(s, x, y, txt);
+    }
+
     private void drawZone(Canvas c, RectF z) {
         boolean zoneMode = mode == MODE_ZONE;
         fill.setColor(zoneMode ? 0x24FFC93C : 0x0DFFFFFF);
@@ -569,6 +653,7 @@ final class OverlayView extends View {
         stroke.setStrokeWidth(Ui.dp(2));
         stroke.setColor(zoneMode ? Ui.YELLOW : 0xD9FFFFFF);
         c.drawRect(z, stroke);
+        if (sidePlanes) drawSidePlanes(c, z, zoneMode);
 
         if (zoneMode) {
             fill.setColor(Ui.YELLOW);

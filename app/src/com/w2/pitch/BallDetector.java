@@ -1412,6 +1412,12 @@ final class BallDetector {
      * way it flies (the plate seen from the side), worked out between frames, so 30 fps is enough.
      */
     volatile boolean sideJudge;
+    /**
+     * 1.4.32, side camera only: where the flight's fitted path crosses the plate's front edge (pitcher side)
+     * and back edge, in picture units 0..1 {fx, fy, bx, by}, or null when the path could not be drawn through both.
+     * Set just before onPitchDetected, on the same thread.
+     */
+    volatile float[] lastPlanes;
 
     /**
      * One bounce: seen from the side (the ball crossing the picture sideways), a thrown ball only ever
@@ -1485,6 +1491,89 @@ final class BallDetector {
         }
         return null;
     }
+    /**
+     * 1.4.32 (원님's idea): the ball's place at the plate's front edge (+halfAlong, the pitcher side) and back
+     * edge (-halfAlong). At 30 fps the ball is seldom seen over the plate itself, so a line (a gentle curve when
+     * there are enough points) is drawn through the points seen just before and after each edge.
+     */
+    private float[] sidePlanes(float zcx, float zcy, float ex, float ey, float halfAlong) {
+        float[] f = planeAt(zcx, zcy, ex, ey, halfAlong, halfAlong);
+        float[] b = planeAt(zcx, zcy, ex, ey, -halfAlong, halfAlong);
+        if (f == null || b == null) return null;
+        return new float[]{f[0] / w, f[1] / h, b[0] / w, b[1] / h};
+    }
+
+    private float[] planeAt(float zcx, float zcy, float ex, float ey, float target, float halfAlong) {
+        int n = pts.size();
+        if (n < 2 || halfAlong < 1) return null;
+        // the four points nearest the edge along the flight
+        int m = Math.min(4, n);
+        int[] idx = new int[m];
+        float[] dist = new float[m];
+        java.util.Arrays.fill(dist, Float.MAX_VALUE);
+        for (int i = 0; i < n; i++) {
+            float[] q = pts.get(i);
+            float d = Math.abs((q[0] - zcx) * ex + (q[1] - zcy) * ey - target);
+            for (int k = 0; k < m; k++) {
+                if (d < dist[k]) {
+                    for (int j = m - 1; j > k; j--) {
+                        dist[j] = dist[j - 1];
+                        idx[j] = idx[j - 1];
+                    }
+                    dist[k] = d;
+                    idx[k] = i;
+                    break;
+                }
+            }
+        }
+        int before = 0, after = 0;
+        double[] a = new double[m], x = new double[m], y = new double[m];
+        for (int k = 0; k < m; k++) {
+            float[] q = pts.get(idx[k]);
+            a[k] = (q[0] - zcx) * ex + (q[1] - zcy) * ey - target;
+            x[k] = q[0];
+            y[k] = q[1];
+            if (a[k] >= 0) before++;
+            else after++;
+        }
+        // all on one side: carry the path on only a short way (about two plate depths)
+        if ((before == 0 || after == 0) && dist[0] > halfAlong * 4f) return null;
+        // a curve only with points on both sides of the edge; otherwise a straight line
+        boolean curve = m >= 4 && before >= 2 && after >= 2;
+        double[] cx = fit(a, x, m, curve), cy = fit(a, y, m, curve);
+        if (cx == null || cy == null) return null;
+        return new float[]{(float) cx[0], (float) cy[0]};
+    }
+
+    /** least squares v = c0 + c1 a (+ c2 a^2); null when the points do not spread along the flight */
+    private static double[] fit(double[] a, double[] v, int m, boolean curve) {
+        int d = curve ? 3 : 2;
+        double[][] A = new double[d][d + 1];
+        for (int k = 0; k < m; k++) {
+            double[] row = curve ? new double[]{1, a[k], a[k] * a[k]} : new double[]{1, a[k]};
+            for (int i = 0; i < d; i++) {
+                for (int j = 0; j < d; j++) A[i][j] += row[i] * row[j];
+                A[i][d] += row[i] * v[k];
+            }
+        }
+        for (int c = 0; c < d; c++) {
+            int piv = c;
+            for (int r = c + 1; r < d; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+            if (Math.abs(A[piv][c]) < 1e-9) return curve ? fit(a, v, m, false) : null;
+            double[] t = A[c];
+            A[c] = A[piv];
+            A[piv] = t;
+            for (int r = 0; r < d; r++) {
+                if (r == c) continue;
+                double f = A[r][c] / A[c][c];
+                for (int j = c; j <= d; j++) A[r][j] -= f * A[c][j];
+            }
+        }
+        double[] out = new double[d];
+        for (int i = 0; i < d; i++) out[i] = A[i][d] / A[i][i];
+        return out;
+    }
+
     static boolean ESTIMATE = true;
     static long EST_QUIET_NS = 1_000_000_000L;
     private long lastOutward = Long.MIN_VALUE / 2;
@@ -1669,9 +1758,11 @@ final class BallDetector {
             lastBounce = bounced(rp, zc[0], zc[1], ev[0], ev[1], halfAlong, zh, ballD);
         }
         float[] end = pts.get(pts.size() - 1);
+        lastPlanes = null;
         if (sideJudge) {
             float[] sc = sideCross(zcx, zcy, ex, ey, halfAlong);
             if (sc != null) end = sc;
+            lastPlanes = sidePlanes(zcx, zcy, ex, ey, halfAlong);
         } else if (judgeCross) {
             // where the flight passed through the zone box (the middle of the part inside it);
             // a flight that never touched the box is judged where it ended
