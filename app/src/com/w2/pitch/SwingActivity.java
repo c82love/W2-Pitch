@@ -661,34 +661,57 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return (hy + ty) / 2;
     }
 
+    /**
+     * 1.4.28: the bat's height where the swing comes lowest around the contact moment (0.25 s before to 0.15 s after).
+     * The hands drop from the ready spot to the ball and rise again after it, so the lowest point is where the ball
+     * is met; one fastest picture alone was often a little late, with the hands already rising. The second lowest
+     * point is taken, so one wrong point (a knee read as a wrist) does not count.
+     */
+    private static float hitHeight(SwingMath.Swing s, int k) {
+        float lo1 = Float.NaN, lo2 = Float.NaN;
+        for (int f = 0; f < s.n(); f++) {
+            float dt = s.t[f] - s.t[k];
+            if (dt < -0.25f || dt > 0.15f) continue;
+            float q = contactHeight(s, f);
+            if (Float.isNaN(q)) continue;
+            if (Float.isNaN(lo1) || q > lo1) {
+                lo2 = lo1;
+                lo1 = q;
+            } else if (Float.isNaN(lo2) || q > lo2) lo2 = q;
+        }
+        if (!Float.isNaN(lo2)) return lo2;
+        return Float.isNaN(lo1) ? contactHeight(s, k) : lo1;
+    }
+
     /** what the game says about this swing (null in free swinging) */
     private String drillResult(SwingMath.Swing s) {
         if (drill == DRILL_TEE) {
             int k = s.contact;
             String want = ROW[teeRow];
             if (k < 0 || k >= s.n()) return "티 배팅 · 목표 " + want + " · 맞는 때를 못 찾았어요";
-            float q = contactHeight(s, k), zh = zoneB - zoneT;
+            float q = hitHeight(s, k), zh = zoneB - zoneT;
             if (Float.isNaN(q) || Float.isNaN(zh) || zh <= 0) return "티 배팅 · 목표 " + want + " · 배트 높이를 못 봤어요";
             float h = (zoneB - q) / zh;
             int row = h < 0 ? -1 : h < 1 / 3f ? 0 : h < 2 / 3f ? 1 : h <= 1 ? 2 : 3;
             String got = row < 0 ? "존보다 낮은 곳" : row > 2 ? "존보다 높은 곳" : ROW[row];
             String lv = TEE_LV[teeLv];
             String head = "티 배팅 · " + lv + " · 목표 " + want + " · ";
-            String higher = row < teeRow ? "조금 더 높게!" : "조금 더 낮게!";
+            // 1.4.28: how far from the middle of the yellow row (one row = 1/3 of the zone)
+            float mid = (teeRow + 0.5f) / 3f, off = Math.abs(h - mid);
+            String higher = h < mid ? "조금 더 높게!" : "조금 더 낮게!";
+            boolean inRowWide = off <= 1 / 6f + 1 / 12f; // the yellow row and a quarter row above and below
             String r;
             if (teeLv == 0) {
-                // 1.4.27 easy: through the zone is a hit; the yellow row is the bonus
-                if (row == teeRow) r = head + "딱 맞았어요! 목표 칸까지";
-                else if (row >= 0 && row <= 2) r = head + "맞았어요! " + got + "을 지나갔어요";
+                // easy: through the zone (and a fifth of it above and below) is a hit; the yellow row is the bonus
+                if (inRowWide) r = head + "딱 맞았어요! 목표 칸까지";
+                else if (h >= -0.2f && h <= 1.2f) r = head + "맞았어요! " + got + "을 지나갔어요";
                 else r = head + got + "을 지나갔어요. " + higher;
             } else if (teeLv == 2) {
-                // hard: the middle half of the yellow row
-                float mid = (teeRow + 0.5f) / 3f;
-                if (row == teeRow && Math.abs(h - mid) <= 1 / 12f) r = head + "딱 맞았어요!";
-                else if (row == teeRow) r = head + "칸 안이지만 가운데에서 조금 벗어났어요. " + (h < mid ? "조금 더 높게!" : "조금 더 낮게!");
-                else r = head + got + "을 지나갔어요. " + higher;
+                // hard: inside the yellow row itself
+                r = off <= 1 / 6f ? head + "딱 맞았어요!" : head + got + "을 지나갔어요. " + higher;
             } else {
-                r = row == teeRow ? head + "딱 맞았어요!" : head + got + "을 지나갔어요. " + higher;
+                // normal: the yellow row, with a little room above and below
+                r = inRowWide ? head + "딱 맞았어요!" : head + got + "을 지나갔어요. " + higher;
             }
             int next = (teeRow + 1 + (int) (Math.random() * 2)) % 3; // a different height next time
             teeRow = next;
@@ -746,13 +769,21 @@ public class SwingActivity extends Activity implements CameraController.Listener
     }
 
     private String drillLine(int d, int row) {
-        if (d == DRILL_TEE) return "티 배팅 · " + TEE_LV[teeLv] + " · 목표: " + ROW[row] + (teeLv == 0 ? " (존 안이면 맞아요, 노란 칸이면 딱!)" : teeLv == 2 ? " (노란 칸 한가운데로 쳐요)" : " (노란 칸 높이로 쳐요)");
+        if (d == DRILL_TEE) return "티 배팅 · " + TEE_LV[teeLv] + " · 목표: " + ROW[row] + (teeLv == 0 ? " (존 안이면 맞아요, 노란 칸이면 딱!)" : teeLv == 2 ? " (노란 칸 안으로 쳐요)" : " (노란 칸 높이로 쳐요)");
         if (d == DRILL_RHYTHM) return "리듬 타격 · 삐, 삐, 삐익! '삐익'에 맞춰 쳐요";
         return "";
     }
 
+    /** 1.4.28: tee batting easy: a normal-speed swing counts (2/3 of the usual hand speed, one fast picture is enough) */
+    private void applySwingSpeed() {
+        boolean easy = drill == DRILL_TEE && teeLv == 0;
+        catcher.trigger = easy ? 2.4f : 3.6f;
+        catcher.minRun = easy ? 1 : 2;
+    }
+
     private void setDrill(int d) {
         drill = d;
+        applySwingSpeed();
         prefs.edit().putInt("sw_drill", d).apply();
         stopBeats();
         beatNano = 0;
@@ -765,6 +796,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private void setTeeLv(int lv) {
         teeLv = lv;
         prefs.edit().putInt("sw_teeLv", lv).apply();
+        applySwingSpeed();
         if (teeLvBs != null) for (int i = 0; i < teeLvBs.length; i++) Ui.setChoice(teeLvBs[i], i == lv);
         showDrillLine();
         if (live != null) live.invalidate();
@@ -1070,6 +1102,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         boolean cam = s == S_CAM;
         camBox.setVisibility(cam ? View.VISIBLE : View.GONE);
         if (cam) {
+            applySwingSpeed();
             catcher.clear();
             t0Nanos = -1;
             startCamera();
@@ -1369,7 +1402,16 @@ public class SwingActivity extends Activity implements CameraController.Listener
         FrameLayout f = new FrameLayout(this);
         LinearLayout top = topBar("스윙 기다리는 중");
         top.setBackgroundColor(0xE60E1116);
-        f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        if (land) {
+            // 1.4.28: lying down the top bar sits over the strip only, so the picture gets the whole height
+            top.setBackground(Ui.round(0xE60E1116, Ui.LINE, 14, 1));
+            ((TextView) top.getChildAt(1)).setTextSize(13);
+            FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(Ui.dp(CAM_STRIP), -2, Gravity.TOP | Gravity.END);
+            tl.setMargins(0, Ui.dp(8), Ui.dp(8), 0);
+            f.addView(top, tl);
+        } else {
+            f.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        }
         // 1.3.1: the words and buttons sit beside the camera picture (a strip on the right lying
         // down, a band at the bottom standing up), and the picture gets smaller to make room,
         // so nothing covers the gray person or the plate drawing
@@ -1384,7 +1426,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
         bar.setBackground(Ui.round(0xE6151A22, Ui.LINE, 14, 1));
         bar.setPadding(Ui.dp(10), Ui.dp(8), Ui.dp(10), Ui.dp(10));
         bar.setClickable(true);
-        bar.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
+        // 1.4.28: the camera picture gets nearly the whole screen: only the status words, the game line and
+        // two buttons stay under it; the rest opens with '메뉴'
+        LinearLayout menu = Ui.vbox(this);
         // 1.4.9: three ways to swing, on one full row
         String[] dn = {"자유 스윙", "티 배팅", "리듬 타격"};
         LinearLayout dr = new LinearLayout(this);
@@ -1395,7 +1439,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             drillBs[i].setTextSize(land ? 12 : 13);
             dr.addView(drillBs[i], Ui.weight(1, i == 0 ? 0 : 6));
         }
-        bar.addView(dr, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        menu.addView(dr, new LinearLayout.LayoutParams(-1, Ui.dp(Ui.H)));
         // 1.4.27: tee batting level, on one full row, only while tee batting is picked
         teeLvRow = new LinearLayout(this);
         teeLvBs = new Button[TEE_LV.length];
@@ -1406,11 +1450,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             teeLvRow.addView(teeLvBs[i], Ui.weight(1, i == 0 ? 0 : 6));
         }
         teeLvRow.setVisibility(drill == DRILL_TEE ? View.VISIBLE : View.GONE);
-        bar.addView(teeLvRow, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
-        drillTv = Ui.text(this, "", land ? 12 : swFront ? 16 : 14, Ui.YELLOW, true);
-        drillTv.setMaxLines(2);
-        bar.addView(drillTv, Ui.lpTop(-1, -2, 6));
-        showDrillLine();
+        menu.addView(teeLvRow, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         TextView how = Ui.text(this, "회색 사람 그림 근처에 서서 준비 자세로 잠깐 멈췄다가 스윙하면, 끝나자마자 느린 다시보기가 떠요. 안 뜨면 '방금 휘두른 것 보기'를 눌러요. "
                 + "배트를 가로로 들고 있으면 존 위에 하늘색 배트 막대가 떠요. 오늘 한 스윙 " + today.size() + "번.",
                 12, Ui.TEXT, false);
@@ -1418,10 +1458,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
             // lying down the words get what room is left and scroll if they need to
             ScrollView hs = new ScrollView(this);
             hs.addView(how, new ScrollView.LayoutParams(-1, -2));
-            bar.addView(hs, Ui.lpTop(-1, 0, 4));
+            menu.addView(hs, Ui.lpTop(-1, 0, 4));
             ((LinearLayout.LayoutParams) hs.getLayoutParams()).weight = 1;
         } else {
-            bar.addView(how, Ui.lpTop(-1, -2, 4));
+            menu.addView(how, Ui.lpTop(-1, -2, 6));
         }
         Button colorB = Ui.secondary(this, tracker.hasColor() ? "배트 색 다시 잡기" : "배트 색 잡기", v -> {
             pickColorNext = true;
@@ -1437,37 +1477,62 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (live != null) live.invalidate();
         });
         Button listB = Ui.secondary(this, "오늘 스윙 보기", v -> show(S_LIST));
-        Button[] bs = {colorB, plateB, listB};
-        // 1.4.7: when a swing is not caught by itself, the last seconds can still be looked at
-        Button lastB = Ui.secondary(this, "▶ 방금 휘두른 것 보기", v -> showLastSeconds());
-        lastB.setTextColor(Ui.YELLOW);
-        lastB.setTextSize(land ? 13 : 14);
-        bar.addView(lastB, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         if (land) {
-            // 1.4.7: two of them share a row, so the words above keep their room
-            // 1.4.9: the bat colour button shares the row with the last-swing button
-            bar.removeView(lastB);
-            lastB.setText("▶ 방금 스윙");
-            lastB.setTextSize(12);
             colorB.setTextSize(12);
             colorB.setText(tracker.hasColor() ? "배트 색 다시" : "배트 색 잡기");
-            LinearLayout r0 = new LinearLayout(this);
-            r0.addView(lastB, Ui.weight(1, 0));
-            r0.addView(colorB, Ui.weight(1, 6));
-            bar.addView(r0, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
-            LinearLayout r = new LinearLayout(this);
             plateB.setTextSize(12);
             listB.setTextSize(12);
-            r.addView(plateB, Ui.weight(1, 0));
-            r.addView(listB, Ui.weight(1, 6));
-            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            LinearLayout r0 = new LinearLayout(this);
+            r0.addView(colorB, Ui.weight(1, 0));
+            r0.addView(plateB, Ui.weight(1, 6));
+            menu.addView(r0, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            menu.addView(listB, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
         } else {
+            Button[] bs = {colorB, plateB, listB};
             LinearLayout r = new LinearLayout(this);
             for (int i = 0; i < bs.length; i++) {
                 bs[i].setTextSize(12);
                 r.addView(bs[i], Ui.weight(1, i == 0 ? 0 : 6));
             }
-            bar.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+            menu.addView(r, Ui.lpTop(-1, Ui.dp(Ui.H), 6));
+        }
+        menu.setVisibility(camMenuOpen ? View.VISIBLE : View.GONE);
+
+        drillTv = Ui.text(this, "", land ? 12 : swFront ? 16 : 14, Ui.YELLOW, true);
+        drillTv.setMaxLines(2);
+        showDrillLine();
+        // 1.4.7: when a swing is not caught by itself, the last seconds can still be looked at
+        Button lastB = Ui.secondary(this, land ? "▶ 방금 스윙" : "▶ 방금 휘두른 것 보기", v -> showLastSeconds());
+        lastB.setTextColor(Ui.YELLOW);
+        lastB.setTextSize(land ? 12 : 14);
+        final Button menuB = Ui.secondary(this, menuLabel(land), null);
+        menuB.setTextSize(land ? 12 : 13);
+        final LinearLayout menuF = menu;
+        menuB.setOnClickListener(v -> {
+            camMenuOpen = !camMenuOpen;
+            menuF.setVisibility(camMenuOpen ? View.VISIBLE : View.GONE);
+            menuB.setText(menuLabel(land()));
+        });
+        LinearLayout r1 = new LinearLayout(this);
+        r1.addView(lastB, Ui.weight(land ? 1 : 2, 0));
+        r1.addView(menuB, Ui.weight(1, 6));
+        LinearLayout.LayoutParams ml;
+        if (land) {
+            // lying down: words and the two buttons at the top of the strip, the menu under them
+            bar.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
+            bar.addView(drillTv, Ui.lpTop(-1, -2, 6));
+            bar.addView(r1, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
+            ml = Ui.lpTop(-1, 0, 8);
+            ml.weight = 1;
+            bar.addView(menu, ml);
+        } else {
+            // standing up: the menu opens above the words, so the words and buttons stay where they are
+            ml = new LinearLayout.LayoutParams(-1, -2);
+            ml.bottomMargin = Ui.dp(8);
+            bar.addView(menu, ml);
+            bar.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
+            bar.addView(drillTv, Ui.lpTop(-1, -2, 6));
+            bar.addView(r1, Ui.lpTop(-1, Ui.dp(Ui.H), 8));
         }
         final int strip = Ui.dp(CAM_STRIP);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(land ? strip : -1, land ? -1 : -2, Gravity.BOTTOM | Gravity.END);
@@ -1498,6 +1563,16 @@ public class SwingActivity extends Activity implements CameraController.Listener
         return f;
     }
 
+    /** 1.4.28: the camera screen's menu (ways to swing, tee level, bat colour, plate, today's swings) is open */
+    private boolean camMenuOpen;
+    /** 1.4.28: height of the bottom band with the menu shut, standing up */
+    private int camBarShutH;
+
+    private String menuLabel(boolean land) {
+        if (camMenuOpen) return land ? "메뉴 닫기 ▲" : "메뉴 닫기 ▼";
+        return land ? "메뉴 ▼" : "메뉴 ▲";
+    }
+
     /** 1.3.1: width of the word and button strip beside the camera picture, lying down */
     private static final int CAM_STRIP = 230;
 
@@ -1507,14 +1582,19 @@ public class SwingActivity extends Activity implements CameraController.Listener
         boolean land = land();
         int th = top.getHeight();
         FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) bar.getLayoutParams();
-        if (land && blp.topMargin != th + Ui.dp(6)) {
-            blp.topMargin = th + Ui.dp(6);
+        if (land && blp.topMargin != th + Ui.dp(14)) {
+            blp.topMargin = th + Ui.dp(14);
             bar.setLayoutParams(blp);
         }
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) camBox.getLayoutParams();
-        int l = insL, t = th, r = insR, b = insB;
+        // 1.4.28: lying down the picture takes the whole height; standing up it stays the size it has with
+        // the menu shut (an open menu lies over the picture for a moment instead of shrinking it)
+        int l = insL, t = land ? 0 : th, r = insR, b = insB;
         if (land) r += Ui.dp(CAM_STRIP) + Ui.dp(16);
-        else b += bar.getHeight() + Ui.dp(16);
+        else {
+            if (!camMenuOpen || camBarShutH <= 0) camBarShutH = bar.getHeight();
+            b += camBarShutH + Ui.dp(16);
+        }
         if (p.leftMargin != l || p.topMargin != t || p.rightMargin != r || p.bottomMargin != b) {
             p.setMargins(l, t, r, b);
             camBox.setLayoutParams(p);
@@ -1694,10 +1774,6 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 float ry = y0 + (2 - teeRow) * ch;
                 p.setColor(0x66FFC93C);
                 c.drawRect(minX, ry, maxX, ry + ch, p);
-                if (teeLv == 2) {
-                    p.setColor(0x55FFFFFF);
-                    c.drawRect(minX, ry + ch / 4, maxX, ry + 3 * ch / 4, p);
-                }
             }
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Ui.dp(1));
@@ -3215,9 +3291,10 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "#어떻게 알아보나요 (인식 기준)", "",
                 "타자 그림", "사람 그림 모양은 TV 타격 연습 설정의 '타자 그림'에서 바꿔요.",
                 "사람", "회색 사람 그림 안에 발까지 보이게 똑바로 서서 잠깐(약 0.4초) 있으면 '타자 보여요'가 돼요. 그림 밖에 있는 사람, 앉아 있는 사람, 옷걸이의 옷은 안 봐요.",
-                "스윙", "손목이 짧은 시간에 아주 빠르게, 그리고 길게(몸통 길이의 반 넘게) 움직이면 스윙 한 번으로 세요. 천천히 휘두르거나 손만 까딱하면 안 세요. 스윙 바로 뒤(1.2초 안)의 움직임도 안 세요.",
+                "스윙", "손목이 짧은 시간에 빠르게, 그리고 길게(몸통 길이의 반 넘게) 움직이면 스윙 한 번으로 세요. 티 배팅 쉬움에서는 보통 세기로 휘둘러도 세요. 손만 까딱하면 안 세요. 스윙 바로 뒤(1.2초 안)의 움직임도 안 세요.",
                 "배트", "'배트 색'으로 잡아 둔 색이 손 가까이에 있을 때만 배트로 봐요. 색을 못 잡았으면 손이 지나간 길로 봐요.",
                 "화면 아래 글씨", "노란 글씨는 지금 무엇이 모자란지(발이 안 보여요, 손이 덜 빨랐어요 같은) 알려 줘요. 초록 글씨면 준비된 거예요.",
+                "메뉴", "카메라 화면을 크게 보려고 놀이 고르기, 티 난이도, 배트 색, 플레이트, 오늘 스윙 보기는 '메뉴' 안에 있어요. '메뉴'를 누르면 열리고 다시 누르면 닫혀요.",
                 "사람 인식 엔진", "'폰 놓기'에서 새 엔진·예전 엔진을 골라요. 새 엔진은 사람 윤곽까지 알아서 옷 색에 덜 속아요.",
                 "카메라 (앞/뒤)", "앞 카메라는 폰 화면이 나를 보게 세우고, 내 모습을 거울처럼 보면서 연습해요. 뼈대와 글씨가 크게 나오고, 스윙하면 느린 다시보기가 두 번 나온 뒤 카메라로 돌아가요(화면을 누르면 멈춰요). 우타·좌타 계산은 뒤 카메라와 같아요.",
                 "카메라 속도", "보통 30이 기본이에요. 폰이 넉넉하면 60으로 올려요. TV 타격 연습과 같은 설정이에요.",
@@ -3225,7 +3302,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                 "스트라이크 존", "플레이트 위에 내 몸에 맞춘 존이 보여요. 위쪽은 어깨와 엉덩이의 가운데, 아래쪽은 무릎이에요. 멀리 서면 화면 속 몸이 작아지니 존도 높이와 폭이 같이 작아져요. 손을 멈추고 서 있을 때만 천천히 따라 움직여요.",
                 "배트 높이 막대", "배트를 가로로 들고 있으면 그 높이에 하늘색 막대가 떠요. 배트 끝과 손이 비슷한 높이일 때만 보여요. 배트 색을 아직 안 잡았으면 손 높이로 보여요.",
                 "티 배팅", "존이 위 · 중간 · 아래 세 칸으로 나뉘고, 한 칸이 노랗게 켜져요. 맞는 순간의 배트 높이가 다시보기에 나와요. 한 번 치면 다른 칸으로 바뀌어요.",
-                "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 노란 칸까지 맞히면 '딱 맞았어요'예요. 보통은 노란 칸을 지나야 맞아요. 어려움은 노란 칸 가운데(흰 띠)를 지나야 맞아요.",
+                "티 배팅 난이도", "쉬움(기본)은 배트가 존 안을 지나면 맞은 거예요. 노란 칸까지 맞히면 '딱 맞았어요'예요. 보통은 노란 칸을 지나야 맞아요. 어려움은 노란 칸 안을 지나야 맞아요. 쉬움은 존 위아래로 조금, 보통은 노란 칸 위아래로 조금 넉넉하게 봐요. 쉬움에서는 보통 세기로 휘둘러도 스윙으로 세요. 배트 높이는 공을 맞히는 순간쯤 배트가 가장 낮게 내려온 곳으로 봐요.",
                 "리듬 타격", "타자 자리에 서서 기다리면 '삐, 삐, 삐익' 소리가 나요. '삐익'이 시작되는 때에 맞춰 공을 친다는 느낌으로 휘둘러요. 다시보기에 몇 초 빨랐는지, 늦었는지 나와요. 0.05초 안이면 딱 맞은 거예요. 폰 소리가 늦게 나는 만큼 조금 늦게 나올 수 있어요.",
                 "#결과 보는 법", "",
                 "머리 움직임", "준비 자세 때 머리 자리(노란 점선)에서 공 맞는 순간까지 옆으로 얼마나 움직였는지예요. 5cm 안이면 좋아요.",

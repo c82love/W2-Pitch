@@ -523,6 +523,8 @@ final class SwingMath {
         /** 1.4.7: false = the points are only kept (for '방금 것 보기'); a swing is not looked for by itself */
         boolean autoOn = true;
         float trigger = 3.6f; // 1.3.0: a slow practice swing (child) still counts (1.4.7: 4.5 -> 3.6)
+        /** 1.4.28: how many fast pictures in a row make a swing (easy: 1, with a lower trigger) */
+        int minRun = 2;
         float lastSpeed;
         boolean bodySeen;
 
@@ -586,9 +588,16 @@ final class SwingMath {
                 float L = torso(s, 0, s.n());
                 int f = s.n() - 2;
                 if (!Float.isNaN(L) && f >= 1) {
-                    float dt = s.t[f + 1] - s.t[f - 1];
-                    float dx = handX(s, f + 1) - handX(s, f - 1), dy = handY(s, f + 1) - handY(s, f - 1);
-                    if (dt > 0 && !Float.isNaN(dx) && !Float.isNaN(dy)) lastSpeed = (float) Math.hypot(dx, dy) / dt / L;
+                    // 1.4.28: a blurred picture often loses the wrists in the middle of a swing; then the
+                    // pictures just before and after it are used, so a real swing is not missed
+                    int b = f + 1, a = f - 1;
+                    if (Float.isNaN(handX(s, b))) b = f;
+                    while (a >= 0 && f - a <= 3 && Float.isNaN(handX(s, a))) a--;
+                    if (a >= 0 && a < b && f - a <= 3) {
+                        float dt = s.t[b] - s.t[a];
+                        float dx = handX(s, b) - handX(s, a), dy = handY(s, b) - handY(s, a);
+                        if (dt > 0 && !Float.isNaN(dx) && !Float.isNaN(dy)) lastSpeed = (float) Math.hypot(dx, dy) / dt / L;
+                    }
                 }
             }
             if (!autoOn && Float.isNaN(trigAt)) {
@@ -608,7 +617,7 @@ final class SwingMath {
                 // is not a swing: the hands must be fast on two pictures in a row and must really
                 // have travelled (at least 0.6 of the body's trunk length in the last 0.3 s).
                 fastRun = lastSpeed > trigger ? fastRun + 1 : 0;
-                if (fastRun >= 2 && t - lastSwingEnd > 1.2f) {
+                if (fastRun >= minRun && t - lastSwingEnd > 1.2f) {
                     if (travelled(t) >= 0.5f) {
                         trigAt = t;
                         peak = 0;
