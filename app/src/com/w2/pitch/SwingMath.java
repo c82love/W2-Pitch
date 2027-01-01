@@ -33,6 +33,35 @@ final class SwingMath {
     /** lines of the stick figure */
     static final int[][] BONES = {{LSH, RSH}, {LHIP, RHIP}, {LSH, LHIP}, {RSH, RHIP}, {LSH, LEL}, {LEL, LWR},
             {RSH, REL}, {REL, RWR}, {LHIP, LKN}, {LKN, LAN}, {RHIP, RKN}, {RKN, RAN}};
+    /** 1.4.31: the bones drawn: shoulders, elbows, wrists and hips only (knees and ankles left out, so it reads simply) */
+    static final int[][] DRAW_BONES = {{LSH, RSH}, {LHIP, RHIP}, {LSH, LHIP}, {RSH, RHIP}, {LSH, LEL}, {LEL, LWR},
+            {RSH, REL}, {REL, RWR}};
+
+    /**
+     * 1.4.31, drawing only (never used for judging): is the bat tip at frame f sure enough to draw? Not when it
+     * is missing, too near or too far from the hands for a bat, behind the shoulders or head (where it gets lost),
+     * or a lone blip with no tip near it in the frames either side. L = torso length.
+     */
+    static boolean batSure(Swing s, int f, float L) {
+        if (f < 0 || f >= s.n() || Float.isNaN(L) || L <= 0) return false;
+        float tx = s.tip[f][0], ty = s.tip[f][1];
+        if (Float.isNaN(tx) || Float.isNaN(ty)) return false;
+        float hx = handX(s, f), hy = handY(s, f);
+        if (Float.isNaN(hx)) return false;
+        float d = (float) Math.hypot(tx - hx, ty - hy);
+        if (d < 0.45f * L || d > 2.6f * L) return false;
+        float[] sh = shoulderMid(s, f);
+        if (!Float.isNaN(sh[0]) && Math.hypot(tx - sh[0], ty - sh[1]) < 0.45f * L) return false;
+        float nx = x(s, f, NOSE), ny = y(s, f, NOSE);
+        if (!Float.isNaN(nx) && Math.hypot(tx - nx, ty - ny) < 0.45f * L) return false;
+        for (int g = f - 1; g <= f + 1; g += 2) {
+            if (g < 0 || g >= s.n()) continue;
+            float gx = s.tip[g][0], gy = s.tip[g][1];
+            if (!Float.isNaN(gx) && Math.hypot(gx - tx, gy - ty) < 2.5f * L) return true;
+        }
+        return false;
+    }
+
     /** a grown child's or adult's torso (shoulders to hips), used to turn picture lengths into cm */
     static final float TORSO_CM = 48f;
 

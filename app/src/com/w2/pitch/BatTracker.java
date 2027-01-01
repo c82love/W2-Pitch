@@ -15,6 +15,8 @@ final class BatTracker {
     static final int GW = 32, GH = 24, CELLS = GW * GH;
     /** a cell that matches without a break this long is left out (stays out until 0.5 s without a match) */
     static final long STATIC_NS = 8_000_000_000L, UNMASK_NS = 500_000_000L;
+    /** 1.4.31: with moveOnly, a spot of the colour that stays still this long is left out (a yellow floor) */
+    static final long QUICK_STATIC_NS = 1_500_000_000L;
 
     // target colour (U-128, V-128) and brightness
     private volatile float tu, tv, ty;
@@ -42,6 +44,13 @@ final class BatTracker {
      */
     volatile boolean[] personCell;
     volatile long personAt;
+    /**
+     * 1.4.31: only moving colour is the bat. A still patch is left out after QUICK_STATIC_NS, unless it is
+     * joined to the batter's hands (handU, handV, fresh by handAt): a bat held still in the stance stays.
+     */
+    volatile boolean moveOnly;
+    volatile float handU = -1, handV = -1, handR = 0.07f;
+    volatile long handAt;
     volatile float gripU, gripV;
     volatile boolean gripFound;
     /** 32 x 24 average brightness, for the TV lag test */
@@ -51,6 +60,9 @@ final class BatTracker {
     private final float[] sumX = new float[CELLS], sumY = new float[CELLS];
     private final long[] matchSince = new long[CELLS], lastMatch = new long[CELLS];
     private final boolean[] masked = new boolean[CELLS];
+    /** 1.4.31: matching cells joined to the hands, and the cells left out this frame (masked and not held) */
+    private final boolean[] held = new boolean[CELLS], out = new boolean[CELLS];
+    private final int[] hstack = new int[CELLS];
     private final float[] lumaSum = new float[CELLS];
     private final int[] lumaN = new int[CELLS];
     private float prevU = -1, prevV = -1;
@@ -159,16 +171,21 @@ final class BatTracker {
             return took;
         }
         // leave out spots that never move
+        // (the quick rule only while the hands are seen, so a bat held still is kept by markHeld)
+        boolean handsSeen = handV >= 0 && handAt != 0 && System.nanoTime() - handAt < 300_000_000L;
+        long still = moveOnly && handsSeen ? QUICK_STATIC_NS : STATIC_NS;
         for (int i = 0; i < CELLS; i++) {
             if (count[i] >= 2) {
                 if (matchSince[i] == 0) matchSince[i] = ts;
                 lastMatch[i] = ts;
-                if (ts - matchSince[i] > STATIC_NS) masked[i] = true;
+                if (ts - matchSince[i] > still) masked[i] = true;
             } else if (lastMatch[i] != 0 && ts - lastMatch[i] > UNMASK_NS) {
                 matchSince[i] = 0;
                 masked[i] = false;
             }
         }
+        // 1.4.31: before the person and distance filters, so the bat's grip over the hands still counts
+        markHeld(w, h);
         float nr = nearR;
         if (nr > 0) {
             float nx = nearU * w, ny = nearV * h, rr = nr * Math.max(w, h);
@@ -192,7 +209,7 @@ final class BatTracker {
         for (int cy = 0; cy < GH; cy++) {
             for (int cx = 0; cx < GW; cx++) {
                 int i = cy * GW + cx;
-                if (count[i] == 0 || masked[i]) continue;
+                if (count[i] == 0 || out[i]) continue;
                 int s = 0;
                 for (int dy = -1; dy <= 1; dy++) {
                     int yy = cy + dy;
@@ -201,7 +218,7 @@ final class BatTracker {
                         int xx = cx + dx;
                         if (xx < 0 || xx >= GW) continue;
                         int j = yy * GW + xx;
-                        if (!masked[j]) s += count[j];
+                        if (!out[j]) s += count[j];
                     }
                 }
                 if (s > bestScore) {
@@ -236,7 +253,7 @@ final class BatTracker {
                 int xx = bx + dx;
                 if (xx < 0 || xx >= GW) continue;
                 int j = yy * GW + xx;
-                if (masked[j]) continue;
+                if (out[j]) continue;
                 sx += sumX[j];
                 sy += sumY[j];
                 n += count[j];
@@ -250,6 +267,54 @@ final class BatTracker {
         prevV = v;
         prevTs = ts;
         return took;
+    }
+
+    /**
+     * 1.4.31: held = matching cells that touch the hands (and the cells joined to them), so a bat held
+     * still is never left out as "not moving". out = the cells left out this frame.
+     */
+    private void markHeld(int w, int h) {
+        java.util.Arrays.fill(held, false);
+        float hu = handU, hv = handV;
+        boolean fresh = moveOnly && hu >= 0 && handAt != 0 && System.nanoTime() - handAt < 300_000_000L;
+        if (fresh) {
+            float rr = handR * Math.max(w, h);
+            rr *= rr;
+            float hx = hu * w, hy = hv * h;
+            // never further from the hands than the bat search reaches (about a bat's length)
+            float nr = nearR, lim = nr > 0 ? nr * Math.max(w, h) : 1e9f;
+            float lx = nearU * w, ly = nearV * h;
+            lim *= lim;
+            int sp = 0;
+            for (int i = 0; i < CELLS; i++) {
+                if (count[i] == 0) continue;
+                float dx = (i % GW + 0.5f) * w / GW - hx, dy = (i / GW + 0.5f) * h / GH - hy;
+                if (dx * dx + dy * dy <= rr) {
+                    held[i] = true;
+                    hstack[sp++] = i;
+                }
+            }
+            while (sp > 0) {
+                int i = hstack[--sp];
+                int cx = i % GW, cy = i / GW;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int yy = cy + dy;
+                    if (yy < 0 || yy >= GH) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = cx + dx;
+                        if (xx < 0 || xx >= GW) continue;
+                        int j = yy * GW + xx;
+                        if (held[j] || count[j] == 0) continue;
+                        float ex = (xx + 0.5f) * w / GW - lx, ey = (yy + 0.5f) * h / GH - ly;
+                        if (ex * ex + ey * ey <= lim) {
+                            held[j] = true;
+                            hstack[sp++] = j;
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < CELLS; i++) out[i] = masked[i] && !held[i];
     }
 
     private final int[] comp = new int[CELLS];
@@ -267,7 +332,7 @@ final class BatTracker {
         boolean havePrev = prevU >= 0 && ts - prevTs < 150_000_000L;
         float ax = anchorU * w, ay = anchorV * h;
         for (int start = 0; start < CELLS; start++) {
-            if (comp[start] != 0 || count[start] < 2 || masked[start]) continue;
+            if (comp[start] != 0 || count[start] < 2 || out[start]) continue;
             nComp++;
             int sp = 0, total = 0;
             float nearest = 1e9f;
@@ -288,7 +353,7 @@ final class BatTracker {
                         int xx = cx + dx;
                         if (xx < 0 || xx >= GW) continue;
                         int j = yy * GW + xx;
-                        if (comp[j] == 0 && count[j] >= 2 && !masked[j]) {
+                        if (comp[j] == 0 && count[j] >= 2 && !out[j]) {
                             comp[j] = nComp;
                             stack[sp++] = j;
                         }

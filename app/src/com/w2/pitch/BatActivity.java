@@ -1035,7 +1035,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 "구종 미리 보기", "TV에로 하면 던지기 전에 어떤 공이 올지 TV에 미리 보여 줘요.",
                 "손목 보기", "손목 위치로 스윙 시작을 더 정확히 봐요.",
                 "사람 인식", "새 엔진은 사람 모양(윤곽)까지 알아서 옷 색을 배트로 착각하는 일이 줄어요. 폰이 느리면 알아서 가벼운 쪽으로 바꿔요. 이상하면 예전 엔진으로 돌릴 수 있어요.",
-                "배트 보기", "배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요.",
+                "배트 보기", "배트 전체가 한 색(노랑 등)이면 전체 색, 아니면 배트 끝에 형광 테이프(주황·연두·분홍)를 감고 끝 테이프를 골라요. 방 안에 같은 색 물건은 치워 주세요. 바닥처럼 가만히 있는 같은 색은 1.5초 뒤 빼고, 손에 든 배트는 그대로 봐요.",
                 "카메라 속도", "타격 카메라만의 속도예요(투구 설정과 따로). 보통 30이 기본이고 화면이 덜 끊겨요. 폰이 넉넉하면 60으로 올려요.",
                 "화면 180도", "폰을 거꾸로 세웠을 때 켜요.",
                 "점검 문구 보기", "기본은 꺼짐이에요. 켜면 카메라 화면에 사람 인식 엔진 이름·속도 같은 점검용 글자가 더 나와요. 문제를 알려 줄 때만 켜요.",
@@ -2412,13 +2412,18 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         if (handsFresh()) {
             p = ph.handP;
             q = ph.handQ;
-            r = 0.8f * kid;
+            r = 0.6f * kid; // 1.4.31: about a bat's length from the hands (was 0.8), so the floor is not searched
+            float[] hb = unorient(p, q);
+            tracker.handU = hb[0];
+            tracker.handV = hb[1];
+            tracker.handAt = ph.handsAt;
         } else {
             p = bcx;
             q = (zTop + zBot) / 2;
             r = 1.0f * kid;
         }
         float[] b = unorient(p, q);
+        tracker.moveOnly = true; // 1.4.31: still colour (a yellow floor) is not the bat unless it is in the hands
         tracker.nearU = b[0];
         tracker.nearV = b[1];
         tracker.nearR = r / longSide;
