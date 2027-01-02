@@ -182,6 +182,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         Ui.fitScreen(this); // 1.4.11: a smaller phone shows the whole screen smaller, as one picture
         prefs = getSharedPreferences("w2pitch", MODE_PRIVATE);
+        glowOn = Glow.on(this);
         BatterFigure.init(this, prefs);
         History.init(this, prefs);
         poseWanted = PoseHelper.wanted(this);
@@ -828,6 +829,14 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                 }
             })));
             // 1.4.9: the bat held level shows as a bar on the zone
+            // 1.4.33: glowing lines and trails (the same setting as swing practice and pitching)
+            cells.add(Ui.cell(this, "빛·꼬리", segB(new String[]{"켜기", "끄기"}, Glow.on(this) ? 0 : 1, new Pick() {
+                public void pick(int i) {
+                    Glow.set(BatActivity.this, i == 0);
+                    glowOn = i == 0;
+                    showSetup();
+                }
+            })));
             cells.add(Ui.cell(this, "배트 높이 막대", segB(new String[]{"보여줌", "숨김"}, prefs.getBoolean("bat_livebar", true) ? 0 : 1, new Pick() {
                 public void pick(int i) {
                     prefs.edit().putBoolean("bat_livebar", i == 0).apply();
@@ -2106,12 +2115,15 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             float[] pts = ph.arms; // 6 points: l shoulder, l elbow, l wrist, r shoulder, r elbow, r wrist (p,q; NaN = not seen)
             p.setStyle(Paint.Style.STROKE);
             boolean fr = mirrorShown();
-            p.setStrokeWidth(small ? 2 : Ui.dp(fr ? 4 : 2));
+            float aw = small ? 2 : Ui.dp(fr ? 4 : 2);
+            boolean gl = glowOn && !small; // 1.4.33: light around the arm lines (not in the small help picture)
+            p.setStrokeWidth(aw);
             p.setColor(0xCC7FE7FF);
             for (int side = 0; side < 2; side++) {
                 for (int k = 0; k < 2; k++) {
                     int a = (side * 3 + k) * 2, b = a + 2;
                     if (Float.isNaN(pts[a]) || Float.isNaN(pts[b])) continue;
+                    if (gl) Glow.halo(c, p, sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), 0xFF7FE7FF, aw);
                     c.drawLine(sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), p);
                 }
             }
@@ -2214,7 +2226,10 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                             continue;
                         }
                         float x = sx(rp[i]), y = sy(rq[i]);
-                        if (!Float.isNaN(px)) c.drawLine(px, py, x, y, p);
+                        if (!Float.isNaN(px)) {
+                            if (glowOn && !small) Glow.halo(c, p, px, py, x, y, 0xFFFF7A00, Ui.dp(3)); // 1.4.33
+                            c.drawLine(px, py, x, y, p);
+                        }
                         px = x;
                         py = y;
                     }
@@ -2234,12 +2249,15 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xD90E1116);
             c.drawRect(sx(0), sy(0), sx(1), sy(1), p);
+            boolean gl = glowOn;
+            int batC = replayBat != 0 ? replayBat : Glow.BAT_NONE;
+            float rw = Ui.dp(small ? 3 : 4);
             synchronized (snT) {
                 int from = Math.max(0, snN - SNAP), at = -1;
                 float px = Float.NaN, py = 0;
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Ui.dp(small ? 3 : 4));
-                p.setColor(0xFFFF7A00);
+                p.setStrokeWidth(rw);
+                p.setColor(gl ? batC : 0xFFFF7A00);
                 for (int k = from; k < snN; k++) {
                     int i = k % SNAP;
                     if (snT[i] < replayFrom || snT[i] > tNow) continue;
@@ -2249,18 +2267,23 @@ public class BatActivity extends Activity implements CameraController.Listener, 
                         continue;
                     }
                     float x = sx(snP[i]), y = sy(snQ[i]);
-                    if (!Float.isNaN(px)) c.drawLine(px, py, x, y, p);
+                    if (!Float.isNaN(px)) {
+                        if (gl) Glow.halo(c, p, px, py, x, y, batC, rw);
+                        c.drawLine(px, py, x, y, p);
+                    }
                     px = x;
                     py = y;
                 }
                 if (at >= 0) {
                     float[] pts = snA[at];
-                    p.setStrokeWidth(Ui.dp(small ? 3 : 4));
-                    p.setColor(0xFF7FE7FF);
+                    p.setStrokeWidth(rw);
+                    int armC = gl ? Glow.ARMS : 0xFF7FE7FF; // 1.4.33: arms white with the glow on
+                    p.setColor(armC);
                     for (int side = 0; side < 2; side++) {
                         for (int k = 0; k < 2; k++) {
                             int a = (side * 3 + k) * 2, b = a + 2;
                             if (Float.isNaN(pts[a]) || Float.isNaN(pts[b])) continue;
+                            if (gl) Glow.halo(c, p, sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), armC, rw);
                             c.drawLine(sx(pts[a]), sy(pts[a + 1]), sx(pts[b]), sy(pts[b + 1]), p);
                         }
                     }
@@ -2634,6 +2657,9 @@ public class BatActivity extends Activity implements CameraController.Listener, 
     private final float[] snP = new float[SNAP], snQ = new float[SNAP];
     private int snN;
     private volatile long replayFrom, replayTo, replayStartMs;
+    /** 1.4.33: the bat path's colour in the slow replay once the result is known (0 = not yet) */
+    private volatile int replayBat;
+    private boolean glowOn = true;
 
     /** camera thread: keep this moment (arms and bat tip) while the front camera is on */
     private void keepSnap(long t, float[] pq) {
@@ -3579,6 +3605,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             replayFrom = tc - 900_000_000L;
             replayTo = tc + 400_000_000L;
             replayStartMs = SystemClock.uptimeMillis() + 150;
+            replayBat = 0;
             overlay.postInvalidate();
         }
         ui.removeCallbacks(noSwing);
@@ -3713,6 +3740,7 @@ public class BatActivity extends Activity implements CameraController.Listener, 
             if (bh.kind == BatHit.MISS) bh = null;
         }
         lastDh = Float.NaN;
+        replayBat = res <= 2 ? Glow.BAT_HIT : res == 3 ? Glow.BAT_MISS : Glow.BAT_NONE; // 1.4.33: the replay's bat colour
         switch (res) {
             case 0:
                 title = "정타";

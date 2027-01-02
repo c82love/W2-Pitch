@@ -446,6 +446,8 @@ final class BallDetector {
             frames = 0;
         }
         readLuma(planes[0]);
+        FrameTap ft = tap; // 1.4.33: a small copy for the pitching replay (only reads the picture)
+        if (ft != null && !replay) ft.onLuma(cur, w, h, timestamp);
         SpeedMeter spd = speed;
         if (spd != null) spd.push(cur, w, h, timestamp);
         dbgN = 0;
@@ -1587,6 +1589,15 @@ final class BallDetector {
     float[] replayTrack;
     boolean replay;
 
+    /** 1.4.33: sees each frame's small grey picture (w x h, this class's half size), on the camera thread */
+    interface FrameTap {
+        void onLuma(byte[] luma, int w, int h, long t);
+    }
+
+    volatile FrameTap tap;
+    /** 1.4.33: when each point of the last called flight was seen (camera clock) */
+    volatile long[] lastTrackTimes;
+
     private void finish(long now, float ballD) {
         tracking = false;
         if (replay) {
@@ -1770,10 +1781,13 @@ final class BallDetector {
             if (cp != null) end = cp;
         }
         float[] track = new float[pts.size() * 2];
+        long[] trackT = new long[pts.size()];
         for (int i = 0; i < pts.size(); i++) {
             track[i * 2] = pts.get(i)[0] / w;
             track[i * 2 + 1] = pts.get(i)[1] / h;
+            trackT[i] = trackStart + (long) pts.get(i)[3];
         }
+        lastTrackTimes = trackT; // 1.4.33: for the pitching replay, same thread, read just after this call
         lastFlightStart = lastFlightEnd = 0;
         lastFlightFps = 0;
         SpeedMeter spd = speed;

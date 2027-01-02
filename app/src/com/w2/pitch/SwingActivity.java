@@ -178,6 +178,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         swFront = prefs.getBoolean("sw_front", false);
         camFps = prefs.getInt("batcam_fps", 30) >= 60 ? 60 : 30;
         refVideo = prefs.getBoolean("sw_ref_video", true);
+        glowOn = Glow.on(this);
         flipLR = prefs.getBoolean("sw_flip", false);
         syncContactOnly = prefs.getBoolean("sw_sync_contact", false);
         tracker.wholeBat = wholeBat;
@@ -1824,14 +1825,27 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float[] b = smoothLive(liveBody);
             if (b != null) {
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Ui.dp(fr ? 8 : 5)); // 1.4.3: thicker with the front camera (seen from afar); 1.4.31 thicker
-                p.setColor(batterOn ? Ui.GREEN : 0x99A0AAB8); // grey: seen, but not the batter
+                float lw = Ui.dp(fr ? 8 : 5);
+                int lc = batterOn ? Ui.GREEN : 0x99A0AAB8;
+                boolean gl = glowOn && batterOn; // 1.4.33: light around the lines (only for the batter)
+                p.setStrokeWidth(lw); // 1.4.3: thicker with the front camera (seen from afar); 1.4.31 thicker
+                p.setColor(lc); // grey: seen, but not the batter
                 for (int[] bn : SwingMath.DRAW_BONES) { // 1.4.31: shoulders, elbows, wrists, hips only
                     float x1 = b[bn[0] * 2], y1 = b[bn[0] * 2 + 1], x2 = b[bn[1] * 2], y2 = b[bn[1] * 2 + 1];
                     if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
+                    if (gl) Glow.halo(c, p, ox + x1 * w, oy + y1 * h, ox + x2 * w, oy + y2 * h, lc, lw);
                     c.drawLine(ox + x1 * w, oy + y1 * h, ox + x2 * w, oy + y2 * h, p);
                 }
-                if (!Float.isNaN(b[0])) c.drawCircle(ox + b[0] * w, oy + b[1] * h, Ui.dp(fr ? 14 : 10), p);
+                if (!Float.isNaN(b[0])) {
+                    if (gl) {
+                        p.setStrokeWidth(lw * 2.1f);
+                        p.setColor(Glow.alpha(lc, 0.3f));
+                        c.drawCircle(ox + b[0] * w, oy + b[1] * h, Ui.dp(fr ? 14 : 10), p);
+                        p.setStrokeWidth(lw);
+                        p.setColor(lc);
+                    }
+                    c.drawCircle(ox + b[0] * w, oy + b[1] * h, Ui.dp(fr ? 14 : 10), p);
+                }
             }
             if (tracker.found && !Float.isNaN(tipP)) {
                 p.setStyle(Paint.Style.FILL);
@@ -2042,7 +2056,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
         if (autoBack) lab = "방금 스윙 · 느리게 · 두 번 보고 카메라로";
         left.addView(labeled(box, lab, Ui.SEL), new LinearLayout.LayoutParams(-1, 0, 1));
         left.addView(controls(true), Ui.lpTop(-1, -2, 6));
-        left.addView(Ui.text(this, "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · 초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때 · 흰 상자: 존(빨간 칸: 목표) · 굵은 선: 배트가 가장 낮게 지나간 높이(초록 맞음, 하늘색 안 맞음)", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
+        left.addView(Ui.text(this, (glowOn ? "배트와 배트 끝 길: 초록 맞음 · 빨강 헛스윙 · 주황 결과 없음 · 흰색: 팔과 손 길 · " : "배트 끝 길: 파랑 준비 · 노랑 맞는 구간 · 빨강 마무리 · 초록: 손 · ") + "초록 띠: 머리 좋은 범위(±5cm, 노란 점선 ±9cm) · 초록 부채꼴: 평평한 배트 길(±12°) · 아래 줄: 엉덩이와 손이 나간 때 · 흰 상자: 존(빨간 칸: 목표) · 굵은 선: 배트가 가장 낮게 지나간 높이(초록 맞음, 하늘색 안 맞음)", 11, Ui.SUB, false), Ui.lpTop(-1, -2, 4));
 
         // 1.4.24: standing up, the picture is as big as it can be with the results still under it on one screen;
         // from '보기' down it scrolls
@@ -2070,6 +2084,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
         } else if (!s.ref) {
             right.addView(Ui.text(this, "이 스윙은 영상 장면이 없어서 뼈대만 보여요 (영상은 앱을 켠 동안 방금 스윙 몇 개만 남아요)", 12, Ui.SUB, false), Ui.lpTop(-1, -2, 6));
         }
+        // 1.4.33: one button for the glowing lines and trails (the same setting as pitching and TV batting)
+        LinearLayout gp = panel();
+        gp.addView(chips("빛·꼬리", new String[]{"켜기", "끄기"}, glowOn ? 0 : 1, i -> {
+            glowOn = i == 0;
+            Glow.set(this, glowOn);
+            show(S_REPLAY);
+        }));
+        right.addView(gp, Ui.lpTop(-1, -2, 6));
         right.addView(adjust(s), Ui.lpTop(-1, -2, 6));
         Button star = Ui.secondary(this, isBest(s) ? "⭐ 최고 스윙이에요" : "⭐ 최고 스윙으로 저장", v -> {
             if (s.ref) return;
@@ -2692,6 +2714,14 @@ public class SwingActivity extends Activity implements CameraController.Listener
     private final List<RefEntry> refs = new ArrayList<RefEntry>();
     private RefEntry refSel;
     private boolean refVideo = true, syncContactOnly;
+    /** 1.4.33: glowing skeleton lines and trails (one setting, also on the live screen) */
+    private boolean glowOn = true;
+
+    /** 1.4.33: the bat's colour in the replay: green a hit, red a miss (tee and rhythm results), orange no result */
+    static int batColor(SwingMath.Swing s) {
+        if (s == null || s.drill == null) return Glow.BAT_NONE;
+        return s.drill.contains("맞았어요!") ? Glow.BAT_HIT : Glow.BAT_MISS;
+    }
     /** 1.4.7: a swing of the other hand is turned round to face the same way (off unless asked: it confused) */
     private boolean flipLR;
 
@@ -3768,16 +3798,22 @@ public class SwingActivity extends Activity implements CameraController.Listener
             }
             if (guides && !second) zoneShapes(c, s, mp, k > 0 ? unit / k : 0);
             if (guides && !second) guideShapes(c, s, ts, mp, k > 0 ? unit / k : 0, unit);
+            // 1.4.33: with the glow on, arms white (the second swing keeps its colour), the bat in the result colour
+            boolean gl = glowOn;
+            int armC = gl && !second ? Glow.ARMS : color;
+            trailBat = gl ? batColor(s) : 0;
             // paths up to now, smoothed: bat tip and hands
             trail(c, s, true, 0, ts, mp, trail, second, Ui.dp(trail != 0 ? 3.5f : 3));
             trail(c, s, false, Math.max(0, s.start), ts, mp, trail, second, Ui.dp(trail != 0 ? 2.5f : 1.5f));
             // body
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Ui.dp(6)); // 1.4.31: thicker and simpler
-            p.setColor(color);
+            float bw = Ui.dp(gl ? 5 : 6); // 1.4.31: thicker and simpler; 1.4.33 a little thinner under the light
+            p.setStrokeWidth(bw);
+            p.setColor(armC);
             for (int[] b : SwingMath.DRAW_BONES) {
                 float x1 = now[b[0] * 2], y1 = now[b[0] * 2 + 1], x2 = now[b[1] * 2], y2 = now[b[1] * 2 + 1];
                 if (Float.isNaN(x1) || Float.isNaN(x2)) continue;
+                if (gl) Glow.halo(c, p, mp.x(x1), mp.y(y1), mp.x(x2), mp.y(y2), armC, bw);
                 c.drawLine(mp.x(x1), mp.y(y1), mp.x(x2), mp.y(y2), p);
             }
             // hip line in yellow
@@ -3797,7 +3833,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             if (!Float.isNaN(nx)) {
                 // 1.4.31: the head stays as one circle (head movement is judged from it), no neck line
                 p.setStrokeWidth(Ui.dp(3));
-                p.setColor(color);
+                p.setColor(armC);
                 c.drawCircle(mp.x(nx), mp.y(ny), 0.22f * unit, p);
             }
             // bat from the hands to the tip
@@ -3806,16 +3842,20 @@ public class SwingActivity extends Activity implements CameraController.Listener
             float hy = Float.isNaN(hx) ? Float.NaN : (now[SwingMath.LWR * 2 + 1] + now[SwingMath.RWR * 2 + 1]) / 2;
             // 1.4.31: only when the bat is sure; behind the shoulders or unclear only the hands show
             if (batOk && !Float.isNaN(tip[0]) && !Float.isNaN(hx)) {
-                p.setStrokeWidth(Ui.dp(6));
-                p.setColor(0xFFC98B4A);
-                c.drawLine(mp.x(hx), mp.y(hy), mp.x(tip[0]), mp.y(tip[1]), p);
+                if (gl) {
+                    Glow.line(c, p, mp.x(hx), mp.y(hy), mp.x(tip[0]), mp.y(tip[1]), second ? color : batColor(s), Ui.dp(6));
+                } else {
+                    p.setStrokeWidth(Ui.dp(6));
+                    p.setColor(0xFFC98B4A);
+                    c.drawLine(mp.x(hx), mp.y(hy), mp.x(tip[0]), mp.y(tip[1]), p);
+                }
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Ui.YELLOW);
                 c.drawCircle(mp.x(tip[0]), mp.y(tip[1]), Ui.dp(5), p);
             }
             // joints
             p.setStyle(Paint.Style.FILL);
-            p.setColor(color);
+            p.setColor(armC);
             for (int j = SwingMath.LSH; j <= SwingMath.RHIP; j++) { // 1.4.31: shoulders, elbows, wrists, hips only
                 if (Float.isNaN(now[j * 2])) continue;
                 c.drawCircle(mp.x(now[j * 2]), mp.y(now[j * 2 + 1]), Ui.dp(3.5f), p);
@@ -3826,6 +3866,9 @@ public class SwingActivity extends Activity implements CameraController.Listener
          * 1.4.0: the bat tip (tip = true) or hands path from frame `from` up to time ts, smoothed (weighted average
          * of 5 frames) and drawn as curves through the middles of the points, so it does not zigzag.
          */
+        /** 1.4.33: the bat's result colour for the trails being drawn (0 = glow off, the old colours) */
+        private int trailBat;
+
         private void trail(Canvas c, SwingMath.Swing s, boolean tip, int from, float ts, ToScreen mp, int trail, boolean second, float width) {
             int n = s.n();
             int last = from - 1;
@@ -3861,6 +3904,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
             final int[] w = {1, 2, 3, 2, 1};
             for (int i = 0; i < cnt; i++) {
                 col[i] = trail != 0 ? (tip ? trail : (trail & 0x00FFFFFF) | 0xAA000000)
+                        : trailBat != 0 ? (tip ? Glow.alpha(trailBat, 0.87f) : (second ? 0x886FB3FF : 0x99FFFFFF))
                         : tip ? (fi[i] < s.contact - 1 ? 0xAA6FB3FF : fi[i] <= s.contact + 1 ? 0xFFFFC93C : 0xAAFF6B5E)
                         : (second ? 0x886FB3FF : 0x883DDC84);
                 if (Float.isNaN(rx[i]) || Float.isNaN(ry[i])) {
@@ -3900,6 +3944,7 @@ public class SwingActivity extends Activity implements CameraController.Listener
                     path.moveTo(xs[i], ys[i]);
                     for (int q = i + 1; q < e; q++) path.quadTo(xs[q], ys[q], (xs[q] + xs[q + 1]) / 2, (ys[q] + ys[q + 1]) / 2);
                     path.lineTo(xs[e], ys[e]);
+                    if (trailBat != 0) Glow.haloPath(c, p, path, col[i] | 0xFF000000, width);
                     p.setColor(col[i]);
                     c.drawPath(path, p);
                 }

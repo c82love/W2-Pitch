@@ -111,6 +111,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
     private boolean buttonMode;
     private CameraController camera;
     private final BallDetector detector = new BallDetector(this);
+    /** 1.4.33: the slow replay of the pitch just thrown */
+    private PitchReplay pitchReplay;
     private float fps;
     private int fpsTarget;
     private int detState = BallDetector.ST_WARMUP;
@@ -181,6 +183,9 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         Shot.prep(this, prefs); // test build only: the orientation the screen check asks for
         History.init(this, prefs); // 1.4.14: keep each day's records for 지난 기록
         FieldFigure.init(this); // 1.4.22: people on the zone screen to place the phone by
+        pitchReplay = new PitchReplay(this); // 1.4.33
+        pitchReplay.armed = Glow.on(this);
+        detector.tap = pitchReplay;
         game = Game.load(prefs);
         game.save(prefs);
         cam = prefs.getString("cam", "pitcher");
@@ -453,6 +458,8 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         ui.removeCallbacks(publish);
         ui.removeCallbacksAndMessages(null); // 1.4.4: every repeating refresh (screen, aux status, recording) stops with the app, as in batting and swing practice
         if (viewer != null) viewer.destroy();
+        detector.tap = null;
+        if (pitchReplay != null) pitchReplay.close();
         final StillPose sp = stillPose;
         stillPose = null;
         if (sp != null) new Thread(new Runnable() {
@@ -1076,6 +1083,19 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
 
                 public void set(int i) {
                     setLevel(i);
+                }
+            }));
+            // 1.4.33: the pitch just thrown, slowly, with glowing arms and ball trail (the same setting as batting)
+            cells.add(optCell("빛·꼬리", new String[]{"켜기", "끄기"}, new Opt() {
+                public int get() {
+                    return Glow.on(MainActivity.this) ? 0 : 1;
+                }
+
+                public void set(int i) {
+                    Glow.set(MainActivity.this, i == 0);
+                    if (pitchReplay != null) pitchReplay.armed = i == 0;
+                    if (overlay != null) overlay.glowOn = i == 0;
+                    refreshOptions();
                 }
             }));
             cells.add(optCell("투구 시작", new String[]{"자동", "버튼+4초"}, new Opt() {
@@ -2311,6 +2331,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         freezeView.setVisibility(View.GONE);
         camFrame.addView(freezeView, new FrameLayout.LayoutParams(-1, -1));
         overlay = new OverlayView(this, this);
+        overlay.glowOn = Glow.on(this);
         camFrame.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         overlay.debugOn = debugOn;
 
@@ -5810,6 +5831,7 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
         final boolean bounce = detector.lastBounce;
         final float kmh = flightKmh(); // 1.4.0, same thread, timed just before this call
         final float[] planes = detector.lastPlanes; // 1.4.32, side camera: front and back edge of the plate
+        final long[] trackT = detector.lastTrackTimes; // 1.4.33, for the slow replay only
         ui.post(new Runnable() {
             @Override
             public void run() {
@@ -5826,6 +5848,15 @@ public final class MainActivity extends Activity implements BallDetector.Callbac
                     tv[i + 1] = q.y;
                 }
                 overlay.showTrack(tv);
+                if (!auxMode && pitchReplay != null && pitchReplay.armed && trackT != null && trackT.length * 2 == track.length) {
+                    // 1.4.33: after the call, in the background; the call below does not wait for it
+                    pitchReplay.start(tv, trackT, camera, new PitchReplay.Listener() {
+                        public void onClip(PitchReplay.Clip c) {
+                            if (screen == SCR_LIVE && overlay != null) overlay.showClip(c);
+                            else c.recycle();
+                        }
+                    });
+                }
                 if (auxMode) {
                     float nf = Float.NaN, nb = Float.NaN;
                     if (planes != null) {
