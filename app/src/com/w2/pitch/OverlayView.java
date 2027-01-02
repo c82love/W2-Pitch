@@ -162,6 +162,47 @@ final class OverlayView extends View {
         postInvalidateDelayed(2600);
     }
 
+    /** 1.4.33: glowing ball path, and the slow replay box after a pitch */
+    boolean glowOn = true;
+    private PitchReplay.Clip clip;
+    private long clipAt;
+    private final RectF clipBox = new RectF();
+
+    void showClip(PitchReplay.Clip c) {
+        if (clip != null && clip != c) clip.recycle();
+        clip = c;
+        clipAt = SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    /** the replay box in a corner away from the zone, about 40% of the screen's width */
+    private void drawClip(Canvas c, RectF z) {
+        PitchReplay.Clip k = clip;
+        if (k == null) return;
+        if (mode != MODE_LIVE || !glowOn) {
+            k.recycle();
+            clip = null;
+            return;
+        }
+        float W = getWidth(), H = getHeight();
+        float bw = Math.min(W * 0.42f, Ui.dp(260)), bh = bw / Math.max(0.3f, k.aspect);
+        if (bh > H * 0.45f) {
+            bh = H * 0.45f;
+            bw = bh * k.aspect;
+        }
+        boolean zoneRight = z == null || z.centerX() > W / 2f, zoneLow = z == null || z.centerY() > H / 2f;
+        float m = Ui.dp(8);
+        float left = zoneRight ? m : W - bw - m;
+        float top = zoneLow ? Ui.dp(64) : H - bh - Ui.dp(120);
+        clipBox.set(left, top, left + bw, top + bh);
+        if (!k.draw(c, fill, txt, clipBox, SystemClock.uptimeMillis() - clipAt)) {
+            k.recycle();
+            clip = null;
+            return;
+        }
+        postInvalidateOnAnimation();
+    }
+
     void showTrack(float[] track) {
         trackView = track;
         trackAt = SystemClock.uptimeMillis();
@@ -297,6 +338,17 @@ final class OverlayView extends View {
         if (debugOn && mode == MODE_LIVE) drawDebug(c);
 
         if (trackView != null && SystemClock.uptimeMillis() - trackAt < 2500) {
+            if (glowOn && trackView.length >= 4) {
+                // 1.4.33: the path as a glowing trail under the dots
+                android.graphics.Path tp = new android.graphics.Path();
+                tp.moveTo(trackView[0], trackView[1]);
+                for (int i = 2; i + 1 < trackView.length; i += 2) tp.lineTo(trackView[i], trackView[i + 1]);
+                Glow.haloPath(c, stroke, tp, 0xFFFFD166, Ui.dp(3));
+                stroke.setStyle(Paint.Style.STROKE);
+                stroke.setStrokeWidth(Ui.dp(2));
+                stroke.setColor(0xCCFFD166);
+                c.drawPath(tp, stroke);
+            }
             fill.setColor(0xCCFFFFFF);
             float r = Ui.dp(3);
             for (int i = 0; i + 1 < trackView.length; i += 2) {
@@ -309,6 +361,8 @@ final class OverlayView extends View {
                 c.drawCircle(trackView[n - 2], trackView[n - 1], Ui.dp(9), stroke);
             }
         }
+
+        drawClip(c, z);
 
         if (sampling) {
             fill.setColor(0x99000000);
